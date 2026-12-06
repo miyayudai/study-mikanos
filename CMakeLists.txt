@@ -287,6 +287,9 @@ add_test(NAME test_ch11_lapic_timer_interrupts COMMAND ch11_lapic_timer_interrup
 add_executable(ch11_tick_counter_and_volatile src/ch11/os_chapter11_tick_counter_and_volatile.cpp)
 add_test(NAME test_ch11_tick_counter_and_volatile COMMAND ch11_tick_counter_and_volatile)
 
+add_executable(ch11_priority_queue_timer src/ch11/os_chapter11_priority_queue_timer.cpp)
+add_test(NAME test_ch11_priority_queue_timer COMMAND ch11_priority_queue_timer)
+
 
 
 

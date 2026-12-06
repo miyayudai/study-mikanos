@@ -638,6 +638,17 @@ from common.os_sim import (
     plot_fig11_08_hlt_power_saving_and_tick_timeline,
     generate_ch11_09_volatile_compiler_optimization_and_asm,
     plot_fig11_09_volatile_compiler_optimization_and_asm,
+    Chapter11_4DiffCatalog,
+    MessageLayoutAnalyzer,
+    TimerSpec,
+    PriorityQueueTimerManagerSim,
+    MikanOSDay11dSim,
+    generate_ch11_10_timer_priority_queue_heap_and_sentinel,
+    plot_fig11_10_timer_priority_queue_heap_and_sentinel,
+    generate_ch11_11_timeout_message_and_requeue_timeline,
+    plot_fig11_11_timeout_message_and_requeue_timeline,
+    generate_ch11_12_day11d_console_and_window_simulation,
+    plot_fig11_12_day11d_console_and_window_simulation,
 )
 
 __all__ = [
@@ -1278,4 +1289,15 @@ __all__ = [
     "plot_fig11_08_hlt_power_saving_and_tick_timeline",
     "generate_ch11_09_volatile_compiler_optimization_and_asm",
     "plot_fig11_09_volatile_compiler_optimization_and_asm",
+    "Chapter11_4DiffCatalog",
+    "MessageLayoutAnalyzer",
+    "TimerSpec",
+    "PriorityQueueTimerManagerSim",
+    "MikanOSDay11dSim",
+    "generate_ch11_10_timer_priority_queue_heap_and_sentinel",
+    "plot_fig11_10_timer_priority_queue_heap_and_sentinel",
+    "generate_ch11_11_timeout_message_and_requeue_timeline",
+    "plot_fig11_11_timeout_message_and_requeue_timeline",
+    "generate_ch11_12_day11d_console_and_window_simulation",
+    "plot_fig11_12_day11d_console_and_window_simulation",
 ]

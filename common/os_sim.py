@@ -44062,3 +44062,758 @@ def generate_ch11_09_volatile_compiler_optimization_and_asm(
 plot_fig11_07_timer_granularity_and_manager_arch = generate_ch11_07_timer_granularity_and_manager_arch
 plot_fig11_08_hlt_power_saving_and_tick_timeline = generate_ch11_08_hlt_power_saving_and_tick_timeline
 plot_fig11_09_volatile_compiler_optimization_and_asm = generate_ch11_09_volatile_compiler_optimization_and_asm
+
+
+# =============================================================================
+# Chapter 11.4: Multiple Timers & Timeout Notifications (osbook_day11d)
+# =============================================================================
+
+
+class Chapter11_4DiffCatalog:
+    """Exact file-level diff metadata between `osbook_day11c` and `osbook_day11d`."""
+
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/interrupt.cpp",
+            "added": 0,
+            "deleted": 2,
+            "role": "Remove book review range tags around IntHandlerLAPICTimer",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 15,
+            "deleted": 5,
+            "role": "Pass *main_queue to InitializeLAPICTimer, add sample timers, handle kTimerTimeout",
+        },
+        {
+            "file": "kernel/message.hpp",
+            "added": 8,
+            "deleted": 1,
+            "role": "Replace kInterruptLAPICTimer with kTimerTimeout and union arg.timer payload",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 31,
+            "deleted": 5,
+            "role": "Implement Timer, sentinel push in TimerManager ctor, AddTimer, and while(true) Tick",
+        },
+        {
+            "file": "kernel/timer.hpp",
+            "added": 29,
+            "deleted": 2,
+            "role": "Define Timer, reversed operator<, std::priority_queue<Timer>, and msg_queue_ ref",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return aggregated file/line delta statistics matching `git diff --numstat`."""
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": sum(d["added"] for d in cls.FILE_DELTAS),
+            "total_deleted": sum(d["deleted"] for d in cls.FILE_DELTAS),
+            "net_delta": sum(d["added"] - d["deleted"] for d in cls.FILE_DELTAS),
+        }
+
+
+class MessageLayoutAnalyzer:
+    """Analyze `struct Message` tagged union layout and timer queue data-structure costs."""
+
+    SIZEOF_MESSAGE = 24
+    ALIGNOF_MESSAGE = 8
+
+    @classmethod
+    def struct_layout_summary(cls) -> dict[str, Any]:
+        """Return exact x86-64 LP64 byte layout of `Message` (`osbook_day11d`)."""
+        fields = [
+            {"name": "type (enum Type)", "offset": 0, "size": 4, "kind": "tag"},
+            {"name": "padding (align 8)", "offset": 4, "size": 4, "kind": "pad"},
+            {"name": "arg.timer.timeout (unsigned long)", "offset": 8, "size": 8, "kind": "payload"},
+            {"name": "arg.timer.value (int)", "offset": 16, "size": 4, "kind": "payload"},
+            {"name": "tail padding (align 8)", "offset": 20, "size": 4, "kind": "pad"},
+        ]
+        return {
+            "sizeof": cls.SIZEOF_MESSAGE,
+            "alignof": cls.ALIGNOF_MESSAGE,
+            "fields": fields,
+            "useful_bytes": 4 + 8 + 4,
+            "padding_bytes": 8,
+            "efficiency_pct": (16.0 / cls.SIZEOF_MESSAGE) * 100.0,
+        }
+
+    @staticmethod
+    def complexity_comparison(
+        n_values: tuple[int, ...] = (10, 50, 100, 500, 1000, 5000, 10000),
+    ) -> list[dict[str, float]]:
+        """Compare per-operation work (abstract comparison/shift steps) across structures."""
+        rows: list[dict[str, float]] = []
+        for n in n_values:
+            if n <= 0:
+                raise ValueError("n must be positive")
+            log2_n = float(np.log2(max(n, 2)))
+            rows.append(
+                {
+                    "n": float(n),
+                    # Unsorted vector: O(1) push, O(N) linear scan every Tick()
+                    "unsorted_add": 1.0,
+                    "unsorted_tick": float(n),
+                    # Sorted vector: O(N) shift on AddTimer(), O(1) back/front peek
+                    "sorted_add": float(n) * 0.5,
+                    "sorted_tick": 1.0,
+                    # Binary Min-Heap (std::priority_queue): O(log N) push/pop, O(1) top() peek
+                    "heap_add": log2_n,
+                    "heap_tick_peek": 1.0,
+                    "heap_pop": log2_n,
+                }
+            )
+        return rows
+
+
+@dataclass(frozen=True)
+class TimerSpec:
+    """Logical timer matching MikanOS `class Timer` (`timeout_`, `value_`)."""
+
+    timeout: int
+    value: int
+    seq: int = 0
+
+    def cpp_less_than(self, other: TimerSpec, wrong_max_heap: bool = False) -> bool:
+        """Evaluate MikanOS `operator<(lhs, rhs)` where larger timeout has lower priority."""
+        if wrong_max_heap:
+            return self.timeout < other.timeout
+        return self.timeout > other.timeout
+
+
+class PriorityQueueTimerManagerSim:
+    """Simulator for MikanOS `TimerManager` (`osbook_day11d`) with binary heap trace."""
+
+    SENTINEL_TIMEOUT = 0xFFFF_FFFF_FFFF_FFFF
+    SENTINEL_VALUE = -1
+
+    def __init__(
+        self,
+        use_sentinel: bool = True,
+        wrong_max_heap: bool = False,
+        single_pop_bug: bool = False,
+    ) -> None:
+        self.use_sentinel = use_sentinel
+        self.wrong_max_heap = wrong_max_heap
+        self.single_pop_bug = single_pop_bug
+        self._tick: int = 0
+        self._seq_counter: int = 0
+        self._heap: list[TimerSpec] = []
+        self.msg_queue: list[dict[str, Any]] = []
+
+        if use_sentinel:
+            self.add_timer(self.SENTINEL_TIMEOUT, self.SENTINEL_VALUE)
+
+    def _has_lower_priority(self, lhs: TimerSpec, rhs: TimerSpec) -> bool:
+        """Mirror `std::less<Timer>` inside `std::priority_queue` (True => lhs sinks below rhs)."""
+        if lhs.timeout != rhs.timeout:
+            return lhs.cpp_less_than(rhs, wrong_max_heap=self.wrong_max_heap)
+        # Keep deterministic tie-break on seq in simulation while acknowledging STL instability
+        return lhs.seq > rhs.seq
+
+    def _sift_up(self, idx: int) -> None:
+        while idx > 0:
+            parent = (idx - 1) // 2
+            if self._has_lower_priority(self._heap[parent], self._heap[idx]):
+                self._heap[parent], self._heap[idx] = self._heap[idx], self._heap[parent]
+                idx = parent
+            else:
+                break
+
+    def _sift_down(self, idx: int) -> None:
+        n = len(self._heap)
+        while True:
+            best = idx
+            left = 2 * idx + 1
+            right = 2 * idx + 2
+            if left < n and self._has_lower_priority(self._heap[best], self._heap[left]):
+                best = left
+            if right < n and self._has_lower_priority(self._heap[best], self._heap[right]):
+                best = right
+            if best == idx:
+                break
+            self._heap[idx], self._heap[best] = self._heap[best], self._heap[idx]
+            idx = best
+
+    def add_timer(self, timeout: int, value: int) -> None:
+        """Mirror `TimerManager::AddTimer(const Timer&)` pushing onto `timers_`."""
+        if timeout < 0:
+            raise ValueError("timeout must be non-negative")
+        spec = TimerSpec(timeout=timeout, value=value, seq=self._seq_counter)
+        self._seq_counter += 1
+        self._heap.append(spec)
+        self._sift_up(len(self._heap) - 1)
+
+    def _pop_top(self) -> TimerSpec:
+        top = self._heap[0]
+        last = self._heap.pop()
+        if self._heap:
+            self._heap[0] = last
+            self._sift_down(0)
+        return top
+
+    def tick(self) -> list[dict[str, Any]]:
+        """Mirror `TimerManager::Tick()`: increment tick and fire all expired timers."""
+        self._tick += 1
+        emitted: list[dict[str, Any]] = []
+
+        while True:
+            if not self._heap:
+                break
+            top = self._heap[0]
+            if top.timeout > self._tick:
+                break
+
+            msg = {
+                "type": "kTimerTimeout",
+                "timeout": top.timeout,
+                "value": top.value,
+                "fired_at_tick": self._tick,
+            }
+            self.msg_queue.append(msg)
+            emitted.append(msg)
+            self._pop_top()
+
+            if self.single_pop_bug:
+                break
+
+        return emitted
+
+    def current_tick(self) -> int:
+        """Return current tick counter."""
+        return self._tick
+
+    def queue_size(self) -> int:
+        """Return number of items currently inside priority queue (including sentinel if enabled)."""
+        return len(self._heap)
+
+    def next_timeout(self) -> int | None:
+        """Peek top timeout in O(1)."""
+        return self._heap[0].timeout if self._heap else None
+
+    def heap_snapshot(self) -> list[TimerSpec]:
+        """Return copy of internal binary heap array in level-order."""
+        return list(self._heap)
+
+
+class MikanOSDay11dSim:
+    """End-to-end event-loop simulator for `osbook_day11d` (`KernelMainNewStack`)."""
+
+    def __init__(
+        self,
+        use_sentinel: bool = True,
+        wrong_max_heap: bool = False,
+        single_pop_bug: bool = False,
+        use_drift_requeue: bool = False,
+        handler_delay_ticks: int = 0,
+    ) -> None:
+        if handler_delay_ticks < 0:
+            raise ValueError("handler_delay_ticks must be non-negative")
+        self.use_drift_requeue = use_drift_requeue
+        self.handler_delay_ticks = handler_delay_ticks
+        self.timer_manager = PriorityQueueTimerManagerSim(
+            use_sentinel=use_sentinel,
+            wrong_max_heap=wrong_max_heap,
+            single_pop_bug=single_pop_bug,
+        )
+        self.console_lines: list[str] = ["Welcome to MikanOS!"]
+        self.events: list[dict[str, Any]] = []
+        self.displayed_str: str = "0000000000"
+
+    def run(
+        self,
+        total_ticks: int = 850,
+        initial_timers: tuple[tuple[int, int], ...] = ((200, 2), (600, -1)),
+        requeue_period: int = 100,
+    ) -> dict[str, Any]:
+        """Run `osbook_day11d` sample loop from tick 1 through `total_ticks`."""
+        if total_ticks <= 0:
+            raise ValueError("total_ticks must be positive")
+        for timeout, val in initial_timers:
+            self.timer_manager.add_timer(timeout, val)
+
+        ticks: list[int] = []
+        queue_depths: list[int] = []
+        heap_sizes: list[int] = []
+        console_counts: list[int] = []
+        cpu_active: list[int] = []
+
+        delay_remaining = 0
+        for _ in range(1, total_ticks + 1):
+            self.timer_manager.tick()
+            cur_tick = self.timer_manager.current_tick()
+            self.displayed_str = f"{cur_tick:010d}"
+
+            msg_q = self.timer_manager.msg_queue
+            if self.handler_delay_ticks > 0 and msg_q:
+                if delay_remaining == 0:
+                    delay_remaining = self.handler_delay_ticks
+                if delay_remaining > 1:
+                    delay_remaining -= 1
+                    ticks.append(cur_tick)
+                    queue_depths.append(len(msg_q))
+                    heap_sizes.append(self.timer_manager.queue_size())
+                    console_counts.append(len(self.console_lines))
+                    cpu_active.append(1)
+                    continue
+                delay_remaining = 0
+
+            processed_any = False
+            while msg_q:
+                processed_any = True
+                msg = msg_q.pop(0)
+                if msg["type"] == "kTimerTimeout":
+                    t_out = msg["timeout"]
+                    val = msg["value"]
+                    line = f"Timer: timeout = {t_out}, value = {val}"
+                    self.console_lines.append(line)
+                    self.events.append(
+                        {
+                            "observed_tick": cur_tick,
+                            "msg_timeout": t_out,
+                            "msg_value": val,
+                            "console_line": line,
+                        }
+                    )
+                    if val > 0:
+                        base = cur_tick if self.use_drift_requeue else t_out
+                        self.timer_manager.add_timer(base + requeue_period, val + 1)
+
+            ticks.append(cur_tick)
+            queue_depths.append(len(msg_q))
+            heap_sizes.append(self.timer_manager.queue_size())
+            console_counts.append(len(self.console_lines))
+            cpu_active.append(1 if processed_any else 0)
+
+        active_steps = sum(cpu_active)
+        hlt_steps = total_ticks - active_steps
+        return {
+            "total_ticks": total_ticks,
+            "final_tick": self.timer_manager.current_tick(),
+            "displayed_str": self.displayed_str,
+            "events": list(self.events),
+            "console_lines": list(self.console_lines),
+            "ticks": ticks,
+            "queue_depths": queue_depths,
+            "heap_sizes": heap_sizes,
+            "console_counts": console_counts,
+            "cpu_active": cpu_active,
+            "active_steps": active_steps,
+            "hlt_steps": hlt_steps,
+            "cpu_duty_cycle_pct": (100.0 * active_steps) / float(total_ticks),
+        }
+
+
+def generate_ch11_10_timer_priority_queue_heap_and_sentinel(
+    output_path: str | Path = "11/result/fig11_10_timer_priority_queue_heap_and_sentinel.png",
+) -> Path:
+    """Generate Fig 11.10: `std::priority_queue<Timer>`, reversed `operator<`, sentinel, and heap layout (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.4))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.08, 1.05], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    # Left panel: Reversed operator<, Sentinel Pattern, and Max-Heap Trap
+    ax_arch = fig.add_subplot(gs[:, 0])
+    ax_arch.set_xlim(0, 10)
+    ax_arch.set_ylim(0, 10)
+    ax_arch.axis("off")
+    ax_arch.set_title(
+        "1. `std::priority_queue<Timer>` の反転比較と番兵 (Sentinel) 設計",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    ax_arch.add_patch(FancyBboxPatch((0.2, 6.25), 9.6, 3.35, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7))
+    ax_arch.text(0.45, 9.24, "[OK] `operator<` の意図的反転による Min-Heap 構築", fontsize=9.0, fontweight="bold", color="#1B5E20")
+    ax_arch.text(
+        0.45, 7.65,
+        "  inline bool operator<(const Timer& lhs, const Timer& rhs) {\n"
+        "    return lhs.Timeout() > rhs.Timeout();  // 遠い時刻ほど『小(=低優先度)』\n"
+        "  }\n"
+        "• STL `std::priority_queue` は『最も大きい要素』を `top()` に置く Max-Heap 仕様\n"
+        "• `lhs.Timeout() > rhs.Timeout()` により最小の `timeout_` が常に `top()` へ浮上!",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.42,
+    )
+
+    ax_arch.add_patch(FancyBboxPatch((0.2, 3.15), 9.6, 2.75, boxstyle="round,pad=0.08", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.7))
+    ax_arch.text(0.45, 5.56, "番兵タイマ (Sentinel Timer): `timers_.push(Timer{ULONG_MAX, -1})`", fontsize=8.9, fontweight="bold", color="#0D47A1")
+    ax_arch.text(
+        0.45, 4.30,
+        "• `ULONG_MAX` (0xFFFFFFFFFFFFFFFF ≒ 98億年@60Hz) を初期挿入して空キューを排除\n"
+        "• `Tick()` 内の `while (true)` で毎回 `timers_.empty()` を確認する必要がゼロに!\n"
+        "• `t = timers_.top()` に対し `t.Timeout() > tick_` で必ず安全停止し UB を根絶",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.44,
+    )
+
+    ax_arch.add_patch(FancyBboxPatch((0.2, 0.25), 9.6, 2.55, boxstyle="round,pad=0.08", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.7))
+    ax_arch.text(0.45, 2.46, "[Trap] 比較方向を反転し忘れる (`lhs.Timeout() < rhs.Timeout()`) と即破綻!", fontsize=8.7, fontweight="bold", color="#B71C1C")
+    ax_arch.text(
+        0.45, 1.25,
+        "• デフォルトの Max-Heap では最大の `ULONG_MAX` (番兵) が常に `top()` に居座る\n"
+        "• 毎ティック `if (t.Timeout() > tick_) break;` が即座に真となり、\n"
+        "  `Timer(200, 2)` も `Timer(600, -1)` も永久に発火しない (完全餓死バグ!)",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.44,
+    )
+
+    # Top-Right: Concrete Binary Min-Heap Tree & Array Layout
+    ax_heap = fig.add_subplot(gs[0, 1])
+    ax_heap.set_xlim(0, 10)
+    ax_heap.set_ylim(0, 10)
+    ax_heap.axis("off")
+    ax_heap.set_title("2. 二分 Min-Heap 木と配列メモリレイアウト (`AddTimer` 4回投入時)", fontsize=10.4, fontweight="bold", color="#1A237E")
+
+    tm_vis = PriorityQueueTimerManagerSim(use_sentinel=True)
+    for t_val, v_val in ((200, 2), (600, -1), (350, 5), (150, 1)):
+        tm_vis.add_timer(t_val, v_val)
+    snap = tm_vis.heap_snapshot()
+    # Tree coordinates for up to 5 nodes (indices 0..4)
+    coords = {
+        0: (5.0, 8.2),
+        1: (2.7, 5.6),
+        2: (7.3, 5.6),
+        3: (1.5, 3.0),
+        4: (3.9, 3.0),
+    }
+    for idx in range(1, min(len(snap), 5)):
+        p = (idx - 1) // 2
+        x0, y0 = coords[p]
+        x1, y1 = coords[idx]
+        ax_heap.plot([x0, x1], [y0, y1], color="#546E7A", lw=1.8, zorder=1)
+
+    for idx, node in enumerate(snap[:5]):
+        cx, cy = coords[idx]
+        is_sent = node.timeout == PriorityQueueTimerManagerSim.SENTINEL_TIMEOUT
+        is_top = idx == 0
+        fc = "#FFF3E0" if is_sent else ("#C8E6C9" if is_top else "#E3F2FD")
+        ec = "#E65100" if is_sent else ("#2E7D32" if is_top else "#1565C0")
+        t_lbl = "ULONG_MAX" if is_sent else str(node.timeout)
+        ax_heap.add_patch(
+            FancyBboxPatch((cx - 1.05, cy - 0.72), 2.10, 1.44, boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, lw=2.0 if is_top else 1.5, zorder=3)
+        )
+        ax_heap.text(cx, cy + 0.22, f"[{idx}] t={t_lbl}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#212121", zorder=4)
+        ax_heap.text(cx, cy - 0.30, f"val={node.value}", ha="center", va="center", fontsize=7.3, color="#37474F", zorder=4)
+
+    ax_heap.annotate(
+        "`timers_.top()` O(1) 参照\n次に発火すべき最短期限!",
+        xy=(6.1, 8.3), xytext=(7.2, 8.2),
+        fontsize=7.5, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+    arr_str = "配列実体 std::vector<Timer>:  " + " | ".join(
+        f"[{i}] {'MAX' if n.timeout == PriorityQueueTimerManagerSim.SENTINEL_TIMEOUT else n.timeout}"
+        for i, n in enumerate(snap)
+    )
+    ax_heap.text(
+        5.0, 0.95, arr_str,
+        ha="center", va="center", fontsize=7.55, fontweight="bold",
+        color="#0D47A1", bbox=dict(boxstyle="round,pad=0.3", facecolor="#ECEFF1", edgecolor="#78909C"),
+    )
+
+    # Bottom-Right: Time Complexity Scaling (N timers)
+    ax_cmp = fig.add_subplot(gs[1, 1])
+    rows = MessageLayoutAnalyzer.complexity_comparison()
+    ns = np.array([r["n"] for r in rows])
+    unsorted_tick = np.array([r["unsorted_tick"] for r in rows])
+    sorted_add = np.array([r["sorted_add"] for r in rows])
+    heap_add = np.array([r["heap_add"] for r in rows])
+    heap_peek = np.array([r["heap_tick_peek"] for r in rows])
+
+    ax_cmp.loglog(ns, unsorted_tick, marker="o", color="#C62828", lw=2.1, label="未整列配列: Tick() 毎判定 O(N)")
+    ax_cmp.loglog(ns, sorted_add, marker="s", color="#EF6C00", lw=2.0, ls="--", label="整列配列: AddTimer() O(N)")
+    ax_cmp.loglog(ns, heap_add, marker="^", color="#1565C0", lw=2.3, label="priority_queue: Add/Pop O(log N)")
+    ax_cmp.loglog(ns, heap_peek, marker="D", color="#2E7D32", lw=2.4, label="priority_queue: Tick() top() 参照 O(1)")
+
+    ax_cmp.set_xlabel("同時登録タイマ数 N (対数スケール)", fontsize=9.0, fontweight="bold")
+    ax_cmp.set_ylabel("比較・移動ステップ数 (対数)", fontsize=9.0, fontweight="bold")
+    ax_cmp.set_title("3. タイマ管理データ構造の計算量スケーリング比較", fontsize=10.4, fontweight="bold", color="#1A237E")
+    ax_cmp.legend(loc="upper left", fontsize=7.4, framealpha=0.95)
+
+    plt.suptitle(
+        "第11章 11.4 優先度付きキュー `std::priority_queue<Timer>` と番兵タイマの設計 (`osbook_day11d`)",
+        fontsize=12.6, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_11_timeout_message_and_requeue_timeline(
+    output_path: str | Path = "11/result/fig11_11_timeout_message_and_requeue_timeline.png",
+) -> Path:
+    """Generate Fig 11.11: `Message` tagged union layout, `day11d` firing trace, and drift comparison (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.4))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.08], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    # Left panel: Message 24B layout + Tick() while(true) safety
+    ax_left = fig.add_subplot(gs[:, 0])
+    ax_left.set_xlim(0, 10)
+    ax_left.set_ylim(0, 10)
+    ax_left.axis("off")
+    ax_left.set_title(
+        "1. `Message::kTimerTimeout` 共用体レイアウト (24B) と `Tick()` 安全則",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # 24B layout diagram
+    ax_left.add_patch(FancyBboxPatch((0.2, 5.45), 9.6, 4.15, boxstyle="round,pad=0.08", facecolor="#F3E5F5", edgecolor="#7B1FA2", lw=1.7))
+    ax_left.text(0.45, 9.24, "`struct Message` の x86-64 LP64 メモリ配置 (sizeof == 24, alignof == 8)", fontsize=8.8, fontweight="bold", color="#4A148C")
+    segments = [
+        (0.45, 1.50, "#BBDEFB", "#1565C0", "0..3 (4B)\ntype\n(enum)"),
+        (2.00, 1.35, "#ECEFF1", "#607D8B", "4..7 (4B)\npadding\n(align 8)"),
+        (3.40, 3.00, "#C8E6C9", "#2E7D32", "8..15 (8B)\narg.timer.timeout\n(unsigned long)"),
+        (6.45, 1.75, "#FFE0B2", "#E65100", "16..19 (4B)\narg.timer.value\n(int)"),
+        (8.25, 1.30, "#ECEFF1", "#607D8B", "20..23 (4B)\ntail pad\n(align 8)"),
+    ]
+    for sx, sw, fc, ec, lbl in segments:
+        ax_left.add_patch(FancyBboxPatch((sx, 7.05), sw, 1.65, boxstyle="round,pad=0.04", facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_left.text(sx + sw / 2.0, 7.87, lbl, ha="center", va="center", fontsize=6.95, fontweight="bold", color="#212121")
+    ax_left.text(
+        0.45, 6.10,
+        "• `union arg` により将来のキー入力・ウィンドウ通知等のフィールドを追加しても\n"
+        "  全種別の合計ではなく『最大メンバ分』のサイズだけで済み、deque 転送が高速!",
+        fontsize=7.65, color="#212121", va="center", linespacing=1.40,
+    )
+
+    # Tick() while(true) + Pop-after-read + AddTimer race warning
+    ax_left.add_patch(FancyBboxPatch((0.2, 0.30), 9.6, 4.80, boxstyle="round,pad=0.08", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.7))
+    ax_left.text(0.45, 4.74, "`TimerManager::Tick()` の 3大実装ルール & 割り込み競合注意", fontsize=8.8, fontweight="bold", color="#E65100")
+    ax_left.text(
+        0.45, 2.50,
+        "1. `while (true)` ループで同刻タイマを全消化:\n"
+        "   `t = 600` に `(600, 6)` と `(600, -1)` が重なっても同ティック内に全件通知!\n"
+        "2. `timers_.pop()` は必ず値コピー後に実行 (Use-After-Pop 防止):\n"
+        "   `const auto& t = timers_.top();` は参照なので、先に `pop()` すると未定義動作!\n"
+        "3. `AddTimer()` と `Tick()` のクリティカルセクション境界:\n"
+        "   `Tick()` は IRQ ハンドラ内 (IF=0) で動くが、メイン側で `AddTimer()` を呼ぶ最中に\n"
+        "   割り込みが入るとヒープ配列が競合しうる → 高頻度化時は `cli/sti` 保護が安全。",
+        fontsize=7.55, color="#212121", va="center", linespacing=1.42,
+    )
+
+    # Top-Right: day11d Firing & Re-registration Timeline
+    ax_tl = fig.add_subplot(gs[0, 1])
+    rep = MikanOSDay11dSim().run(total_ticks=850)
+    ev_ticks = [e["msg_timeout"] for e in rep["events"]]
+    ev_vals = [e["msg_value"] for e in rep["events"]]
+
+    periodic_t = [t for t, v in zip(ev_ticks, ev_vals) if v > 0]
+    periodic_v = [v for v in ev_vals if v > 0]
+    oneshot_t = [t for t, v in zip(ev_ticks, ev_vals) if v <= 0]
+    oneshot_v = [v for v in ev_vals if v <= 0]
+
+    ax_tl.plot(periodic_t, periodic_v, marker="o", ms=8, lw=2.3, color="#1565C0", label="周期自己再登録 (`value > 0` → `timeout+100, value+1`)")
+    ax_tl.scatter(oneshot_t, oneshot_v, marker="X", s=130, color="#C62828", zorder=6, label="ワンショット (`value == -1` → 1回で終了)")
+    ax_tl.axvline(600, color="#7B1FA2", ls=":", lw=1.6, zorder=1)
+    for t_val, v_val in zip(ev_ticks, ev_vals):
+        if t_val == 600 and v_val > 0:
+            ax_tl.text(572, v_val + 0.65, f"v={v_val}", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#1A237E")
+        elif t_val == 600 and v_val < 0:
+            ax_tl.text(632, v_val, f"v={v_val}", ha="left", va="center", fontsize=7.6, fontweight="bold", color="#B71C1C")
+        else:
+            ax_tl.text(t_val, v_val + 0.60, f"v={v_val}", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#1A237E")
+
+    ax_tl.annotate(
+        "t = 600 で同時発火!\n`v=6` (継続) と `v=-1` (終了)\nが同一 Tick() 内で両方通知",
+        xy=(600, 1.0), xytext=(280, 0.6),
+        fontsize=7.5, fontweight="bold", color="#4A148C",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#F3E5F5", edgecolor="#7B1FA2"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#7B1FA2"),
+    )
+    ax_tl.set_xlim(130, 860)
+    ax_tl.set_ylim(-2.4, 9.8)
+    ax_tl.set_xlabel("経過ティック時刻 (`tick_`)", fontsize=9.0, fontweight="bold")
+    ax_tl.set_ylabel("発火したタイマの `value`", fontsize=9.0, fontweight="bold")
+    ax_tl.set_title("2. `osbook_day11d` サンプルの発火・再登録タイムライン (t=200..800)", fontsize=10.3, fontweight="bold", color="#1A237E")
+    ax_tl.legend(loc="upper left", fontsize=7.3, framealpha=0.95)
+
+    # Bottom-Right: Zero-Drift (`timeout + 100`) vs Drift (`CurrentTick() + 100`)
+    ax_dr = fig.add_subplot(gs[1, 1])
+    rep_nodrift = MikanOSDay11dSim(use_drift_requeue=False, handler_delay_ticks=3).run(total_ticks=850)
+    rep_drift = MikanOSDay11dSim(use_drift_requeue=True, handler_delay_ticks=3).run(total_ticks=850)
+
+    t_nd = [e["msg_timeout"] for e in rep_nodrift["events"] if e["msg_value"] > 0]
+    t_df = [e["msg_timeout"] for e in rep_drift["events"] if e["msg_value"] > 0]
+    idx_k = np.arange(len(t_nd))
+    ideal = 200 + 100 * idx_k
+    err_nd = np.array(t_nd) - ideal
+    err_df = np.array(t_df) - ideal
+
+    ax_dr.plot(idx_k + 1, err_nd, marker="o", lw=2.4, color="#2E7D32", label="`msg.arg.timer.timeout + 100` (誤差 0 ティック: 厳密周期)")
+    ax_dr.plot(idx_k + 1, err_df, marker="s", lw=2.3, ls="--", color="#C62828", label="`CurrentTick() + 100` (遅延 2ティック/回 が累積ドリフト!)")
+    for k, ed in zip(idx_k, err_df):
+        ax_dr.text(k + 1, ed + 0.55, f"+{ed}", ha="center", fontsize=7.6, fontweight="bold", color="#B71C1C")
+    ax_dr.set_ylim(-1.0, max(err_df) + 3.5)
+    ax_dr.set_xticks(idx_k + 1)
+    ax_dr.set_xlabel("周期発火回数 k (k=1: t=200 〜 k=7: t=800)", fontsize=9.0, fontweight="bold")
+    ax_dr.set_ylabel("理想発火時刻からの累積ズレ [ticks]", fontsize=9.0, fontweight="bold")
+    ax_dr.set_title("3. 再登録時刻基準の選択: `timeout + 100` vs `CurrentTick() + 100`", fontsize=10.3, fontweight="bold", color="#1A237E")
+    ax_dr.legend(loc="upper left", fontsize=7.3, framealpha=0.95)
+
+    plt.suptitle(
+        "第11章 11.4 タイムアウト通知 (`kTimerTimeout`)・同時発火・周期再登録のゼロドリフト設計",
+        fontsize=12.6, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_12_day11d_console_and_window_simulation(
+    output_path: str | Path = "11/result/fig11_12_day11d_console_and_window_simulation.png",
+) -> Path:
+    """Generate Fig 11.12: `day11d` timeline, co-scheduled `while(true)` vs `if` bug, and GOP screen (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.4))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.02, 1.15], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    rep = MikanOSDay11dSim().run(total_ticks=720)
+
+    # Top-Left: Active timer count & console output step progression
+    ax_top = fig.add_subplot(gs[0, 0])
+    t = np.array(rep["ticks"])
+    ax_top.step(t, rep["console_counts"], where="post", color="#1565C0", lw=2.3, label="コンソール出力行数 (`Welcome` + `Timer: timeout=...`)")
+    ax_top_r = ax_top.twinx()
+    ax_top_r.step(t, rep["heap_sizes"], where="post", color="#E65100", lw=2.0, ls="--", label="ヒープ内要素数 (番兵1 + 論理タイマ)")
+
+    ax_top.set_xlim(0, 720)
+    ax_top.set_ylim(0, 10.5)
+    ax_top_r.set_ylim(0, 4.2)
+    ax_top.set_xlabel("経過ティック (`tick_`)", fontsize=9.0, fontweight="bold")
+    ax_top.set_ylabel("コンソール出力行数", fontsize=9.0, fontweight="bold", color="#1565C0")
+    ax_top_r.set_ylabel("priority_queue サイズ", fontsize=9.0, fontweight="bold", color="#E65100")
+    ax_top.set_title(
+        f"1. タイムアウト駆動出力 & 処理負荷 (タイムアウト発生ティック率 {rep['cpu_duty_cycle_pct']:.2f}%)",
+        fontsize=10.0, fontweight="bold", color="#1A237E",
+    )
+    h1, l1 = ax_top.get_legend_handles_labels()
+    h2, l2 = ax_top_r.get_legend_handles_labels()
+    ax_top.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.25, framealpha=0.95)
+    ax_top_r.grid(False)
+
+    # Bottom-Left: Co-scheduled timers while(true) vs single-pop if bug
+    ax_bug = fig.add_subplot(gs[1, 0])
+    tm_ok = PriorityQueueTimerManagerSim(use_sentinel=True, single_pop_bug=False)
+    tm_bug = PriorityQueueTimerManagerSim(use_sentinel=True, single_pop_bug=True)
+    for val in (101, 102, 103, 104):
+        tm_ok.add_timer(10, val)
+        tm_bug.add_timer(10, val)
+
+    ok_counts = []
+    bug_counts = []
+    step_ticks = list(range(8, 15))
+    for tk in range(1, 15):
+        tm_ok.tick()
+        tm_bug.tick()
+        if tk >= 8:
+            ok_counts.append(len(tm_ok.msg_queue))
+            bug_counts.append(len(tm_bug.msg_queue))
+
+    x_pos = np.arange(len(step_ticks))
+    w_bar = 0.36
+    ax_bug.bar(x_pos - w_bar / 2, ok_counts, width=w_bar, color="#2E7D32", edgecolor="#1B5E20", label="`while (true)` (正常: t=10 で 4件すべて即発火)")
+    ax_bug.bar(x_pos + w_bar / 2, bug_counts, width=w_bar, color="#C62828", edgecolor="#7F0000", label="`if` のみ (バグ: 1ティックに1件しか抜けず最大3ティック遅延)")
+    ax_bug.set_xticks(x_pos)
+    ax_bug.set_xticklabels([f"t={tk}" for tk in step_ticks], fontsize=8.0)
+    ax_bug.set_ylim(0, 5.2)
+    ax_bug.set_xlabel("ティック時刻 (t=10 に 4 個のタイマを同時予約)", fontsize=9.0, fontweight="bold")
+    ax_bug.set_ylabel("累積発火通知数 [件]", fontsize=9.0, fontweight="bold")
+    ax_bug.set_title("2. 同時刻複数タイマの消化比較 (`while(true)` vs `if` 漏れバグ)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_bug.legend(loc="upper left", fontsize=7.25, framealpha=0.95)
+
+    # Right panel: MikanOS osbook_day11d GOP FrameBuffer Simulation
+    ax_fb = fig.add_subplot(gs[:, 1])
+    w, h = 640, 400
+    fb = FrameBufferSimulator(width=w, height=h)
+    fb.fill_rectangle(0, 0, w, h - 50, (45, 118, 237))
+    fb.fill_rectangle(0, h - 50, w, 50, (1, 8, 17))
+    fb.fill_rectangle(0, h - 50, w // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, h - 40, 30, 30, (160, 160, 160))
+
+    for row_idx, line in enumerate(rep["console_lines"][:10]):
+        _draw_mikan_text(fb.buffer, 0, row_idx * 16, line, (255, 255, 255))
+
+    # Hello Window (160x52) at (300, 100)
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            if ch == "@":
+                col = (0, 0, 0)
+            elif ch == "$":
+                col = (132, 132, 132)
+            elif ch == ":":
+                col = (198, 198, 198)
+            else:
+                col = (255, 255, 255)
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, rep["displayed_str"], (0, 0, 0))
+
+    mx, my = 200, 220
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("3. MikanOS `osbook_day11d` 実行画面再現 (GOP FrameBuffer, t=720)", fontsize=10.6, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=9.0, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=9.0, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "t=600 で `value=6` と\n`value=-1` が両方表示!\n(-1 はワンショット終了)",
+        xy=(262, 102), xytext=(305, 225),
+        fontsize=7.9, fontweight="bold", color="#4A148C",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#F3E5F5", edgecolor="#7B1FA2"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#7B1FA2"),
+    )
+    ax_fb.annotate(
+        "t=720 のティック表示と並列に\n論理タイマ通知が正確に動作!",
+        xy=(405, 98), xytext=(315, 38),
+        fontsize=7.9, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+
+    plt.suptitle(
+        "第11章 11.4 複数タイマ管理とタイムアウト通知 `osbook_day11d` 実行シミュレーション",
+        fontsize=12.6, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig11_10_timer_priority_queue_heap_and_sentinel = generate_ch11_10_timer_priority_queue_heap_and_sentinel
+plot_fig11_11_timeout_message_and_requeue_timeline = generate_ch11_11_timeout_message_and_requeue_timeline
+plot_fig11_12_day11d_console_and_window_simulation = generate_ch11_12_day11d_console_and_window_simulation
