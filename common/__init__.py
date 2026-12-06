@@ -667,6 +667,10 @@ from common.os_sim import (
     plot_fig11_14_rsdp_36byte_layout_and_packed_diff,
     generate_ch11_15_rsdp_checksum_validation_and_faults,
     plot_fig11_15_rsdp_checksum_validation_and_faults,
+    Chapter11Quiz,
+    Chapter11TheoryValidator,
+    plot_chapter11_exercises_summary,
+    plot_chapter11_mastery_radar,
 )
 
 __all__ = [
@@ -1336,4 +1340,8 @@ __all__ = [
     "plot_fig11_14_rsdp_36byte_layout_and_packed_diff",
     "generate_ch11_15_rsdp_checksum_validation_and_faults",
     "plot_fig11_15_rsdp_checksum_validation_and_faults",
+    "Chapter11Quiz",
+    "Chapter11TheoryValidator",
+    "plot_chapter11_exercises_summary",
+    "plot_chapter11_mastery_radar",
 ]

@@ -45735,3 +45735,781 @@ def generate_ch11_15_rsdp_checksum_validation_and_faults(
 plot_fig11_13_acpi_motivation_and_uefi_config_table = generate_ch11_13_acpi_motivation_and_uefi_config_table
 plot_fig11_14_rsdp_36byte_layout_and_packed_diff = generate_ch11_14_rsdp_36byte_layout_and_packed_diff
 plot_fig11_15_rsdp_checksum_validation_and_faults = generate_ch11_15_rsdp_checksum_validation_and_faults
+
+
+# ==============================================================================
+# Chapter 11 Comprehensive Exercises: Theory, Quiz, Simulation & Radar Chart
+# ==============================================================================
+
+
+class Chapter11Quiz:
+    """Comprehensive 10-question quiz engine covering Sections 11.1 to 11.5 (incl. Col 11.1)."""
+
+    def __init__(self) -> None:
+        self.questions: list[QuizQuestion] = [
+            QuizQuestion(
+                question_id=1,
+                section="11.1",
+                topic="13段階初期化依存 DAG と std::deque<Message>(32) 罠",
+                question=(
+                    "11.1節 (`osbook_day11a`) で `ArrayQueue` を廃止して `main_queue = new std::deque<Message>;` "
+                    "へ移行する際の初期化順序制約と、`new std::deque<Message>(32)` の罠として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`new std::deque<Message>` は動的メモリ確保を伴うため `InitializeMemoryManager()` より後に実行する必要があり、"
+                        "`(32)` を付けると要素数 32 の空でない deque（`fill constructor`）が作られて不要な偽イベント処理が32回走る"
+                    ),
+                    (
+                        "`std::deque` は固定長配列をスタック上に確保するため `InitializeMemoryManager()` より前に生成できるが、"
+                        "`(32)` を付けないと容量が 0 になって `push_back` で即座にクラッシュする"
+                    ),
+                    (
+                        "`InitializeMainWindow()` より先に `InitializeMouse()` を呼ぶと、Z オーダーが自動的に正規化されて"
+                        "マウスが必ず最前面に表示される"
+                    ),
+                    (
+                        "`ArrayQueue` は C++20 でコンパイルエラーになるため `std::vector` に置き換えられた"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "11.1節では `new std::deque<Message>` の動的確保に `sbrk` ヒープが必要となるため `InitializeMemoryManager()` の後で生成します。"
+                    "また `ArrayQueue` のキャパシティ指定の名残で `(32)` を渡すと、デフォルト構築済み `Message{}` が 32 個詰まった状態で開始し、"
+                    "`kInterruptXHCI`（値0）の偽メッセージ32件を処理するバグを誘発します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=2,
+                section="11.1",
+                topic="2段階 Console 起動・無名名前空間と shared_ptr ラムダ捕捉",
+                question=(
+                    "11.1節 (`osbook_day11a`) における `Console` の2段階初期化、`namespace {}` の役割、"
+                    "および `InitializeMouse()` での `std::shared_ptr<Mouse>` ラムダ捕捉の意味として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`Console` は序盤に `screen_writer` で起動し、`InitializeLayer()` で `console_window->Writer()` へ切り替わる。"
+                        "`namespace {}` は各 `.cpp` 内の内部リンケージで ODR 衝突を防ぎ、ラムダが `mouse`（`shared_ptr`）を値捕捉することで"
+                        "`InitializeMouse()` 終了後も `Mouse` インスタンスの寿命が延長される"
+                    ),
+                    (
+                        "`namespace {}` に置かれた変数は自動的に全 `.cpp` ファイルから `extern` 参照できるグローバル公開シンボルになる"
+                    ),
+                    (
+                        "`InitializeMouse()` 内で生のローカルポインタをラムダに参照捕捉させることで、スタックフレーム破棄後もゼロコストで再利用できる"
+                    ),
+                    (
+                        "`Console` は最初から `LayerManager` 上のウィンドウを持たないため、出力先の切替は一切行われない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`main.cpp` を 375→126 行へ解体して9つの `Initialize*()` へ分離する際、各モジュール固有のバッファや状態は"
+                    "無名名前空間 `namespace {}`（内部リンケージ）に閉じ込めて ODR 衝突を防ぎます。`InitializeMouse()` ではローカル変数"
+                    "`auto mouse = std::make_shared<Mouse>(...)` をコールバックラムダ `[mouse](...)` が値捕捉するため、参照カウント 1 が維持されて生存し続けます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=3,
+                section="11.2",
+                topic="Local APIC MMIO レジスタ (LVT Timer / DCR) と周期計算",
+                question=(
+                    "11.2節 (`osbook_day11b`) において `0xFEE00320`（LVT Timer）と `0xFEE003E0`（Divide Config）に書き込む値、"
+                    "および `initial_count = 0xFFFFFFFF`・1 GHz バスクロック時の割り込み周期として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`divide_config = 0b1011`（1:1分周）、`lvt_timer = (0b010 << 16) | 0x41`（`0x00020041`: Periodic/Unmasked/Vector 0x41）を設定し、"
+                        "周期は $4,294,967,295 / 10^9 \\approx 4.295$ 秒になる"
+                    ),
+                    (
+                        "`divide_config = 0b0000`（1:1分周）、`lvt_timer = 0x00010020`（Masked One-shot）を設定し、周期は 1 ミリ秒になる"
+                    ),
+                    (
+                        "Local APIC の `current_count` は 0 から `initial_count` へ向かって加算（インクリメント）カウントアップする"
+                    ),
+                    (
+                        "`divide_config` のビット2は必ず `1` に設定しないとハードウェア例外が発生する"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "Intel SDM 仕様上、Divide Configuration Register (`0xFEE003E0`) は bit[3,1,0] を組み合わせ、`0b1011` が 1:1 分周を指定します。"
+                    "LVT Timer (`0xFEE00320`) は bit[18:17]=`01` (Periodic)・bit[16]=`0` (Unmasked)・bit[7:0]=`0x41` により `0x00020041` となり、"
+                    "ダウンカウンタが 0 に到達すると `initial_count` が自動リロードされ約 4.295 秒ごとに割り込みが入ります。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=4,
+                section="11.2",
+                topic="IDT Interrupt Gate・ベクタ優先度調停と EOI 忘れデッドロック",
+                question=(
+                    "11.2節 (`osbook_day11b`) における `InterruptVector::kLAPICTimer = 0x41` の IDT 登録と優先度調停、"
+                    "およびハンドラ末尾の `NotifyEndOfInterrupt()`（EOI: `0xFEE000B0`）を忘れた場合の挙動として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "IDT には `MakeIDTAttr(DescriptorType::kInterruptGate, 0)`（`0x8E00`: 突入時 `IF=0` 自動マスク）で登録し、"
+                        "Local APIC の優先度クラス `vector >> 4` により `0x41 > 0x40`（xHCI）で調停される。"
+                        "EOI 書き込みを忘れると `ISR[0x41]=1` が残り続け、以降 `0x41` 以下（`0x41` 自身と `0x40`）の全割り込みが永久にブロックされる"
+                    ),
+                    (
+                        "`kInterruptGate` ではなく `kTrapGate` を使うため、ハンドラ実行中も常に割り込みが多重ネストする"
+                    ),
+                    (
+                        "EOI を書き忘れても Local APIC が 1 クロック後に自動で `ISR` ビットをクリアするため、実害は全くない"
+                    ),
+                    (
+                        "ベクタ番号が小さいほど優先度が高いため、`kXHCI (0x40)` が常に `kLAPICTimer (0x41)` に優先する"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "x86-64 Local APIC はベクタ上位4ビット（`vector >> 4`）を優先度クラス、下位4ビットをサブ優先度とし、数値が大きいほど高優先度です（`0x41 > 0x40`）。"
+                    "Interrupt Gate (`0x8E00`) でハンドラ実行中は `RFLAGS.IF=0` となり、ハンドラ末尾で `*reinterpret_cast<uint32_t*>(0xfee000b0) = 0` "
+                    "(EOI) を書かないと `ISR[0x41]` がクリアされず、以後のタイマおよび xHCI 割り込みが完全にデッドロックします。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=5,
+                section="11.3",
+                topic="TimerManager 256倍細粒度化と sti;hlt Interrupt Shadow",
+                question=(
+                    "11.3節 (`osbook_day11c`) で導入された `TimerManager` の初期化不変条件、"
+                    "`initial_count = 0x1000000u` による解像度変化、および `sti\\n\\thlt` の動作として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`timer_manager = new TimerManager;` を `initial_count = 0x1000000u;`（1 GHz 時 16.777ms / 59.60Hz・約 256 倍細粒度化）より"
+                        "必ず先に実行して null 参照を防ぎ、メインループでは `cli/CurrentTick()/sti` と連続命令 `sti; hlt`（Interrupt Shadow）で "
+                        "Lost Wakeup レースなしに省電力待機する"
+                    ),
+                    (
+                        "`initial_count = 0x1000000u` を先に書いてから `new TimerManager` を実行した方が、初回割り込みの遅延が少なく安全である"
+                    ),
+                    (
+                        "`sti` と `hlt` の間に別の命令や C++ 関数呼び出しを挟んでも x86-64 は常に `hlt` 完了まで割り込みを遅延させる"
+                    ),
+                    (
+                        "`tick_` を `uint16_t` にしておけば 1 GHz バス環境でも 100 年以上オーバーフローしない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "11.3節では `initial_count = 0x1000000u` ($2^{24}$) により約 4.295 秒→約 16.777 ms（256倍高解像度）へ改善し、"
+                    "割り込みハンドラから `main_queue` を経由せず `timer_manager->Tick()` を直接呼びます。"
+                    "`timer_manager` の `new` はタイマ開始前に必須であり、空キュー時の `cli -> __asm__(\"sti\\n\\thlt\")` は x86-64 の Interrupt Shadow "
+                    "（`sti` 直後の1命令境界では外部割り込みを受け付けない）を利用して Lost Wakeup を根絶します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=6,
+                section="11.3",
+                topic="コラム 11.1: volatile 修飾子とコンパイラ最適化 (LICM / -Wvolatile)",
+                question=(
+                    "11.3節 コラム 11.1 における `volatile unsigned long tick_{0}` の必要性、"
+                    "C++20 の `-Wvolatile` 警告、および `std::atomic` との違いとして正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`volatile` はコンパイラの LICM（ループ不変コード移動）や空ループ消滅を防いで毎回メモリから `tick_` を再読込させるが、"
+                        "マルチコア間のメモリバリアや不可分 RMW 保証は持たない（`std::atomic` が担う）。"
+                        "また C++20 では `++tick_` に `-Wvolatile` 非推奨警告が出るため `tick_ = tick_ + 1;` 等と区別される"
+                    ),
+                    (
+                        "`volatile` を付けるだけでマルチコア SMP 環境における CPU キャッシュコヒーレンシとメモリオーダリングが完全に保証される"
+                    ),
+                    (
+                        "`-O2` 最適化下でも `volatile` なしのポーリングループ `while (tick_ < 5)` は必ず毎回 RAM を再読込するため無限ループにはならない"
+                    ),
+                    (
+                        "`std::atomic` は MMIO デバイスレジスタの副作用保持のために設計されたキーワードであり、スレッド間同期には使えない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "最適化 `-O2` では `while (tick_ < N)` の中で `tick_` が書き換わらないと判断されると、ループ外への読み込み巻き上げ（LICM）により"
+                    "レジスタ値を見続けて永久ハングするか、空ループごと削除されます。`volatile` は「毎回のメモリ読み書きを省略しない」制約をコンパイラに課しますが、"
+                    "マルチコア同期・RMW 不可分性には `std::atomic` が必要です（C++20 では `volatile` に対する `++` 複合代入が非推奨）。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=7,
+                section="11.4",
+                topic="Timer の反転 operator< と番兵 (Sentinel) による Min-Heap",
+                question=(
+                    "11.4節 (`osbook_day11d`) の `std::priority_queue<Timer>` で最短タイムアウトを先頭 (`top()`) に取り出す"
+                    "`operator<` 定義と、コンストラクタで `Timer{ULONG_MAX, -1}`（番兵）を積む理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`lhs.Timeout() > rhs.Timeout()` を返すことで「タイムアウトが遠いほど優先度が低い」Min-Heap を構築して $\\mathcal{O}(1)$ 参照 / $\\mathcal{O}(\\log N)$ 更新を実現し、"
+                        "番兵を 1 件常駐させることで `Tick()` 内の `empty()` 判定分岐を完全に排除する"
+                    ),
+                    (
+                        "`lhs.Timeout() < rhs.Timeout()` を返すことで最小値優先ヒープになり、番兵には `timeout = 0` を指定する"
+                    ),
+                    (
+                        "番兵が `tick == ULONG_MAX` 未満でも常に `top()` に浮上して `Tick()` ごとに削除される"
+                    ),
+                    (
+                        "`std::priority_queue` は双方向リンクリストなので `top()` の参照に $\\mathcal{O}(N)$ かかる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`std::priority_queue` はデフォルトの `std::less`（`a < b` が真なら `a` の優先度が低い）で Max-Heap を作るため、"
+                    "`operator<` を `lhs.Timeout() > rhs.Timeout()` と反転することで最小 `timeout` が頂点に立つ Min-Heap になります。"
+                    "さらに `std::numeric_limits<unsigned long>::max()` の番兵を投入しておけば `timers_` は決して空にならず、`Tick()` で `empty()` 検査が不要になります。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=8,
+                section="11.4",
+                topic="Message::kTimerTimeout 構造とゼロドリフト周期再登録",
+                question=(
+                    "11.4節 (`osbook_day11d`) の `Message` 共用体（24B）、`TimerManager::Tick()` の同刻発火処理、"
+                    "およびゼロドリフト周期タイマ再登録の方法として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`Message` は `type` + 4B パディング + `arg.timer` (`timeout` 8B + `value` 4B) + 4B 末尾パディングの 24 バイトであり、"
+                        "`Tick()` は `while (true)` で期限到来タイマを同刻全消化し（`msg` 作成後に `pop()` して Use-After-Pop を回避）、"
+                        "周期タイマは `msg.arg.timer.timeout + 100` で再登録することで処理遅延による位相ドリフトをゼロに抑える"
+                    ),
+                    (
+                        "`CurrentTick() + 100` で再登録すれば、ハンドラ処理が 3 ティック遅れても累積ドリフトは一切発生しない"
+                    ),
+                    (
+                        "`Tick()` は 1 回の割り込みにつき最大 1 個しかタイマを発火できない仕様である"
+                    ),
+                    (
+                        "`timers_.pop()` を呼んだ後でも `const auto& t = timers_.top()` の参照は引き続き安全に読み取れる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`timers_.top()` はヒープ先頭要素への参照を返すため、先に `timers_.pop()` すると参照 `t` がダングリング状態（Use-After-Pop）になります。"
+                    "MikanOS では `Message m` へ `t.Timeout()` / `t.Value()` をコピーして `msg_queue_.push_back(m)` してから `timers_.pop()` します。"
+                    "また再登録時に「実測時刻 `CurrentTick()`」ではなく「予定時刻 `msg.arg.timer.timeout + 100`」を基準とすることで累積ドリフトを防ぎます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=9,
+                section="11.5",
+                topic="ACPI PM タイマ動機・UEFI ConfigurationTable と System V ABI",
+                question=(
+                    "11.5節 (`osbook_day11e`) で LAPIC タイマに加えて **ACPI PM タイマ** を導入する理由、"
+                    "およびブートローダ `Main.c` からカーネルへ `RSDP` ポインタを渡す経路として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "LAPIC タイマのバス周波数は CPU/環境依存（例: 1 GHz vs 24 MHz で 41.7 倍差）なのに対し、"
+                        "ACPI PM タイマは全 PC 共通で **3.579545 MHz**（NTSC 色副搬送波基準）固定である。"
+                        "`Main.c` が `gST->ConfigurationTable` から `gEfiAcpiTableGuid` を探索し、System V AMD64 ABI 第3引数（`RDX` レジスタ）経由で "
+                        "`KernelMainNewStack(frame_buffer_config, memory_map, acpi_table)` へ渡す"
+                    ),
+                    (
+                        "ACPI PM タイマの周波数は CPU の動作クロックと同一であり、省電力状態になると毎秒変動する"
+                    ),
+                    (
+                        "UEFI 環境では 64 ビット物理メモリの 0xE0000〜0xFFFFF を直接スキャンして探す以外の取得手段が存在しない"
+                    ),
+                    (
+                        "`KernelMainNewStack` の第3引数は Windows x64 ABI の `R8` レジスタ固定で渡される"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "Local APIC タイマだけでは「100 ティックが実時間の何秒か」を OS 側が知ることができません。そこで全 PC 共通の固定周波数 3.579545 MHz を持つ"
+                    "ACPI PM タイマで LAPIC 周波数を実測較正します（第12章）。その入り口となる RSDP は `MikanLoaderPkg/Main.c` が UEFI `ConfigurationTable` から"
+                    "`gEfiAcpiTableGuid` (ACPI 2.0+) を検索して見つけ、System V AMD64 ABI の第3引数レジスタ `RDX` でカーネルへ渡します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=10,
+                section="11.5",
+                topic="36バイト RSDP パック構造体・SumBytes<uint8_t>・チェックサム検証",
+                question=(
+                    "11.5節 (`osbook_day11e`) の `acpi::RSDP` 構造体と `RSDP::IsValid()` に関する説明として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`__attribute__((packed))` により構造体サイズは厳密に **36 バイト**（非パック時は `alignof=8` で 40B に膨張）となり、"
+                        "`strncmp(signature, \"RSD PTR \", 8) == 0`、`revision == 2`、先頭 20B および全体 36B の `uint8_t` 剰余和 `SumBytes` がともに 0 であることを検証する"
+                        "（ただし 8bit 加算チェックサムゆえに相殺する 2 バイト反転には脆弱）"
+                    ),
+                    (
+                        "`__attribute__((packed))` を付けなくても C++ コンパイラは自動的に `RSDP` を 36 バイトに詰める"
+                    ),
+                    (
+                        "`signature` は末尾が NUL 終端 (`\"RSD PTR\\0\"`) のため `strcmp` で安全に比較できる"
+                    ),
+                    (
+                        "`SumBytes<T>` の戻り値を `uint64_t` で計算すれば、合計値が 256 の倍数でなくても自動的に 0 に丸められる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`acpi::RSDP` は 33 バイト目以降に `char reserved[3]` を持つため、`__attribute__((packed))` を外すと 8 バイト境界合わせにより"
+                    "末尾に 4 バイトのパディングが入って `sizeof == 40` になります。また `signature[8]` は NUL 終端を持たないため `strncmp(..., 8)` が必須であり、"
+                    "`SumBytes<uint8_t>` 特殊化によって `uint8_t` 型で 8bit 加算（mod 256）を行い、ACPI 1.0 部分 (20B) と拡張全体 (36B) の双方の和が 0 かを検証します。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[int, int]) -> dict[str, Any]:
+        """Evaluate submitted answers and return score, percentage, and section-wise mastery rates."""
+        return _evaluate_chapter_quiz(self.questions, user_answers)
+
+
+class Chapter11TheoryValidator:
+    """Validation helper for Chapter 11 (Timers, Interrupts, Priority Queue & ACPI RSDP)."""
+
+    @staticmethod
+    def validate_modularization_and_deque(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate osbook_day11a refactoring metrics, DAG order, and deque(32) pitfall (11.1)."""
+        summary = KernelModularizationSim.total_diff_summary()
+        deque_bug = DequeInitPitfallSim.simulate(
+            "deque_32_pitfall", total_iters=38, real_xhci_irq_iters=(35,)
+        )
+        deque_ok = DequeInitPitfallSim.simulate(
+            "deque_empty", total_iters=38, real_xhci_irq_iters=(35,)
+        )
+        boot_ok = KernelModularizationSim.simulate_boot_sequence()
+
+        exp_z_order = [
+            "DesktopBG (Z=0)",
+            "Console (Z=1)",
+            "MainWindow (Z=2)",
+            "Mouse (Z=3)",
+        ]
+
+        errors: list[str] = []
+        if data.get("main_before") != summary["main_before"] or data.get("main_after") != summary["main_after"]:
+            errors.append(
+                f"main.cpp 行数: 期待値=({summary['main_before']} -> {summary['main_after']}), "
+                f"入力値=({data.get('main_before')} -> {data.get('main_after')})"
+            )
+        if data.get("spurious_with_32") != deque_bug["spurious_process_events_calls"]:
+            errors.append(
+                f"deque(32) 偽処理回数: 期待値={deque_bug['spurious_process_events_calls']}, "
+                f"入力値={data.get('spurious_with_32')}"
+            )
+        if data.get("spurious_empty") != deque_ok["spurious_process_events_calls"]:
+            errors.append(
+                f"deque() 偽処理回数: 期待値={deque_ok['spurious_process_events_calls']}, "
+                f"入力値={data.get('spurious_empty')}"
+            )
+        if data.get("boot_succeeded") is not boot_ok.succeeded:
+            errors.append(f"13段階ブートDAG成否: 期待値={boot_ok.succeeded}, 入力値={data.get('boot_succeeded')}")
+        if data.get("z_order_stack") != exp_z_order:
+            errors.append(f"Zオーダースタック: 期待値={exp_z_order}, 入力値={data.get('z_order_stack')}")
+
+        if not errors:
+            return True, (
+                f"正解！11.1 main.cpp 解体 ({summary['main_before']}→{summary['main_after']}行)・"
+                f"13段階初期化DAG・deque(32) 罠を検証しました。"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_lapic_timer_mmio(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate Local APIC MMIO registers, LVT Timer bits, DCR 1:1, and period (11.2)."""
+        cfg_periodic = LVTTimerConfig(vector=0x41, masked=False, timer_mode="Periodic")
+        exp_lvt = cfg_periodic.encode()  # 0x00020041
+        exp_divider = LAPICTimerRegisterSim.decode_divide_config(data.get("divide_config", 0b1011))
+        initial_count = data.get("initial_count", LAPICTimerRegisterSim.COUNT_MAX)
+        bus_freq_hz = data.get("bus_freq_hz", 1_000_000_000.0)
+        exp_period_s = LVTTimerConfig.period_seconds(
+            initial_count=initial_count,
+            divide_config=data.get("divide_config", 0b1011),
+            bus_freq_hz=bus_freq_hz,
+        )
+
+        errors: list[str] = []
+        if data.get("lvt_timer_raw") != exp_lvt:
+            in_val = data.get("lvt_timer_raw")
+            in_str = f"0x{in_val:08X}" if isinstance(in_val, int) else repr(in_val)
+            errors.append(f"lvt_timer: 期待値=0x{exp_lvt:08X}, 入力値={in_str}")
+        if data.get("divider_ratio") != exp_divider or exp_divider != 1:
+            errors.append(f"分周比: 期待値=1 (0b1011), 入力値={data.get('divider_ratio')}")
+        if data.get("idt_attr") != 0x8E00:
+            errors.append(f"IDT Interrupt Gate属性: 期待値=0x8E00, 入力値={data.get('idt_attr')}")
+        if data.get("priority_class") != (0x41 >> 4):
+            errors.append(f"APIC優先度クラス (0x41>>4): 期待値=4, 入力値={data.get('priority_class')}")
+        if data.get("eoi_addr") != 0xFEE0_00B0:
+            errors.append(f"EOI MMIO アドレス: 期待値=0xFEE000B0, 入力値={data.get('eoi_addr')}")
+        p_in = data.get("period_s")
+        if p_in is None or abs(p_in - exp_period_s) > 1e-6:
+            errors.append(f"タイマ割り込み周期(s): 期待値={exp_period_s:.9f}, 入力値={p_in}")
+
+        if not errors:
+            return True, (
+                f"正解！11.2 LVT Timer (0x{exp_lvt:08X})・DCR 1:1・優先度クラス 4・"
+                f"周期 {exp_period_s:.6f}s を検証しました。"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_tick_granularity_and_volatile(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 256x granularity, 64-bit counter lifespan, HLT duty cycle, and volatile (11.3 & Col 11.1)."""
+        metrics = TimerManagerSim.compute_granularity_metrics(
+            initial_count=data.get("initial_count", TimerManagerSim.INITIAL_COUNT_DAY11C),
+            divide_config=0b1011,
+            bus_freq_hz=data.get("bus_freq_hz", 1_000_000_000.0),
+        )
+
+        errors: list[str] = []
+        p_ms_in = data.get("period_ms")
+        if p_ms_in is None or abs(p_ms_in - metrics["period_ms"]) > 1e-3:
+            errors.append(f"tick 周期(ms): 期待値={metrics['period_ms']:.4f}, 入力値={p_ms_in}")
+        f_hz_in = data.get("freq_hz")
+        if f_hz_in is None or abs(f_hz_in - metrics["freq_hz"]) > 0.05:
+            errors.append(f"tick 周波数(Hz): 期待値={metrics['freq_hz']:.3f}, 入力値={f_hz_in}")
+        sp_in = data.get("speedup_vs_day11b")
+        if sp_in is None or abs(sp_in - metrics["speedup_vs_day11b"]) > 0.1:
+            errors.append(f"day11b比細粒度倍率: 期待値={metrics['speedup_vs_day11b']:.2f}x, 入力値={sp_in}")
+        if data.get("init_manager_before_timer") is not True:
+            errors.append("init_manager_before_timer は True (new TimerManager が先) でなければなりません")
+        if data.get("volatile_loop_escaped") is not True or data.get("non_volatile_o2_escaped") is not False:
+            errors.append("コラム11.1: volatile=True で脱出、non-volatile -O2 で LICM ハングが必要です")
+        duty_hlt = data.get("hlt_duty_cycle_pct")
+        if duty_hlt is None or not (0.0 < duty_hlt < 25.0):
+            errors.append(f"sti;hlt CPU稼働率は 0% 超 25% 未満であるべきです (入力値={duty_hlt})")
+
+        if not errors:
+            return True, (
+                f"正解！11.3 周期 {metrics['period_ms']:.3f}ms ({metrics['freq_hz']:.2f}Hz, "
+                f"{metrics['speedup_vs_day11b']:.1f}x 細粒度化)・sti;hlt 省電力・volatile LICM 防止を検証しました。"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_priority_queue_and_drift(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate Min-Heap reversed operator<, sentinel, Message 24B layout, and zero-drift requeue (11.4)."""
+        layout = MessageLayoutAnalyzer.struct_layout_summary()
+        t_early = TimerSpec(timeout=200, value=2)
+        t_late = TimerSpec(timeout=600, value=-1)
+        exp_cmp = t_early.cpp_less_than(t_late)  # 200 > 600 => False (early has HIGHER priority!)
+
+        period = data.get("requeue_period", 100)
+        start_timeout = data.get("start_timeout", 200)
+        n_requeues = data.get("n_requeues", 5)
+        handler_delay_ticks = data.get("handler_delay_ticks", 3)
+
+        sim_nodrift = MikanOSDay11dSim(
+            use_drift_requeue=False, handler_delay_ticks=handler_delay_ticks
+        ).run(
+            total_ticks=start_timeout + n_requeues * (period + handler_delay_ticks) + 20,
+            initial_timers=((start_timeout, 2), (600, -1)),
+            requeue_period=period,
+        )
+        sim_drifted = MikanOSDay11dSim(
+            use_drift_requeue=True, handler_delay_ticks=handler_delay_ticks
+        ).run(
+            total_ticks=start_timeout + n_requeues * (period + handler_delay_ticks) + 20,
+            initial_timers=((start_timeout, 2), (600, -1)),
+            requeue_period=period,
+        )
+        nodrift_seq = [ev["msg_timeout"] for ev in sim_nodrift["events"] if ev["msg_value"] > 0]
+        drifted_seq = [ev["msg_timeout"] for ev in sim_drifted["events"] if ev["msg_value"] > 0]
+        exp_nodrift_last = nodrift_seq[n_requeues]
+        exp_drifted_last = drifted_seq[n_requeues]
+        exp_accum_drift = exp_drifted_last - exp_nodrift_last
+
+        errors: list[str] = []
+        if data.get("sizeof_message") != layout["sizeof"]:
+            errors.append(f"sizeof(Message): 期待値={layout['sizeof']}, 入力値={data.get('sizeof_message')}")
+        if data.get("alignof_message") != layout["alignof"]:
+            errors.append(f"alignof(Message): 期待値={layout['alignof']}, 入力値={data.get('alignof_message')}")
+        if data.get("early_less_than_late") is not exp_cmp:
+            errors.append(f"Timer(200) < Timer(600): 期待値={exp_cmp}, 入力値={data.get('early_less_than_late')}")
+        if data.get("sentinel_timeout") != 0xFFFF_FFFF_FFFF_FFFF:
+            errors.append(f"番兵 timeout: 期待値=0xFFFFFFFFFFFFFFFF, 入力値={data.get('sentinel_timeout')}")
+        if data.get("nodrift_last_timeout") != exp_nodrift_last:
+            errors.append(f"ゼロドリフト最終タイムアウト: 期待値={exp_nodrift_last}, 入力値={data.get('nodrift_last_timeout')}")
+        if data.get("drifted_last_timeout") != exp_drifted_last:
+            errors.append(f"ドリフト蓄積後タイムアウト: 期待値={exp_drifted_last}, 入力値={data.get('drifted_last_timeout')}")
+        if data.get("accumulated_drift_ticks") != exp_accum_drift:
+            errors.append(f"累積ドリフト(ticks): 期待値={exp_accum_drift}, 入力値={data.get('accumulated_drift_ticks')}")
+
+        if not errors:
+            return True, (
+                f"正解！11.4 Message 24B・Min-Heap 反転比較・番兵・ゼロドリフト再登録 "
+                f"(遅延累積 {exp_accum_drift} ticks 回避) を検証しました。"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_acpi_rsdp_and_checksum(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate ACPI PM timer frequency, 36B packed RSDP, 20B/36B checksum, and ABI registers (11.5)."""
+        pm = HardwareTimerCatalog.acpi_pm_timing_metrics()
+        rsdp_sum = RSDPLayoutAnalyzer.summary()
+        lapic_rows = HardwareTimerCatalog.lapic_100_ticks_wall_seconds()
+        exp_ratio = lapic_rows[2]["ticks_100_seconds"] / lapic_rows[0]["ticks_100_seconds"]
+
+        errors: list[str] = []
+        if data.get("acpi_pm_freq_hz") != pm["freq_hz"]:
+            errors.append(f"ACPI PM周波数(Hz): 期待値={pm['freq_hz']}, 入力値={data.get('acpi_pm_freq_hz')}")
+        wrap_in = data.get("wrap_24bit_seconds")
+        if wrap_in is None or abs(wrap_in - pm["wrap_24bit_seconds"]) > 1e-3:
+            errors.append(f"24bitラップ周期(s): 期待値={pm['wrap_24bit_seconds']:.5f}, 入力値={wrap_in}")
+        ratio_in = data.get("lapic_env_ratio")
+        if ratio_in is None or abs(ratio_in - exp_ratio) > 0.2:
+            errors.append(f"LAPIC環境間速度差倍率: 期待値={exp_ratio:.2f}x, 入力値={ratio_in}")
+        if data.get("packed_size") != rsdp_sum["packed_size"] or data.get("unpacked_size") != rsdp_sum["unpacked_size"]:
+            errors.append(
+                f"RSDP サイズ (packed/unpacked): 期待値=(36, 40), "
+                f"入力値=({data.get('packed_size')}, {data.get('unpacked_size')})"
+            )
+        if data.get("abi_arg_regs") != ("RDI", "RSI", "RDX"):
+            errors.append(f"System V ABI 3引数レジスタ: 期待値=('RDI', 'RSI', 'RDX'), 入力値={data.get('abi_arg_regs')}")
+        if data.get("valid_sum20") != 0 or data.get("valid_sum36") != 0:
+            errors.append(
+                f"正常RSDPチェックサム (sum20, sum36): 期待値=(0, 0), "
+                f"入力値=({data.get('valid_sum20')}, {data.get('valid_sum36')})"
+            )
+
+        if not errors:
+            return True, (
+                f"正解！11.5 ACPI PM 3.579545MHz・36B packed RSDP (vs 40B)・"
+                f"System V ABI (RDI, RSI, RDX)・20B/36B チェックサムを検証しました。"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+
+def plot_chapter11_exercises_summary(
+    output_path: Path | str = "11/result/fig11_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 11 comprehensive exercises curriculum & timer/ACPI summary (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(2, 2, figsize=(15.4, 10.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第11章 タイマとACPI — 総合演習問題カリキュラム & 割り込み・時刻管理・RSDP 検証マップ\n"
+        "(Chapter 11 Comprehensive Exercises: Modularization, LAPIC Timer, Priority Queue & ACPI RSDP)",
+        fontsize=13.2,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.98,
+    )
+
+    # Panel 1 (Top-Left): 第11章 5節の技術スタック構造
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第11章 タイマ・割り込み・ACPI 5大技術ステージ", fontsize=10.6, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("11.1 カーネルモジュール分割", "main.cpp 375→126行・13段階DAG・deque(32)罠・Mouse shared_ptr", "#E3F2FD", "#1565C0"),
+        ("11.2 Local APIC タイマ割り込み", "LVT 0x00020041・DCR 0b1011 (1:1)・Vector 0x41 > 0x40・EOI必須", "#FFF3E0", "#E65100"),
+        ("11.3 TimerManager & volatile", "0x1000000u (256x)・sti;hlt Interrupt Shadow・LICM無限ループ防止", "#E8F5E9", "#2E7D32"),
+        ("11.4 優先度付きキュー & 番兵", "反転operator< Min-Heap・番兵ULONG_MAX・24B Message・ゼロドリフト", "#F3E5F5", "#6A1B9A"),
+        ("11.5 ACPI PMタイマ & RSDP", "3.579545 MHz基準時計・UEFI GUID探索・36B packed・20B/36B和=0", "#FCE4EC", "#AD1457"),
+    ]
+    y_pos = 0.87
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.055), 0.95, 0.135,
+            boxstyle="round,pad=0.012", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.05, y_pos + 0.032, title, fontsize=8.8, fontweight="bold", color=border)
+        ax1.text(0.05, y_pos - 0.024, desc, fontsize=7.65, color="#263238")
+        y_pos -= 0.195
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): 総合演習・自動検証モジュール構成比率
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 第11章 総合演習・自動検証スコープ配分 (全10問 + C++20)", fontsize=10.6, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "11.1 モジュール分割\n& deque罠 (20%)",
+        "11.2 LAPIC MMIO\n& EOI (20%)",
+        "11.3 TimerManager\n& volatile (20%)",
+        "11.4 Min-Heap\n& ゼロドリフト (20%)",
+        "11.5 ACPI PM\n& 36B RSDP (20%)",
+    ]
+    weights = [20, 20, 20, 20, 20]
+    colors = ["#1976D2", "#F57C00", "#2E7D32", "#7B1FA2", "#C2185B"]
+    wedges, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.0f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.68,
+        labeldistance=1.15,
+        textprops=dict(fontsize=8.2, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.52, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+    ax2.text(0, 0, "Chapter 11\n5 Sections\n10 Quiz Qs", ha="center", va="center", fontsize=9.0, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): UEFI -> RSDP -> LAPIC -> TimerManager 統合パイプライン
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. UEFI RSDP 検証 → タイマ割り込み → HLT 統合制御フロー", fontsize=10.6, fontweight="bold", color="#0D47A1", pad=8)
+
+    stages = [
+        ("1. UEFI ConfigurationTable", "gEfiAcpiTableGuid 探索 → RDX (System V ABI 第3引数) で RSDP を渡す", "#E3F2FD", "#1565C0"),
+        ("2. acpi::Initialize(rsdp)", "36B packed RSDP 検査 ('RSD PTR ', rev==2, sum20==0, sum36==0)", "#FCE4EC", "#AD1457"),
+        ("3. InitializeLAPICTimer()", "timer_manager 先行 new (番兵積込) → DCR 0b1011, LVT 0x00020041, 0x1000000u", "#FFF3E0", "#E65100"),
+        ("4. IntHandlerLAPICTimer (0x41)", "TimerManager::Tick() で期限到来を Min-Heap から全消化 & EOI (0xFEE000B0)", "#E8F5E9", "#2E7D32"),
+        ("5. KernelMainNewStack Loop", "cli/CurrentTick()/sti → キュー空なら sti;hlt で CPU を省電力待機", "#EDE7F6", "#512DA8"),
+    ]
+    for idx, (name, detail, bg, border) in enumerate(stages):
+        y = 0.89 - idx * 0.195
+        box = FancyBboxPatch(
+            (0.03, y - 0.055), 0.94, 0.125,
+            boxstyle="round,pad=0.012", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax3.add_patch(box)
+        ax3.text(0.055, y + 0.025, name, fontsize=8.7, fontweight="bold", color=border)
+        ax3.text(0.055, y - 0.026, detail, fontsize=7.55, color="#37474F")
+        if idx < len(stages) - 1:
+            next_y_top = (0.89 - (idx + 1) * 0.195) + 0.07 + 0.012
+            curr_y_bot = (y - 0.055) - 0.012
+            ax3.annotate(
+                "", xy=(0.5, next_y_top), xytext=(0.5, curr_y_bot),
+                arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.6),
+            )
+    ax3.set_xlim(0, 1.0)
+    ax3.set_ylim(0, 1.0)
+    ax3.axis("off")
+
+    # Panel 4 (Bottom-Right): 11.2 -> 11.3 -> 11.4 定量改善ベンチマーク
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 第11章 タイマ周期細粒度化 & CPU稼働率改善 (day11b → day11d)", fontsize=10.6, fontweight="bold", color="#0D47A1", pad=8)
+
+    day11b_sim = MikanOSDay11cSim(use_day11c=False).run_timeline(total_steps=60, use_hlt=False)
+    day11c_sim = MikanOSDay11cSim(use_day11c=True).run_timeline(total_steps=60, use_hlt=True, atomic_sti_hlt=True)
+    day11d_sim = MikanOSDay11dSim().run(total_ticks=720)
+
+    x_labels = [
+        "11.2 (day11b)\nビジーループ\n(4.295s周期)",
+        "11.3 (day11c)\nsti;hlt 省電力\n(16.78ms周期)",
+        "11.4 (day11d)\nMin-Heap+HLT\n(複数タイマ)",
+    ]
+    duty_vals = [
+        day11b_sim["cpu_duty_cycle_pct"],
+        day11c_sim["cpu_duty_cycle_pct"],
+        day11d_sim["cpu_duty_cycle_pct"],
+    ]
+    bar_colors = ["#EF5350", "#26A69A", "#1E88E5"]
+
+    bars = ax4.bar(x_labels, duty_vals, color=bar_colors, edgecolor="#37474F", width=0.46, linewidth=1.2)
+    ax4.set_ylabel("CPU アクティブ稼働率 (%) [低いほど省電力]", fontsize=9.0, fontweight="bold")
+    ax4.set_ylim(0, 122)
+
+    notes = [
+        f"{duty_vals[0]:.1f}%\n(連続ビジー待機)",
+        f"{duty_vals[1]:.1f}%\n(256x高解像度+HLT)",
+        f"{duty_vals[2]:.1f}%\n(O(log N)遅延発火のみ起動)",
+    ]
+    for bar, note in zip(bars, notes):
+        h_val = bar.get_height()
+        ax4.text(
+            bar.get_x() + bar.get_width() / 2,
+            h_val + 3.0,
+            note,
+            ha="center",
+            va="bottom",
+            fontsize=8.3,
+            fontweight="bold",
+            color="#1A237E",
+        )
+    ax4.grid(True, linestyle="--", alpha=0.5, axis="y")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def plot_chapter11_mastery_radar(
+    output_path: Path | str = "11/result/fig11_ex2_ch11_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 11 5-axis section-wise mastery radar chart (11.1 to 11.5, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rates = mastery_rates if mastery_rates is not None else {f"11.{i}": 100.0 for i in range(1, 6)}
+
+    setup_plot_style()
+
+    sections = ["11.1", "11.2", "11.3", "11.4", "11.5"]
+    labels = [
+        "11.1 ソースコード整理\n(DAG・deque罠・Mouse)",
+        "11.2 タイマ割り込み\n(LVT/DCR・優先度・EOI)",
+        "11.3 細かく時間を計る\n(256x・sti;hlt・volatile)",
+        "11.4 複数タイマ\n(Min-Heap・番兵・ドリフト)",
+        "11.5 ACPI PM & RSDP\n(3.58MHz・36B検証)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(9.6, 8.8), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#1E88E5", linewidth=2.5, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#2196F3", alpha=0.3)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 105)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 114, lbl,
+            fontsize=9.2, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(r_label_angle, r + 3, f"{r}%", color="#607D8B", fontsize=8.0, ha="center", va="center")
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第11章 タイマとACPI 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13,
+        fontweight="bold",
+        color=title_color,
+        y=0.98,
+    )
+
+    plt.tight_layout(rect=[0.02, 0.02, 0.98, 0.86])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path

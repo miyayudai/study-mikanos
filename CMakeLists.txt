@@ -293,6 +293,9 @@ add_test(NAME test_ch11_priority_queue_timer COMMAND ch11_priority_queue_timer)
 add_executable(ch11_acpi_rsdp src/ch11/os_chapter11_acpi_rsdp.cpp)
 add_test(NAME test_ch11_acpi_rsdp COMMAND ch11_acpi_rsdp)
 
+add_executable(ch11_os_chapter11_exercises src/ch11/os_chapter11_exercises.cpp)
+add_test(NAME test_ch11_os_chapter11_exercises COMMAND ch11_os_chapter11_exercises --test)
+
 
 
 

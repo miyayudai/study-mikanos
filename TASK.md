@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第11章 11.5 ACPI PMタイマとRSDP (`osbook_day11e`) (`11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb`) (Issue #93)
+- **直前完了タスク**: 第11章 演習問題 (`11/11_Exercises.ipynb`) (Issue #94)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -31,7 +31,7 @@
 | **第8章** | メモリ管理 | 7 | `day08a`–`08c` | GDT（セグメンテーション）、4階層ページテーブル初期設定、`BitmapMemoryManager` | あり | 完了 (8/8) |
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `new`演算子とヒープ、`Layer`と`LayerManager`、TSC時間計測と差分描画最適化 | あり | 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、ダブルバッファリング（`ShadowBuffer`）によるチラつき解消、ドラッグ移動 | あり | 完了 (8/8) |
-| **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 進行中 (5/6) |
+| **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス | あり | 未着手 (0/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 未着手 (0/6) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **92 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **93 / 228 ユニット完了** |
 
 ---
 
@@ -263,7 +263,8 @@
   - `osbook_day11c` → `osbook_day11d` 全5ファイル差分（`+83 / -15`）、`Timer` クラスと反転 `operator<`（`lhs.Timeout() > rhs.Timeout()`）による $\mathcal{O}(1)$ 参照 / $\mathcal{O}(\log N)$ 二分 Min-Heap と Strict Weak Ordering・Max-Heap 餓死バグ実証、番兵 `Timer{ULONG_MAX, -1}` による空チェック排除、`Message::kTimerTimeout` 24B タグ付き共用体、`TimerManager::Tick()` の `while (true)` 同刻全消化（`t=600` で `value=6` と `-1` 同時通知）・Use-After-Pop 防止・`AddTimer`/再入保護、ゼロドリフト周期再登録（`msg.arg.timer.timeout + 100` vs `CurrentTick() + 100`）、C++20/Python 検証・3図版再現
 - [x] **11.5 ACPI PMタイマとRSDP (`osbook_day11e`)** (`11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb`) (Issue #93)
   - `osbook_day11d` → `osbook_day11e` 全8ファイル差分（`+115 / -18`）、LAPICバス周波数依存性（41.7倍環境差）と 3.579545 MHz ACPI PM タイマ基準時計の動機、UEFI `ConfigurationTable` での `gEfiAcpiTableGuid` 探索と System V AMD64 ABI (`RDX`) 経由 `KernelMainNewStack` 引数渡し、36B `__attribute__((packed))` `RSDP` 構造体と40B末尾パディング罠・`XSDT` 36B非整列、8bit剰余チェックサム（`SumBytes<T>`/`SumBytes<uint8_t>`特殊化・20B/36B二重検証・`strncmp(..., 8)`・相殺エラー限界）、C++20/ASan/UBSan検証・Python再現・3図版生成
-- [ ] **第11章 演習問題** (`11/11_Exercises.ipynb`)
+- [x] **第11章 演習問題** (`11/11_Exercises.ipynb`) (Issue #94)
+  - 第11章全5節＋コラム11.1総合演習：13段階初期化DAG・`deque(32)`罠・`Mouse` `shared_ptr`寿命、LVT Timer `0x00020041`/DCR `0b1011`・EOI忘れデッドロック、256倍細粒度化・`sti;hlt` Interrupt Shadow・`volatile` LICM防止、Min-Heap反転 `operator<`・番兵 `ULONG_MAX`・24B `Message`・ゼロドリフト再登録、3.579545MHz ACPI PM・UEFI GUID探索・36B `RSDP` 20B/36Bチェックサム、C++20/ASan/UBSan検証・10問自己採点テスト・5軸レーダーチャート
 
 ### 第12章 キー入力 (`12/`)
 - [ ] **12.1 FADTを探す (`osbook_day12a`)** (`12/12.1_Locating_ACPI_FADT.ipynb`)
