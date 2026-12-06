@@ -619,6 +619,15 @@ from common.os_sim import (
     plot_fig11_02_initialization_dag_and_memory_lifecycle,
     generate_ch11_03_deque_pitfall_and_mouse_encapsulation,
     plot_fig11_03_deque_pitfall_and_mouse_encapsulation,
+    LVTTimerConfig,
+    Chapter11_2DiffCatalog,
+    LAPICInterruptControllerSim,
+    generate_ch11_04_lapic_lvt_periodic_and_divider_bits,
+    plot_fig11_04_lapic_lvt_periodic_and_divider_bits,
+    generate_ch11_05_lapic_timer_interrupt_e2e_pipeline,
+    plot_fig11_05_lapic_timer_interrupt_e2e_pipeline,
+    generate_ch11_06_lapic_periodic_execution_and_console_timeline,
+    plot_fig11_06_lapic_periodic_execution_and_console_timeline,
 )
 
 __all__ = [
@@ -1240,4 +1249,13 @@ __all__ = [
     "plot_fig11_02_initialization_dag_and_memory_lifecycle",
     "generate_ch11_03_deque_pitfall_and_mouse_encapsulation",
     "plot_fig11_03_deque_pitfall_and_mouse_encapsulation",
+    "LVTTimerConfig",
+    "Chapter11_2DiffCatalog",
+    "LAPICInterruptControllerSim",
+    "generate_ch11_04_lapic_lvt_periodic_and_divider_bits",
+    "plot_fig11_04_lapic_lvt_periodic_and_divider_bits",
+    "generate_ch11_05_lapic_timer_interrupt_e2e_pipeline",
+    "plot_fig11_05_lapic_timer_interrupt_e2e_pipeline",
+    "generate_ch11_06_lapic_periodic_execution_and_console_timeline",
+    "plot_fig11_06_lapic_periodic_execution_and_console_timeline",
 ]

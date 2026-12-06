@@ -42451,3 +42451,727 @@ def generate_ch11_03_deque_pitfall_and_mouse_encapsulation(
 plot_fig11_01_main_cpp_decomposition_and_metrics = generate_ch11_01_main_cpp_decomposition_and_metrics
 plot_fig11_02_initialization_dag_and_memory_lifecycle = generate_ch11_02_initialization_dag_and_memory_lifecycle
 plot_fig11_03_deque_pitfall_and_mouse_encapsulation = generate_ch11_03_deque_pitfall_and_mouse_encapsulation
+
+
+
+# =============================================================================
+# Chapter 11.2: Local APIC Timer Interrupts (`osbook_day11b`)
+# =============================================================================
+
+_LVT_MODE_TO_BITS: Dict[str, int] = {
+    "One-shot": 0b00,
+    "Periodic": 0b01,
+    "TSC-Deadline": 0b10,
+    "Reserved": 0b11,
+}
+_LVT_BITS_TO_MODE: Dict[int, str] = {v: k for k, v in _LVT_MODE_TO_BITS.items()}
+
+
+@dataclass(frozen=True)
+class LVTTimerConfig:
+    """Bit-level representation of the Local APIC LVT Timer Register (0xFEE00320)."""
+
+    vector: int = 0x41
+    masked: bool = False
+    timer_mode: str = "Periodic"
+    delivery_status: bool = False
+
+    def encode(self) -> int:
+        """Encode fields into the 32-bit LVT Timer register value."""
+        mode_bits = _LVT_MODE_TO_BITS.get(self.timer_mode)
+        if mode_bits is None:
+            raise ValueError(f"Invalid timer_mode: {self.timer_mode}")
+        if not (0 <= self.vector <= 0xFF):
+            raise ValueError(f"Vector out of range [0, 255]: {self.vector}")
+        return (
+            (mode_bits << 17)
+            | ((1 if self.masked else 0) << 16)
+            | ((1 if self.delivery_status else 0) << 12)
+            | (self.vector & 0xFF)
+        )
+
+    @classmethod
+    def from_raw(cls, raw: int) -> LVTTimerConfig:
+        """Decode a raw 32-bit LVT Timer register value."""
+        mode_code = (raw >> 17) & 0b11
+        return cls(
+            vector=raw & 0xFF,
+            masked=bool((raw >> 16) & 1),
+            timer_mode=_LVT_BITS_TO_MODE[mode_code],
+            delivery_status=bool((raw >> 12) & 1),
+        )
+
+    @staticmethod
+    def period_seconds(
+        initial_count: int = LAPICTimerRegisterSim.COUNT_MAX,
+        divide_config: int = 0b1011,
+        bus_freq_hz: float = 1_000_000_000.0,
+    ) -> float:
+        """Compute timer interrupt period in seconds for given count, divider, and bus clock."""
+        if bus_freq_hz <= 0:
+            raise ValueError("bus_freq_hz must be positive")
+        divider = LAPICTimerRegisterSim.decode_divide_config(divide_config)
+        return (float(initial_count) * float(divider)) / float(bus_freq_hz)
+
+
+class Chapter11_2DiffCatalog:
+    """Catalog of exact git diff deltas between `osbook_day11a` and `osbook_day11b`."""
+
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/interrupt.cpp",
+            "added": 14,
+            "deleted": 0,
+            "role": "Add IntHandlerLAPICTimer & register IDT[0x41] Interrupt Gate",
+        },
+        {
+            "file": "kernel/interrupt.hpp",
+            "added": 3,
+            "deleted": 0,
+            "role": "Define InterruptVector::kLAPICTimer = 0x41",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 10,
+            "deleted": 2,
+            "role": "Include timer.hpp, call InitializeLAPICTimer(), printk on timer IRQ",
+        },
+        {
+            "file": "kernel/message.hpp",
+            "added": 1,
+            "deleted": 0,
+            "role": "Add Message::kInterruptLAPICTimer enum value",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 6,
+            "deleted": 1,
+            "role": "Set lvt_timer=(0b010<<16)|kLAPICTimer and initial_count=kCountMax",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": sum(d["added"] for d in cls.FILE_DELTAS),
+            "total_deleted": sum(d["deleted"] for d in cls.FILE_DELTAS),
+            "net_delta": sum(d["added"] - d["deleted"] for d in cls.FILE_DELTAS),
+        }
+
+
+class LAPICInterruptControllerSim:
+    """End-to-end simulation of Local APIC Timer Periodic Interrupts (`osbook_day11b`)."""
+
+    VECTOR_XHCI = 0x40
+    VECTOR_LAPIC_TIMER = 0x41
+    APIC_EOI_ADDR = 0xFEE000B0
+
+    def __init__(self) -> None:
+        self.idt: dict[int, dict[str, Any]] = {}
+        self.irr: set[int] = set()
+        self.isr: set[int] = set()
+        self.rflags_if: bool = True
+        self.msg_queue: list[str] = []
+        self.queue_bound: bool = False
+
+        self.divide_config: int = 0
+        self.lvt_timer: int = 0x00010000  # Masked One-shot at reset
+        self.initial_count: int = 0
+        self.current_count: int = 0
+        self.running: bool = False
+
+        self.timer_irqs_generated: int = 0
+        self.timer_irqs_serviced: int = 0
+        self.timer_msgs_handled: int = 0
+        self.xhci_irqs_serviced: int = 0
+        self.xhci_msgs_handled: int = 0
+        self.blocked_by_isr_events: int = 0
+        self.fast_counter: int = 0
+        self.console_lines: list[str] = ["Welcome to MikanOS!"]
+        self.faults: list[str] = []
+
+    def initialize_interrupt(self, bind_queue: bool = True) -> None:
+        """Register kXHCI (0x40) and kLAPICTimer (0x41) Interrupt Gates in IDT."""
+        self.queue_bound = bind_queue
+        for vec, name in (
+            (self.VECTOR_XHCI, "IntHandlerXHCI"),
+            (self.VECTOR_LAPIC_TIMER, "IntHandlerLAPICTimer"),
+        ):
+            self.idt[vec] = {
+                "attr": 0x8E00,  # Present=1, DPL=0, Type=14 (Interrupt Gate -> IF=0)
+                "selector": 0x08,
+                "handler": name,
+            }
+
+    def initialize_lapic_timer(
+        self,
+        initial_count: int = LAPICTimerRegisterSim.COUNT_MAX,
+        divide_config: int = 0b1011,
+        mode: str = "Periodic",
+        masked: bool = False,
+    ) -> None:
+        """Configure DCR, LVT Timer, and Initial Count (triggers countdown immediately)."""
+        self.divide_config = divide_config
+        cfg = LVTTimerConfig(
+            vector=self.VECTOR_LAPIC_TIMER,
+            masked=masked,
+            timer_mode=mode,
+        )
+        self.lvt_timer = cfg.encode()
+        self.initial_count = initial_count & 0xFFFFFFFF
+        self.current_count = self.initial_count
+        self.running = self.initial_count > 0
+
+    def notify_end_of_interrupt(self) -> None:
+        """Write 0 to EOI register (0xFEE000B0), clearing highest-priority ISR bit."""
+        if self.isr:
+            highest = max(self.isr)
+            self.isr.remove(highest)
+
+    def inject_xhci_irq(self) -> None:
+        """Simulate an external xHCI MSI interrupt requesting vector 0x40."""
+        self.irr.add(self.VECTOR_XHCI)
+
+    def _highest_or_none(self, vec_set: set[int]) -> int | None:
+        return max(vec_set) if vec_set else None
+
+    def dispatch_pending_interrupts(self, omit_eoi: bool = False) -> list[str]:
+        """Arbitrate IRR vs ISR priorities and run IDT handlers if IF=1."""
+        serviced_order: list[str] = []
+        while self.rflags_if and self.irr:
+            irr_vec = self._highest_or_none(self.irr)
+            isr_vec = self._highest_or_none(self.isr)
+            if irr_vec is None:
+                break
+            # Priority class is upper 4 bits (vec >> 4); full vector breaks ties within class.
+            if isr_vec is not None and (irr_vec >> 4) <= (isr_vec >> 4) and irr_vec <= isr_vec:
+                self.blocked_by_isr_events += 1
+                break
+
+            if irr_vec not in self.idt:
+                self.faults.append(f"CPU #NP / Triple Fault: IDT[0x{irr_vec:02X}] not present")
+                self.irr.remove(irr_vec)
+                break
+
+            self.irr.remove(irr_vec)
+            self.isr.add(irr_vec)
+
+            # Interrupt Gate clears RFLAGS.IF upon entry
+            saved_if = self.rflags_if
+            if (self.idt[irr_vec]["attr"] & 0x0F00) == 0x0E00:
+                self.rflags_if = False
+
+            if not self.queue_bound:
+                self.faults.append("Null pointer dereference on msg_queue inside handler")
+                self.rflags_if = saved_if
+                break
+
+            if irr_vec == self.VECTOR_LAPIC_TIMER:
+                self.timer_irqs_serviced += 1
+                self.msg_queue.append("kInterruptLAPICTimer")
+                serviced_order.append("kLAPICTimer(0x41)")
+                if not omit_eoi:
+                    self.notify_end_of_interrupt()
+            elif irr_vec == self.VECTOR_XHCI:
+                self.xhci_irqs_serviced += 1
+                self.msg_queue.append("kInterruptXHCI")
+                serviced_order.append("kXHCI(0x40)")
+                self.notify_end_of_interrupt()
+
+            self.rflags_if = saved_if
+        return serviced_order
+
+    def step_cycles(
+        self,
+        bus_cycles: int,
+        omit_eoi: bool = False,
+        dispatch: bool = True,
+    ) -> list[str]:
+        """Advance hardware timer countdown by `bus_cycles` and optionally dispatch IRQs."""
+        divider = LAPICTimerRegisterSim.decode_divide_config(self.divide_config)
+        ticks = bus_cycles // divider
+        cfg = LVTTimerConfig.from_raw(self.lvt_timer)
+
+        remaining = ticks
+        while remaining > 0 and self.running:
+            if remaining >= self.current_count:
+                remaining -= self.current_count
+                if not cfg.masked:
+                    self.irr.add(cfg.vector)
+                    self.timer_irqs_generated += 1
+                if cfg.timer_mode == "Periodic":
+                    self.current_count = self.initial_count
+                else:
+                    self.current_count = 0
+                    self.running = False
+            else:
+                self.current_count -= remaining
+                remaining = 0
+
+        if dispatch:
+            return self.dispatch_pending_interrupts(omit_eoi=omit_eoi)
+        return []
+
+    def run_main_loop_step(self, omit_eoi: bool = False) -> str | None:
+        """Simulate one iteration of KernelMainNewStack while(true) loop."""
+        self.fast_counter += 1
+        self.rflags_if = False  # cli
+        if not self.msg_queue:
+            self.rflags_if = True  # sti
+            self.dispatch_pending_interrupts(omit_eoi=omit_eoi)
+            return None
+
+        msg = self.msg_queue.pop(0)
+        self.rflags_if = True  # sti
+        self.dispatch_pending_interrupts(omit_eoi=omit_eoi)
+
+        if msg == "kInterruptLAPICTimer":
+            self.timer_msgs_handled += 1
+            self.console_lines.append("Timer interrupt")
+        elif msg == "kInterruptXHCI":
+            self.xhci_msgs_handled += 1
+        return msg
+
+    @classmethod
+    def simulate_timeline(
+        cls,
+        total_steps: int = 50,
+        timer_period_steps: int = 10,
+        xhci_steps: tuple[int, ...] = (10, 23, 30, 44),
+        omit_eoi: bool = False,
+    ) -> dict[str, Any]:
+        """Simulate periodic LAPIC timer interrupts + xHCI mouse events across discrete steps."""
+        sim = cls()
+        sim.initialize_interrupt(bind_queue=True)
+        sim.initialize_lapic_timer(initial_count=timer_period_steps, divide_config=0b1011, mode="Periodic")
+
+        steps: list[int] = []
+        current_counts: list[int] = []
+        timer_msgs: list[int] = []
+        xhci_msgs: list[int] = []
+        isr_locked: list[int] = []
+        queue_depths: list[int] = []
+        arbitration_logs: list[str] = []
+
+        for s in range(1, total_steps + 1):
+            if s in xhci_steps:
+                sim.inject_xhci_irq()
+            serviced = sim.step_cycles(1, omit_eoi=omit_eoi, dispatch=True)
+            if serviced:
+                arbitration_logs.append(f"t={s}: {' -> '.join(serviced)}")
+            sim.run_main_loop_step(omit_eoi=omit_eoi)
+            # Drain any secondary pending message on the same logical step for display clarity
+            while sim.msg_queue:
+                sim.run_main_loop_step(omit_eoi=omit_eoi)
+
+            steps.append(s)
+            current_counts.append(sim.current_count)
+            timer_msgs.append(sim.timer_msgs_handled)
+            xhci_msgs.append(sim.xhci_msgs_handled)
+            isr_locked.append(1 if sim.VECTOR_LAPIC_TIMER in sim.isr else 0)
+            queue_depths.append(len(sim.msg_queue))
+
+        return {
+            "steps": steps,
+            "current_counts": current_counts,
+            "timer_msgs": timer_msgs,
+            "xhci_msgs": xhci_msgs,
+            "isr_locked": isr_locked,
+            "queue_depths": queue_depths,
+            "arbitration_logs": arbitration_logs,
+            "console_lines": sim.console_lines,
+            "blocked_by_isr_events": sim.blocked_by_isr_events,
+            "fast_counter": sim.fast_counter,
+        }
+
+
+def _draw_mikan_glyph(buf: np.ndarray, x: int, y: int, ch: str, color: tuple[int, int, int]) -> None:
+    """Render an 8x16 glyph from get_hankaku_font_data() into an RGB numpy array."""
+    font = get_hankaku_font_data()
+    rows = font.get(ord(ch))
+    if rows is None:
+        return
+    h, w, _ = buf.shape
+    for row in range(16):
+        bits = rows[row]
+        py = y + row
+        if not (0 <= py < h):
+            continue
+        for col in range(8):
+            if (bits << col) & 0x80:
+                px = x + col
+                if 0 <= px < w:
+                    buf[py, px] = color
+
+
+def _draw_mikan_text(buf: np.ndarray, x: int, y: int, text: str, color: tuple[int, int, int]) -> None:
+    """Render an ASCII string at 8px horizontal pitch into an RGB numpy array."""
+    for i, ch in enumerate(text):
+        _draw_mikan_glyph(buf, x + i * 8, y, ch, color)
+
+
+def generate_ch11_04_lapic_lvt_periodic_and_divider_bits(
+    output_path: str | Path = "11/result/fig11_04_lapic_lvt_periodic_and_divider_bits.png",
+) -> Path:
+    """Generate Fig 11.4: LVT Timer (0xFEE00320) & DCR (0xFEE003E0) bitfields + Periodic waveform (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(16.5, 7.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.15, 1.0], height_ratios=[1.0, 1.05], hspace=0.38, wspace=0.22)
+
+    # Left panel (spanning both rows): 32-bit LVT Timer & DCR Bit Layouts
+    ax_bits = fig.add_subplot(gs[:, 0])
+    ax_bits.set_xlim(0, 10)
+    ax_bits.set_ylim(0, 10)
+    ax_bits.axis("off")
+    ax_bits.set_title(
+        "1. LVT Timer (`0xFEE00320`) & Divide Config (`0xFEE003E0`) ビット構造比較",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # 32-bit LVT Timer Register breakdown bar
+    ax_bits.text(0.25, 9.45, "LVT Timer Register (`0xFEE00320`) 32-bit 構造", fontsize=9.5, fontweight="bold", color="#0D47A1")
+    bit_fields = [
+        (0.25, 2.9, "Bits 31..19 (13bit)\nReserved = 0", "#ECEFF1", "#546E7A"),
+        (3.15, 1.4, "18:17\nMode\n(2bit)", "#FFE0B2", "#E65100"),
+        (4.55, 1.1, "16\nMask\n(1bit)", "#FFCDD2", "#C62828"),
+        (5.65, 1.1, "15..13\nRsv", "#ECEFF1", "#546E7A"),
+        (6.75, 0.9, "12\nDS", "#E1F5FE", "#0277BD"),
+        (7.65, 0.85, "11..8\nRsv", "#ECEFF1", "#546E7A"),
+        (8.5, 1.3, "7..0\nVector\n(8bit)", "#C8E6C9", "#2E7D32"),
+    ]
+    for bx, bw, lbl, fc, ec in bit_fields:
+        ax_bits.add_patch(FancyBboxPatch((bx, 8.15), bw - 0.04, 1.08, boxstyle="round,pad=0.04", facecolor=fc, edgecolor=ec, lw=1.5))
+        ax_bits.text(bx + (bw - 0.04) / 2, 8.69, lbl, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#212121")
+
+    # Day09b/11a vs Day11b concrete register values
+    cmp_cards = [
+        (
+            6.25, "#FFEBEE", "#C62828",
+            "Before (`osbook_day09b` / `11a` 時間計測専用): `0x00010020`",
+            "lvt_timer = (0b001 << 16) | 32;  // Mode=00 (One-shot), Mask=1 (割り込み禁止), Vec=32\n"
+            "• Mask=1 のため Current Count == 0 になっても CPU へ割り込みを通知しない（ストップウォッチ用途）",
+        ),
+        (
+            4.38, "#E8F5E9", "#2E7D32",
+            "After (`osbook_day11b` 周期タイマ割り込み): `0x00020041`",
+            "lvt_timer = (0b010 << 16) | InterruptVector::kLAPICTimer;  // Mode=01 (Periodic), Mask=0, Vec=0x41\n"
+            "• Mask=0 で割り込み有効化！ Mode=01 で 0 到達時に Initial Count を自動リロードし無限に周期発火",
+        ),
+    ]
+    for yb, fc, ec, title, body in cmp_cards:
+        ax_bits.add_patch(FancyBboxPatch((0.25, yb), 9.55, 1.62, boxstyle="round,pad=0.08", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax_bits.text(0.42, yb + 1.28, title, fontsize=8.8, fontweight="bold", color=ec)
+        ax_bits.text(0.42, yb + 0.56, body, fontsize=7.6, color="#212121", va="center", linespacing=1.42)
+
+    # DCR mapping card (pure ASCII in monospace so column alignment & glyphs are 100% clean)
+    ax_bits.add_patch(FancyBboxPatch((0.25, 2.05), 9.55, 2.05, boxstyle="round,pad=0.08", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6))
+    ax_bits.text(0.42, 3.78, "Divide Configuration Register (`0xFEE003E0`) — ビット [3, 1, 0] 変則マッピング (bit 2 = 0 固定)", fontsize=8.6, fontweight="bold", color="#0D47A1")
+    ax_bits.text(
+        0.42, 2.86,
+        "b3 b2 b1 b0 | (b3,b1,b0) | Ratio   ||  b3 b2 b1 b0 | (b3,b1,b0) | Ratio\n"
+        " 0  0  0  0 |    000    | 1 / 2   ||   1  0  0  0 |    100    | 1 / 32\n"
+        " 0  0  0  1 |    001    | 1 / 4   ||   1  0  0  1 |    101    | 1 / 64\n"
+        " 0  0  1  0 |    010    | 1 / 8   ||   1  0  1  0 |    110    | 1 / 128\n"
+        " 0  0  1  1 |    011    | 1 / 16  ||   1  0  1  1 |    111    | 1 / 1  (<- MikanOS 1:1)",
+        fontsize=7.6, fontfamily="monospace", color="#212121", va="center", linespacing=1.34,
+    )
+
+    # Interrupt Vector Space card
+    ax_bits.add_patch(FancyBboxPatch((0.25, 0.2), 9.55, 1.55, boxstyle="round,pad=0.08", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.6))
+    ax_bits.text(0.42, 1.44, "x86-64 割り込みベクタ空間 & APIC 優先度クラス (`Class = Vector >> 4`)", fontsize=8.7, fontweight="bold", color="#E65100")
+    ax_bits.text(
+        0.42, 0.76,
+        "• 0x00〜0x1F (0〜31): CPU 例外予約 (#DE, #DF, #GP, #PF 等)  |  0x20〜0xFF: OS/デバイス自由割り当て\n"
+        "• 0x40 (`kXHCI`): Class 4, Sub=0  |  0x41 (`kLAPICTimer`): Class 4, Sub=1 (同時到着時は 0x41 が優先!)",
+        fontsize=7.6, color="#212121", va="center", linespacing=1.42,
+    )
+
+    # Top-Right: Periodic vs One-Shot Sawtooth Countdown
+    ax_wave = fig.add_subplot(gs[0, 1])
+    t_grid = np.linspace(0, 3.2, 321)
+    periodic_count = np.where(t_grid < 1.0, 1.0 - t_grid, np.where(t_grid < 2.0, 2.0 - t_grid, np.where(t_grid < 3.0, 3.0 - t_grid, 4.0 - t_grid)))
+    oneshot_count = np.maximum(0.0, 1.0 - t_grid)
+
+    ax_wave.plot(t_grid, periodic_count, color="#2E7D32", lw=2.3, label="Periodic Mode (0b01, Mask=0) → 自動リロード")
+    ax_wave.plot(t_grid, oneshot_count, color="#C62828", lw=2.0, ls="--", label="One-Shot Mode (0b00, Mask=1) → 0 で停止")
+    for k in (1.0, 2.0, 3.0):
+        ax_wave.axvline(k, color="#1565C0", ls=":", lw=1.2)
+        ax_wave.scatter([k], [0.0], color="#1565C0", s=55, zorder=5)
+        ax_wave.annotate(
+            f"IRQ #{int(k)}\n(0x41)", xy=(k, 0.04), xytext=(k - 0.36, 0.25),
+            fontsize=7.5, fontweight="bold", color="#0D47A1",
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor="#90CAF9", alpha=0.95),
+            arrowprops=dict(arrowstyle="->", lw=1.1, color="#1565C0"),
+        )
+
+    ax_wave.set_xlim(0, 3.2)
+    ax_wave.set_ylim(-0.08, 1.22)
+    ax_wave.set_xlabel("経過サイクル (Initial Count 単位)", fontsize=9.0, fontweight="bold")
+    ax_wave.set_ylabel("Current Count / Initial Count", fontsize=9.0, fontweight="bold")
+    ax_wave.set_title("2. One-Shot vs Periodic カウントダウン & 自動リロード波形", fontsize=10.5, fontweight="bold", color="#1A237E")
+    ax_wave.legend(loc="upper right", fontsize=7.8, framealpha=0.95)
+
+    # Bottom-Right: Period across Bus Frequencies & Dividers for kCountMax = 0xFFFFFFFF
+    ax_freq = fig.add_subplot(gs[1, 1])
+    div_codes = [0b1011, 0b0000, 0b0001, 0b0010, 0b0011, 0b1000, 0b1001, 0b1010]
+    div_vals = [LAPICTimerRegisterSim.decode_divide_config(c) for c in div_codes]
+    bus_configs = [
+        ("1 GHz (QEMU標準仮想APIC)", 1.0e9, "#1565C0", "o"),
+        ("133 MHz (FSB典型値)", 133.33e6, "#2E7D32", "s"),
+        ("100 MHz (BCLK標準)", 100.0e6, "#EF6C00", "^"),
+        ("24 MHz (Core Crystal)", 24.0e6, "#7B1FA2", "D"),
+    ]
+    for lbl, f_hz, col, mk in bus_configs:
+        periods = [LVTTimerConfig.period_seconds(LAPICTimerRegisterSim.COUNT_MAX, c, f_hz) for c in div_codes]
+        ax_freq.plot(div_vals, periods, marker=mk, lw=2.0, color=col, label=lbl)
+
+    ax_freq.scatter([1], [4.294967295], color="#D32F2F", s=85, zorder=6)
+    ax_freq.annotate(
+        "QEMU 1:1 かつ 0xFFFFFFFF:\nT = 4.295 秒/回\n(「約4秒に1回 Timer interrupt」の正体!)",
+        xy=(1, 4.295), xytext=(3.2, 6.8),
+        fontsize=7.8, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#C62828"),
+    )
+    ax_freq.set_xscale("log", base=2)
+    ax_freq.set_yscale("log")
+    ax_freq.set_xticks(div_vals)
+    ax_freq.set_xticklabels([f"÷{d}" for d in div_vals], fontsize=8.4)
+    ax_freq.set_xlabel("Divide Configuration 分周比 D", fontsize=9.0, fontweight="bold")
+    ax_freq.set_ylabel("割り込み周期 T [秒] (対数スケール)", fontsize=9.0, fontweight="bold")
+    ax_freq.set_title("3. `initial_count = 0xFFFFFFFF` 時のバス周波数別・割り込み周期 T", fontsize=10.5, fontweight="bold", color="#1A237E")
+    ax_freq.legend(loc="lower right", fontsize=7.6, framealpha=0.95)
+
+    plt.suptitle(
+        "第11章 11.2 Local APIC タイマの LVT/DCR レジスタ構造・周期モード・割り込み周期数理 (`osbook_day11b`)",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_05_lapic_timer_interrupt_e2e_pipeline(
+    output_path: str | Path = "11/result/fig11_05_lapic_timer_interrupt_e2e_pipeline.png",
+) -> Path:
+    """Generate Fig 11.5: End-to-End LAPIC Timer Interrupt Pipeline & Forgotten-EOI Fault Injection (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, (ax_pipe, ax_fault) = plt.subplots(1, 2, figsize=(16.5, 7.6), gridspec_kw={"width_ratios": [1.08, 1.05]})
+    fig.patch.set_facecolor("#FAFAFA")
+
+    # Left: 8-Stage Hardware/Software E2E Pipeline
+    ax_pipe.set_xlim(0, 10)
+    ax_pipe.set_ylim(0, 10)
+    ax_pipe.axis("off")
+    ax_pipe.set_title(
+        "1. Periodic タイマ割り込み E2E パイプライン (HW → IDT → Handler → Main)",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    stages = [
+        (8.85, "#E3F2FD", "#1565C0", "① `InitializeLAPICTimer()` (`timer.cpp`)",
+         "DCR=0b1011 (1:1), LVT=(0b010<<16)|0x41 (Periodic, Unmasked), ICR=0xFFFFFFFF"),
+        (7.65, "#FFF3E0", "#E65100", "② ハードウェア減算 & リロード (`Current Count == 0`)",
+         "Current Count が 0 到達 → HW が自動で Current := Initial 再設定 & APIC IRR[0x41]=1"),
+        (6.45, "#FFF8E1", "#F57F17", "③ APIC 調停 & CPU 割り込み受理 (`IF == 1` 命令境界)",
+         "IRR最高優先(0x41 > 0x40) を受理 → IRR[0x41]=0, ISR[0x41]=1, 40B InterruptFrame 退避"),
+        (5.25, "#F3E5F5", "#7B1FA2", "④ `IDT[0x41]` Interrupt Gate 参照 (`attr = 0x8E00`)",
+         "Type=0xE により CPU が自動で RFLAGS.IF=0 (割り込み禁止) に遷移しハンドラへ分岐"),
+        (4.05, "#E8F5E9", "#2E7D32", "⑤ `IntHandlerLAPICTimer` (`__attribute__((interrupt))`)",
+         "msg_queue->push_back(Message{Message::kInterruptLAPICTimer});  // キュー積載"),
+        (2.85, "#FFEBEE", "#C62828", "⑥ `NotifyEndOfInterrupt()` (`*0xFEE000B0 = 0`) & `IRETQ`",
+         "LAPIC EOI 書込で ISR[0x41]=0 に解除 → IRETQ で RIP/CS/RFLAGS(IF=1)/RSP/SS を復元"),
+        (1.45, "#E0F2F1", "#00695C", "⑦ `KernelMainNewStack` 排他取り出し (`cli` → `pop_front` → `sti`)",
+         "IF=0 区間で std::deque 先頭要素を安全に取り出し、即座に IF=1 へ復帰"),
+        (0.25, "#E8EAF6", "#283593", "⑧ イベントディスパッチ (`switch (msg.type)`)",
+         "case Message::kInterruptLAPICTimer: printk(\"Timer interrupt\\n\");  // コンソール出力"),
+    ]
+    for idx, (yb, fc, ec, title, desc) in enumerate(stages):
+        ax_pipe.add_patch(FancyBboxPatch((0.25, yb), 9.5, 0.80, boxstyle="round,pad=0.05", facecolor=fc, edgecolor=ec, lw=1.5))
+        ax_pipe.text(0.42, yb + 0.54, title, fontsize=8.45, fontweight="bold", color=ec)
+        ax_pipe.text(0.45, yb + 0.17, desc, fontsize=7.45, color="#212121")
+        if idx < len(stages) - 1:
+            next_top = stages[idx + 1][0] + 0.85
+            ax_pipe.annotate("", xy=(5.0, next_top), xytext=(5.0, yb - 0.04),
+                             arrowprops=dict(arrowstyle="->", lw=1.6, color="#37474F"))
+
+    # Right: Normal EOI vs Forgotten EOI Fault Injection
+    ax_fault.set_title(
+        "2. `NotifyEndOfInterrupt()` 有無による割り込み生存性実験 (Fault Injection)",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+    ok_res = LAPICInterruptControllerSim.simulate_timeline(
+        total_steps=50, timer_period_steps=10, xhci_steps=(10, 23, 30, 44), omit_eoi=False
+    )
+    bad_res = LAPICInterruptControllerSim.simulate_timeline(
+        total_steps=50, timer_period_steps=10, xhci_steps=(10, 23, 30, 44), omit_eoi=True
+    )
+
+    t = np.array(ok_res["steps"])
+    ax_fault.step(t, ok_res["timer_msgs"], where="post", color="#2E7D32", lw=2.5,
+                  label="正常系 (EOI 送信あり): Timer IRQ 累計処理数")
+    ax_fault.step(t, ok_res["xhci_msgs"], where="post", color="#1565C0", lw=2.2, ls="-.",
+                  label="正常系 (EOI 送信あり): xHCI マウス IRQ 累計処理数")
+    ax_fault.step(t, bad_res["timer_msgs"], where="post", color="#C62828", lw=2.5,
+                  label="異常系 (EOI 忘れ): Timer IRQ 累計処理数 (初回後フリーズ!)")
+    ax_fault.step(t, bad_res["xhci_msgs"], where="post", color="#EF6C00", lw=2.2, ls="--",
+                  label="異常系 (EOI 忘れ): xHCI マウス IRQ 累計処理数 (0回・道連れ停止!)")
+
+    ax_fault.axvspan(10, 50, color="#FFCDD2", alpha=0.22, label="異常系: ISR[0x41] = 1 ロック区間")
+    ax_fault.annotate(
+        "t=10 初回発火後に EOI 忘れ\n→ ISR[0x41]=1 のまま固着\n→ 次回 Timer(0x41) も\n   下位 xHCI(0x40) も永久遮断!",
+        xy=(10, 1.0), xytext=(15, 2.75),
+        fontsize=8.0, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#C62828"),
+    )
+    ax_fault.annotate(
+        f"正常系: 50ステップで\nTimer={ok_res['timer_msgs'][-1]}回, xHCI={ok_res['xhci_msgs'][-1]}回\nすべて遅延なく処理!",
+        xy=(50, 5.0), xytext=(28, 4.35),
+        fontsize=8.0, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#2E7D32"),
+    )
+
+    ax_fault.set_xlim(1, 51)
+    ax_fault.set_ylim(-0.25, 5.8)
+    ax_fault.set_xlabel("シミュレーション時間ステップ", fontsize=9.5, fontweight="bold")
+    ax_fault.set_ylabel("メインループ処理済み割り込み数 [回]", fontsize=9.5, fontweight="bold")
+    ax_fault.legend(loc="upper left", fontsize=7.9, framealpha=0.95)
+
+    plt.suptitle(
+        "第11章 11.2 Local APIC タイマ割り込み E2E パイプラインと EOI 忘れデッドロック検証 (`osbook_day11b`)",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_06_lapic_periodic_execution_and_console_timeline(
+    output_path: str | Path = "11/result/fig11_06_lapic_periodic_execution_and_console_timeline.png",
+) -> Path:
+    """Generate Fig 11.6: Dual-IRQ arbitration timeline + MikanOS osbook_day11b virtual framebuffer (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, (ax_tl, ax_fb) = plt.subplots(1, 2, figsize=(16.5, 7.2), gridspec_kw={"width_ratios": [1.0, 1.15]})
+    fig.patch.set_facecolor("#FAFAFA")
+
+    # Left: Dual-Interrupt Sawtooth + Priority Arbitration Timeline
+    res = LAPICInterruptControllerSim.simulate_timeline(
+        total_steps=50, timer_period_steps=10, xhci_steps=(10, 23, 30, 44), omit_eoi=False
+    )
+    t_tl = np.concatenate(([0], np.array(res["steps"])))
+    c_tl = np.concatenate(([10], np.array(res["current_counts"])))
+    ax_tl.step(t_tl, c_tl, where="mid", color="#1565C0", lw=2.2, label="LAPIC Current Count (Periodic 再ロード)")
+    for tick_t in (10, 20, 30, 40, 50):
+        ax_tl.axvline(tick_t, color="#2E7D32", ls=":", lw=1.3)
+        ax_tl.scatter([tick_t], [10.0], color="#2E7D32", s=55, zorder=5)
+    for xhci_t in (10, 23, 30, 44):
+        ax_tl.scatter([xhci_t], [0.5], color="#EF6C00", marker="^", s=75, zorder=6,
+                       label="xHCI 割り込み (0x40)" if xhci_t == 10 else None)
+
+    ax_tl.annotate(
+        "t=10, t=30: Timer(0x41) と xHCI(0x40) が\n同時到着 → 優先度 0x41 > 0x40 により\nIntHandlerLAPICTimer が先に実行!",
+        xy=(10, 10.0), xytext=(12.2, 8.2),
+        fontsize=7.9, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#2E7D32"),
+    )
+    ax_tl.annotate(
+        "メインループ `++count` は `cli/sti` で\nキュー保護しつつ高速カウンタを継続更新",
+        xy=(23, 0.5), xytext=(19.5, 2.3),
+        fontsize=7.9, fontweight="bold", color="#E65100",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF3E0", edgecolor="#EF6C00"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#EF6C00"),
+    )
+    ax_tl.set_xlim(0, 50.8)
+    ax_tl.set_ylim(-0.5, 11.8)
+    ax_tl.set_xlabel("シミュレーション時間ステップ", fontsize=9.5, fontweight="bold")
+    ax_tl.set_ylabel("LAPIC Current Count 値", fontsize=9.5, fontweight="bold")
+    ax_tl.set_title("1. Periodic カウンタ再ロード & `0x41` / `0x40` 優先度調停タイムライン", fontsize=10.8, fontweight="bold", color="#1A237E")
+    ax_tl.legend(loc="upper right", fontsize=8.0, framealpha=0.95)
+
+    # Right: Pixel-Accurate MikanOS Virtual Desktop Screen (osbook_day11b)
+    w, h = 640, 400
+    fb = FrameBufferSimulator(width=w, height=h)
+    # DrawDesktop() colors from graphics.hpp / graphics.cpp
+    fb.fill_rectangle(0, 0, w, h - 50, (45, 118, 237))
+    fb.fill_rectangle(0, h - 50, w, 50, (1, 8, 17))
+    fb.fill_rectangle(0, h - 50, w // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, h - 40, 30, 30, (160, 160, 160))
+
+    # Console lines on desktop background (0, 0)
+    for row_idx, line in enumerate(res["console_lines"]):
+        _draw_mikan_text(fb.buffer, 0, row_idx * 16, line, (255, 255, 255))
+
+    # Hello Window (160x52) at (300, 100) matching osbook_day11b main.cpp
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    # Close button (16x14)
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            if ch == "@":
+                col = (0, 0, 0)
+            elif ch == "$":
+                col = (132, 132, 132)
+            elif ch == ":":
+                col = (198, 198, 198)
+            else:
+                col = (255, 255, 255)
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+
+    # 10-digit counter inside Hello Window
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, "0000842190", (0, 0, 0))
+
+    # Mouse cursor at (200, 200)
+    mx, my = 200, 200
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("2. MikanOS `osbook_day11b` 実行画面再現 (GOP FrameBuffer)", fontsize=10.8, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=9.0, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=9.0, fontweight="bold")
+    ax_fb.grid(False)
+
+    plt.suptitle(
+        "第11章 11.2 周期タイマ割り込みの動作確認：優先度調停タイムライン & `Timer interrupt` 画面再現",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig11_04_lapic_lvt_periodic_and_divider_bits = generate_ch11_04_lapic_lvt_periodic_and_divider_bits
+plot_fig11_05_lapic_timer_interrupt_e2e_pipeline = generate_ch11_05_lapic_timer_interrupt_e2e_pipeline
+plot_fig11_06_lapic_periodic_execution_and_console_timeline = generate_ch11_06_lapic_periodic_execution_and_console_timeline
