@@ -290,6 +290,9 @@ add_test(NAME test_ch11_tick_counter_and_volatile COMMAND ch11_tick_counter_and_
 add_executable(ch11_priority_queue_timer src/ch11/os_chapter11_priority_queue_timer.cpp)
 add_test(NAME test_ch11_priority_queue_timer COMMAND ch11_priority_queue_timer)
 
+add_executable(ch11_acpi_rsdp src/ch11/os_chapter11_acpi_rsdp.cpp)
+add_test(NAME test_ch11_acpi_rsdp COMMAND ch11_acpi_rsdp)
+
 
 
 

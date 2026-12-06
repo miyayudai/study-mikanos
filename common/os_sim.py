@@ -44817,3 +44817,921 @@ def generate_ch11_12_day11d_console_and_window_simulation(
 plot_fig11_10_timer_priority_queue_heap_and_sentinel = generate_ch11_10_timer_priority_queue_heap_and_sentinel
 plot_fig11_11_timeout_message_and_requeue_timeline = generate_ch11_11_timeout_message_and_requeue_timeline
 plot_fig11_12_day11d_console_and_window_simulation = generate_ch11_12_day11d_console_and_window_simulation
+
+
+# =============================================================================
+# Chapter 11.5: ACPI PM Timer & RSDP Validation (osbook_day11e)
+# =============================================================================
+
+
+class Chapter11_5DiffCatalog:
+    """Exact file-level diff metadata between `osbook_day11d` and `osbook_day11e`."""
+
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "MikanLoaderPkg/Loader.inf",
+            "added": 3,
+            "deleted": 0,
+            "role": "Register gEfiAcpiTableGuid in [Guids] so EDK II links the ACPI 2.0 GUID symbol",
+        },
+        {
+            "file": "MikanLoaderPkg/Main.c",
+            "added": 14,
+            "deleted": 2,
+            "role": "Scan system_table->ConfigurationTable for gEfiAcpiTableGuid and pass acpi_table as 3rd kernel arg",
+        },
+        {
+            "file": "kernel/Makefile",
+            "added": 1,
+            "deleted": 1,
+            "role": "Add acpi.o to OBJS link target list",
+        },
+        {
+            "file": "kernel/acpi.hpp",
+            "added": 29,
+            "deleted": 0,
+            "role": "Define 36-byte packed struct acpi::RSDP and acpi::Initialize(const RSDP&)",
+        },
+        {
+            "file": "kernel/acpi.cpp",
+            "added": 60,
+            "deleted": 0,
+            "role": "Implement SumBytes<T> / SumBytes<uint8_t>, RSDP::IsValid(), and acpi::Initialize()",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 8,
+            "deleted": 5,
+            "role": "Receive const acpi::RSDP& in KernelMainNewStack and call acpi::Initialize(acpi_table)",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 0,
+            "deleted": 4,
+            "role": "Remove book review range comments (no functional change)",
+        },
+        {
+            "file": "kernel/timer.hpp",
+            "added": 0,
+            "deleted": 6,
+            "role": "Remove book review range comments (no functional change)",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return aggregated file/line delta statistics matching `git diff --numstat`."""
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": sum(d["added"] for d in cls.FILE_DELTAS),
+            "total_deleted": sum(d["deleted"] for d in cls.FILE_DELTAS),
+            "net_delta": sum(d["added"] - d["deleted"] for d in cls.FILE_DELTAS),
+        }
+
+
+@dataclass(frozen=True)
+class HardwareTimerSpec:
+    """Comparison model for x86 PC hardware timers motivating ACPI PM Timer calibration."""
+
+    name: str
+    frequency_hz: int | None
+    is_fixed_frequency: bool
+    bit_width: int
+    access_method: str
+    calibration_role: str
+
+    def tick_duration_ms(self, initial_count: int = 0x100_0000) -> float | None:
+        """Compute duration per periodic cycle in milliseconds if frequency is known."""
+        if self.frequency_hz is None or self.frequency_hz <= 0:
+            return None
+        return (float(initial_count) / float(self.frequency_hz)) * 1000.0
+
+
+class HardwareTimerCatalog:
+    """Catalog of standard x86-64 PC timing sources and LAPIC frequency spread."""
+
+    ACPI_PM_FREQ_HZ = 3_579_545  # 14.31818 MHz / 4 (NTSC colorburst crystal derivative)
+    LAPIC_DEFAULT_INITIAL_COUNT = 0x100_0000  # 16,777,216 from osbook_day11c
+
+    SPECS: tuple[HardwareTimerSpec, ...] = (
+        HardwareTimerSpec(
+            name="Local APIC Timer",
+            frequency_hz=None,
+            is_fixed_frequency=False,
+            bit_width=32,
+            access_method="MMIO (0xFEE00320..0xFEE003E0)",
+            calibration_role="CPU-local IRQ timer; bus clock varies (24 MHz .. 1 GHz) -> MUST be calibrated",
+        ),
+        HardwareTimerSpec(
+            name="ACPI PM Timer",
+            frequency_hz=ACPI_PM_FREQ_HZ,
+            is_fixed_frequency=True,
+            bit_width=24,  # 24-bit standard (32-bit optional via FADT flags bit 8)
+            access_method="PMIO (FADT.pm_tmr_blk)",
+            calibration_role="Universal fixed 3.579545 MHz reference clock used by MikanOS",
+        ),
+        HardwareTimerSpec(
+            name="PIT (i8254)",
+            frequency_hz=1_193_182,
+            is_fixed_frequency=True,
+            bit_width=16,
+            access_method="PMIO (0x40..0x43)",
+            calibration_role="Legacy 8254 timer (14.31818 MHz / 12); awkward 16-bit two-byte I/O",
+        ),
+        HardwareTimerSpec(
+            name="HPET",
+            frequency_hz=14_318_180,
+            is_fixed_frequency=True,
+            bit_width=64,
+            access_method="MMIO (HPET ACPI table)",
+            calibration_role="High-precision >=10 MHz modern timer (optional on older/minimal chipsets)",
+        ),
+    )
+
+    @classmethod
+    def lapic_100_ticks_wall_seconds(
+        cls,
+        bus_frequencies_hz: tuple[tuple[str, int], ...] = (
+            ("QEMU / KVM (1.0 GHz)", 1_000_000_000),
+            ("Intel Core2/Legacy FSB (100 MHz)", 100_000_000),
+            ("Modern Core Crystal (24 MHz)", 24_000_000),
+        ),
+        initial_count: int = LAPIC_DEFAULT_INITIAL_COUNT,
+    ) -> list[dict[str, Any]]:
+        """Quantify wall-clock duration variance of 100 LAPIC ticks across CPU bus clocks."""
+        if initial_count <= 0:
+            raise ValueError("initial_count must be positive")
+        rows: list[dict[str, Any]] = []
+        for label, freq in bus_frequencies_hz:
+            if freq <= 0:
+                raise ValueError("bus frequency must be positive")
+            ms_per_tick = (float(initial_count) / float(freq)) * 1000.0
+            rows.append(
+                {
+                    "label": label,
+                    "bus_freq_hz": freq,
+                    "bus_freq_mhz": freq / 1.0e6,
+                    "ms_per_tick": ms_per_tick,
+                    "ticks_100_seconds": (100.0 * ms_per_tick) / 1000.0,
+                    "hz": float(freq) / float(initial_count),
+                }
+            )
+        return rows
+
+    @classmethod
+    def acpi_pm_timing_metrics(cls) -> dict[str, float]:
+        """Compute ticks per 100 ms and 24-bit/32-bit wrap-around periods for ACPI PM Timer."""
+        f = float(cls.ACPI_PM_FREQ_HZ)
+        return {
+            "freq_hz": f,
+            "ticks_per_100ms": f * 0.1,
+            "ticks_per_1s": f,
+            "wrap_24bit_seconds": float(1 << 24) / f,
+            "wrap_32bit_seconds": float(1 << 32) / f,
+        }
+
+
+@dataclass(frozen=True)
+class EfiGuidSim:
+    """UEFI 128-bit GUID (`EFI_GUID`: Data1, Data2, Data3, Data4[8])."""
+
+    data1: int
+    data2: int
+    data3: int
+    data4: tuple[int, int, int, int, int, int, int, int]
+    name: str = ""
+
+    def to_uuid_str(self) -> str:
+        """Format GUID in standard hyphenated hexadecimal representation."""
+        d4_hi = "".join(f"{b:02x}" for b in self.data4[:2])
+        d4_lo = "".join(f"{b:02x}" for b in self.data4[2:])
+        return f"{self.data1:08x}-{self.data2:04x}-{self.data3:04x}-{d4_hi}-{d4_lo}"
+
+    def matches(self, other: EfiGuidSim) -> bool:
+        """Mirror UEFI `CompareGuid` 128-bit equality."""
+        return (
+            self.data1 == other.data1
+            and self.data2 == other.data2
+            and self.data3 == other.data3
+            and self.data4 == other.data4
+        )
+
+
+EFI_ACPI_20_TABLE_GUID = EfiGuidSim(
+    0x8868E871, 0xE4F1, 0x11D3, (0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81),
+    name="gEfiAcpiTableGuid (ACPI 2.0+)",
+)
+EFI_ACPI_10_TABLE_GUID = EfiGuidSim(
+    0xEB9D2D30, 0x2D88, 0x11D3, (0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D),
+    name="gEfiAcpi10TableGuid (ACPI 1.0)",
+)
+EFI_SMBIOS3_TABLE_GUID = EfiGuidSim(
+    0xF2FD1544, 0x9794, 0x4A2C, (0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94),
+    name="gEfiSmbios3TableGuid",
+)
+EFI_FILE_INFO_GUID = EfiGuidSim(
+    0x09576E92, 0x6D3F, 0x11D2, (0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B),
+    name="gEfiFileInfoGuid",
+)
+
+
+class UefiConfigTableSim:
+    """Simulator for `EFI_SYSTEM_TABLE::ConfigurationTable` GUID scan in `MikanLoaderPkg/Main.c`."""
+
+    SIZEOF_ENTRY = 24  # 16B EFI_GUID + 8B VOID* VendorTable
+
+    def __init__(self, entries: list[tuple[EfiGuidSim, int]] | None = None) -> None:
+        if entries is None:
+            entries = [
+                (EFI_SMBIOS3_TABLE_GUID, 0x07FD_0000),
+                (EFI_ACPI_10_TABLE_GUID, 0x000F_5B10),
+                (EFI_ACPI_20_TABLE_GUID, 0x07FE_0000),
+            ]
+        self.entries = list(entries)
+
+    def find_acpi_table(self, target_guid: EfiGuidSim = EFI_ACPI_20_TABLE_GUID) -> dict[str, Any]:
+        """Mirror `Main.c` linear scan of `ConfigurationTable[0..NumberOfTableEntries-1]`."""
+        trace: list[dict[str, Any]] = []
+        found_addr: int | None = None
+        for idx, (guid, addr) in enumerate(self.entries):
+            matched = guid.matches(target_guid)
+            trace.append(
+                {
+                    "index": idx,
+                    "guid_name": guid.name or guid.to_uuid_str(),
+                    "guid_hex": guid.to_uuid_str(),
+                    "vendor_table": addr,
+                    "matched": matched,
+                }
+            )
+            if matched:
+                found_addr = addr
+                break
+        return {
+            "found": found_addr is not None,
+            "acpi_table_addr": found_addr,
+            "steps_checked": len(trace),
+            "trace": trace,
+        }
+
+
+class RSDPLayoutAnalyzer:
+    """Exact byte-offset analyzer for packed 36B `acpi::RSDP` vs unpacked 40B C++ struct."""
+
+    PACKED_SIZE = 36
+    PACKED_ALIGN = 1
+    UNPACKED_SIZE = 40
+    UNPACKED_ALIGN = 8
+
+    FIELDS: tuple[dict[str, Any], ...] = (
+        {"name": "signature", "cpp_type": "char[8]", "offset": 0, "size": 8, "version": "ACPI 1.0"},
+        {"name": "checksum", "cpp_type": "uint8_t", "offset": 8, "size": 1, "version": "ACPI 1.0"},
+        {"name": "oem_id", "cpp_type": "char[6]", "offset": 9, "size": 6, "version": "ACPI 1.0"},
+        {"name": "revision", "cpp_type": "uint8_t", "offset": 15, "size": 1, "version": "ACPI 1.0"},
+        {"name": "rsdt_address", "cpp_type": "uint32_t", "offset": 16, "size": 4, "version": "ACPI 1.0"},
+        {"name": "length", "cpp_type": "uint32_t", "offset": 20, "size": 4, "version": "ACPI 2.0+"},
+        {"name": "xsdt_address", "cpp_type": "uint64_t", "offset": 24, "size": 8, "version": "ACPI 2.0+"},
+        {"name": "extended_checksum", "cpp_type": "uint8_t", "offset": 32, "size": 1, "version": "ACPI 2.0+"},
+        {"name": "reserved", "cpp_type": "char[3]", "offset": 33, "size": 3, "version": "ACPI 2.0+"},
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, Any]:
+        """Return exact size, alignment, and padding metrics for packed vs unpacked RSDP."""
+        return {
+            "packed_size": cls.PACKED_SIZE,
+            "packed_align": cls.PACKED_ALIGN,
+            "unpacked_size": cls.UNPACKED_SIZE,
+            "unpacked_align": cls.UNPACKED_ALIGN,
+            "tail_padding_if_unpacked": cls.UNPACKED_SIZE - cls.PACKED_SIZE,
+            "acpi1_prefix_bytes": 20,
+            "acpi2_extension_bytes": 16,
+            "xsdt_first_entry_offset": 36,  # DescriptionHeader is 36B -> 36 % 8 == 4 (unaligned!)
+            "fields": list(cls.FIELDS),
+        }
+
+
+@dataclass
+class RSDPSim:
+    """Faithful 36-byte model of MikanOS `acpi::RSDP` (`osbook_day11e`)."""
+
+    raw: bytearray
+
+    STRUCT_FMT = "<8sB6sBIIQ B3s"  # 8 + 1 + 6 + 1 + 4 + 4 + 8 + 1 + 3 = 36 bytes
+
+    def __post_init__(self) -> None:
+        if len(self.raw) != 36:
+            raise ValueError(f"RSDP must be exactly 36 bytes, got {len(self.raw)}")
+
+    @classmethod
+    def build_valid(
+        cls,
+        oem_id: bytes = b"BOCHS ",
+        rsdt_address: int = 0x07FE_1000,
+        xsdt_address: int = 0x0000_0000_07FE_2000,
+        revision: int = 2,
+    ) -> RSDPSim:
+        """Construct a valid 36-byte RSDP with exact 20-byte and 36-byte modular checksums."""
+        if len(oem_id) != 6:
+            raise ValueError("oem_id must be exactly 6 bytes")
+        if not (0 <= revision <= 255):
+            raise ValueError("revision must fit in uint8_t")
+        buf = bytearray(
+            struct.pack(
+                cls.STRUCT_FMT,
+                b"RSD PTR ",
+                0,
+                oem_id,
+                revision,
+                rsdt_address & 0xFFFF_FFFF,
+                36,
+                xsdt_address & 0xFFFF_FFFF_FFFF_FFFF,
+                0,
+                b"\x00\x00\x00",
+            )
+        )
+        # Fix checksum at offset 8 so sum(buf[0:20]) % 256 == 0
+        sum19 = int(np.sum(np.frombuffer(buf[:20], dtype=np.uint8))) & 0xFF
+        buf[8] = (-sum19) & 0xFF
+        # Fix extended_checksum at offset 32 so sum(buf[0:36]) % 256 == 0
+        sum35 = int(np.sum(np.frombuffer(buf[:36], dtype=np.uint8))) & 0xFF
+        buf[32] = (-sum35) & 0xFF
+        return cls(buf)
+
+    def clone(self) -> RSDPSim:
+        """Return an independent deep copy for fault-injection testing."""
+        return RSDPSim(bytearray(self.raw))
+
+    def unpack_fields(self) -> dict[str, Any]:
+        """Unpack all 9 fields matching `acpi::RSDP` layout."""
+        sig, cksum, oem, rev, rsdt, length, xsdt, ext_cksum, res = struct.unpack(
+            self.STRUCT_FMT, self.raw
+        )
+        return {
+            "signature": sig,
+            "checksum": cksum,
+            "oem_id": oem,
+            "revision": rev,
+            "rsdt_address": rsdt,
+            "length": length,
+            "xsdt_address": xsdt,
+            "extended_checksum": ext_cksum,
+            "reserved": res,
+        }
+
+    def sum_bytes(self, n_bytes: int) -> int:
+        """Compute unsigned 8-bit modular sum matching `SumBytes<uint8_t>(this, bytes)`."""
+        if not (1 <= n_bytes <= 36):
+            raise ValueError("n_bytes must be between 1 and 36")
+        return int(np.sum(np.frombuffer(self.raw[:n_bytes], dtype=np.uint8), dtype=np.uint64)) & 0xFF
+
+    def cumulative_mod256_trace(self) -> np.ndarray:
+        """Return 36-element array of cumulative `(sum_{j=0..i} b[j]) mod 256`."""
+        arr = np.frombuffer(self.raw, dtype=np.uint8).astype(np.uint64)
+        return np.cumsum(arr) % 256
+
+    def is_valid(self) -> dict[str, Any]:
+        """Execute MikanOS `RSDP::IsValid()` checks in exact order and return detailed trace."""
+        f = self.unpack_fields()
+        sig_ok = f["signature"] == b"RSD PTR "
+        rev_ok = f["revision"] == 2
+        sum20 = self.sum_bytes(20)
+        sum36 = self.sum_bytes(36)
+        sum20_ok = sum20 == 0
+        sum36_ok = sum36 == 0
+
+        reason = "valid"
+        valid = True
+        if not sig_ok:
+            valid = False
+            reason = f"invalid signature: {f['signature']!r}"
+        elif not rev_ok:
+            valid = False
+            reason = f"ACPI revision must be 2: {f['revision']}"
+        elif not sum20_ok:
+            valid = False
+            reason = f"sum of 20 bytes must be 0: {sum20}"
+        elif not sum36_ok:
+            valid = False
+            reason = f"sum of 36 bytes must be 0: {sum36}"
+
+        return {
+            "valid": valid,
+            "reason": reason,
+            "sig_ok": sig_ok,
+            "rev_ok": rev_ok,
+            "sum20": sum20,
+            "sum20_ok": sum20_ok,
+            "sum36": sum36,
+            "sum36_ok": sum36_ok,
+        }
+
+
+class MikanOSDay11eSim:
+    """End-to-end boot-to-kernel simulator for `osbook_day11e` (UEFI -> KernelMain -> acpi::Initialize)."""
+
+    def __init__(
+        self,
+        rsdp: RSDPSim | None = None,
+        config_table: UefiConfigTableSim | None = None,
+    ) -> None:
+        self.rsdp = rsdp if rsdp is not None else RSDPSim.build_valid()
+        self.config_table = config_table if config_table is not None else UefiConfigTableSim()
+
+    def run(self, total_ticks: int = 720) -> dict[str, Any]:
+        """Simulate `Main.c` lookup -> `KernelMainNewStack` ABI handoff -> `acpi::Initialize` -> timer loop."""
+        if total_ticks <= 0:
+            raise ValueError("total_ticks must be positive")
+
+        lookup = self.config_table.find_acpi_table(EFI_ACPI_20_TABLE_GUID)
+        if not lookup["found"]:
+            return {
+                "boot_ok": False,
+                "halted_at": "UEFI_LOOKUP_MISSING",
+                "error_log": "gEfiAcpiTableGuid not found -> acpi_table is NULL (UB if dereferenced!)",
+                "lookup": lookup,
+                "validation": None,
+                "day11d_sim": None,
+            }
+
+        val = self.rsdp.is_valid()
+        if not val["valid"]:
+            return {
+                "boot_ok": False,
+                "halted_at": "acpi::Initialize -> exit(1)",
+                "error_log": f"[ERROR] RSDP is not valid ({val['reason']})",
+                "lookup": lookup,
+                "validation": val,
+                "day11d_sim": None,
+            }
+
+        # When RSDP is valid, acpi::Initialize returns silently and InitializeLAPICTimer runs as in day11d
+        day11d_rep = MikanOSDay11dSim().run(total_ticks=total_ticks)
+        return {
+            "boot_ok": True,
+            "halted_at": None,
+            "error_log": None,
+            "lookup": lookup,
+            "validation": val,
+            "day11d_sim": day11d_rep,
+        }
+
+
+def generate_ch11_13_acpi_motivation_and_uefi_config_table(
+    output_path: str | Path = "11/result/fig11_13_acpi_motivation_and_uefi_config_table.png",
+) -> Path:
+    """Generate Fig 11.13: LAPIC heterogeneity vs ACPI PM Timer & UEFI RSDP handoff pipeline (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.05], height_ratios=[1.0, 1.05], hspace=0.40, wspace=0.22)
+
+    # Top-Left: LAPIC bus clock heterogeneity vs fixed ACPI PM Timer
+    ax_clk = fig.add_subplot(gs[0, 0])
+    rows = HardwareTimerCatalog.lapic_100_ticks_wall_seconds()
+    labels = [r["label"] for r in rows] + ["理想の 10 ms/tick\n(較正後の目標)"]
+    vals = [r["ticks_100_seconds"] for r in rows] + [1.0]
+    colors = ["#1565C0", "#EF6C00", "#C62828", "#2E7D32"]
+
+    y_pos = np.arange(len(labels))
+    bars = ax_clk.barh(y_pos, vals, color=colors, edgecolor="#263238", height=0.58)
+    ax_clk.set_yticks(y_pos)
+    ax_clk.set_yticklabels(labels, fontsize=8.0, fontweight="bold")
+    ax_clk.invert_yaxis()
+    ax_clk.set_xlim(0, 84)
+    ax_clk.set_xlabel("100 ティック経過に必要な実時間 [秒] (initial_count=0x1000000, 分周 1:1)", fontsize=8.6, fontweight="bold")
+    ax_clk.set_title("1. なぜ ACPI PM タイマが必要か？ — LAPIC バス周波数の環境依存問題", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    for bar, val in zip(bars, vals):
+        ax_clk.text(
+            val + 1.2, bar.get_y() + bar.get_height() / 2.0,
+            f"{val:.2f} s", va="center", ha="left", fontsize=8.3, fontweight="bold", color="#212121",
+        )
+
+    ax_clk.text(
+        43.0, 0.72,
+        "環境差 41.7倍!\n"
+        "OS は今のままでは\n『1秒』を測れない!\n"
+        "→ 固定 3.579545 MHz の\n"
+        "  ACPI PM タイマで較正!",
+        fontsize=7.8, fontweight="bold", color="#4A148C",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#F3E5F5", edgecolor="#7B1FA2", lw=1.4),
+        va="center",
+    )
+
+    # Bottom-Left: Legacy BIOS Scan vs UEFI ConfigurationTable
+    ax_cmp = fig.add_subplot(gs[1, 0])
+    ax_cmp.set_xlim(0, 10)
+    ax_cmp.set_ylim(0, 10)
+    ax_cmp.axis("off")
+    ax_cmp.set_title("2. RSDP の探索方法: レガシー BIOS 総当たり vs UEFI ConfigurationTable", fontsize=10.0, fontweight="bold", color="#1A237E")
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 5.25), 9.6, 4.30, boxstyle="round,pad=0.08", facecolor="#FFF3E0", edgecolor="#E65100", lw=1.6))
+    ax_cmp.text(0.45, 9.10, "レガシー BIOS 時代: 物理メモリ 16 バイト境界の総当たりスキャン", fontsize=8.7, fontweight="bold", color="#BF360C")
+    ax_cmp.text(
+        0.45, 7.10,
+        "• EBDA (Extended BIOS Data Area) 先頭 1 KiB + 0x000E0000〜0x000FFFFF (128 KiB)\n"
+        "• 16 バイトごとに \"RSD PTR \" シグネチャとチェックサムを自力で全探索\n"
+        "• UEFI 環境ではレガシー領域に RSDP が置かれない機種があり、この手法は使えない!",
+        fontsize=7.65, color="#212121", va="center", linespacing=1.45,
+    )
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 4.50, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6))
+    ax_cmp.text(0.45, 4.40, "UEFI 時代 (MikanOS): EFI_SYSTEM_TABLE->ConfigurationTable を GUID 照合", fontsize=8.7, fontweight="bold", color="#1B5E20")
+    ax_cmp.text(
+        0.45, 2.30,
+        "• `gEfiAcpiTableGuid` (8868e871-e4f1-11d3-bc22-0080c73c8881: ACPI 2.0+) を比較\n"
+        "• `gEfiAcpi10TableGuid` (eb9d2d30-...) とは別 GUID → O(k) で即 RSDP 取得!\n"
+        "• ACPI テーブル本体は EfiACPIReclaimMemory に配置 → ExitBootServices 後も生存",
+        fontsize=7.65, color="#212121", va="center", linespacing=1.45,
+    )
+
+    # Right panel: Bootloader -> Kernel Handover Pipeline (System V AMD64 ABI)
+    ax_pipe = fig.add_subplot(gs[:, 1])
+    ax_pipe.set_xlim(0, 10)
+    ax_pipe.set_ylim(0, 10)
+    ax_pipe.axis("off")
+    ax_pipe.set_title("3. `osbook_day11e` UEFI → カーネル RSDP 引き渡しパイプライン", fontsize=10.3, fontweight="bold", color="#1A237E", pad=10)
+
+    stages = [
+        (8.45, 1.25, "#E3F2FD", "#1565C0",
+         "Step 1: MikanLoaderPkg/Loader.inf ([Guids])",
+         "`gEfiAcpiTableGuid` を追加し、EDK II ビルド時に GUID 実体シンボルをリンク"),
+        (6.85, 1.30, "#E8F5E9", "#2E7D32",
+         "Step 2: MikanLoaderPkg/Main.c (ConfigurationTable 走査)",
+         "`CompareGuid(&gEfiAcpiTableGuid, &ConfigurationTable[i].VendorGuid)` で\n`acpi_table = VendorTable` を取得 (ACPI 2.0+ RSDP の物理アドレス)"),
+        (5.20, 1.35, "#FFF8E1", "#EF6C00",
+         "Step 3: entry_point(&config, &memmap, acpi_table) [EFIAPI 省略!]",
+         "System V AMD64 ABI で呼び出し: RDI=&config, RSI=&memmap, RDX=acpi_table"),
+        (3.55, 1.35, "#F3E5F5", "#7B1FA2",
+         "Step 4: asmfunc.asm::KernelMain (1MiB スタック切替 & 引数中継)",
+         "`mov rsp, kernel_main_stack + 1024*1024; call KernelMainNewStack`\n`RDI/RSI/RDX` を無破壊のまま転送しつつ `RSP%16==8` を満たす"),
+        (1.90, 1.35, "#E0F7FA", "#00695C",
+         "Step 5: KernelMainNewStack(..., const acpi::RSDP& acpi_table)",
+         "`acpi::Initialize(acpi_table)` を `InitializeLAPICTimer` の直前で呼び出し"),
+        (0.30, 1.25, "#ECEFF1", "#37474F",
+         "Step 6: `RSDP::IsValid()` 合格 → 次章 12.1 (XSDT → FADT) へ",
+         "signature=\"RSD PTR \", revision==2, 20B/36B チェックサム==0 を保証 (失敗時は exit(1))"),
+    ]
+
+    for y0, h0, fc, ec, title, body in stages:
+        ax_pipe.add_patch(FancyBboxPatch((0.3, y0), 9.4, h0, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_pipe.text(0.55, y0 + h0 - 0.30, title, fontsize=8.45, fontweight="bold", color="#0D47A1")
+        ax_pipe.text(0.55, y0 + (h0 - 0.35) / 2.0, body, fontsize=7.55, color="#212121", va="center", linespacing=1.35)
+
+    for y_top, y_bot in [(8.45, 8.15), (6.85, 6.55), (5.20, 4.90), (3.55, 3.25), (1.90, 1.55)]:
+        ax_pipe.annotate(
+            "", xy=(5.0, y_bot), xytext=(5.0, y_top),
+            arrowprops=dict(arrowstyle="->", lw=2.0, color="#37474F"),
+        )
+
+    plt.suptitle(
+        "第11章 11.5 ACPI PMタイマの動機と UEFI ConfigurationTable による RSDP 取得 (`osbook_day11e`)",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_14_rsdp_36byte_layout_and_packed_diff(
+    output_path: str | Path = "11/result/fig11_14_rsdp_36byte_layout_and_packed_diff.png",
+) -> Path:
+    """Generate Fig 11.14: 36-byte packed RSDP layout, packed vs unpacked ABI, and day11e diff (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.08, 1.02], height_ratios=[1.12, 1.0], hspace=0.38, wspace=0.22)
+
+    # Top panel (full width): Exact 36-byte RSDP layout in two rows (0..19 ACPI 1.0, 20..35 ACPI 2.0+)
+    ax_map = fig.add_subplot(gs[0, :])
+    ax_map.set_xlim(0, 20.4)
+    ax_map.set_ylim(0, 10)
+    ax_map.axis("off")
+    ax_map.set_title(
+        "1. ACPI 2.0+ `struct RSDP` 36バイト完全メモリマップ (`__attribute__((packed))`, sample: OEM=\"BOCHS \")",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    rsdp_sample = RSDPSim.build_valid(oem_id=b"BOCHS ", rsdt_address=0x07FE_1000, xsdt_address=0x0000_0000_07FE_2000)
+    f_sample = rsdp_sample.unpack_fields()
+
+    # Row 1: Bytes 0..19 (ACPI 1.0 20 bytes)
+    ax_map.text(0.2, 9.25, "■ ACPI 1.0 互換領域 (Bytes 0..19 = 20 bytes, 1次チェックサム `SumBytes(this, 20) == 0` 対象)", fontsize=8.8, fontweight="bold", color="#0D47A1")
+    row1_blocks = [
+        (0, 8, "#BBDEFB", "#1565C0", "signature\nchar[8] (0..7)", "\"RSD PTR \"\n(52 53 44 20 50 54 52 20)"),
+        (8, 1, "#FFE0B2", "#E65100", "cksum\n(8)", f"0x{f_sample['checksum']:02X}"),
+        (9, 6, "#C8E6C9", "#2E7D32", "oem_id\nchar[6] (9..14)", "\"BOCHS \""),
+        (15, 1, "#F8BBD0", "#AD1457", "rev\n(15)", "2"),
+        (16, 4, "#D1C4E9", "#512DA8", "rsdt_address\nuint32_t (16..19)", "0x07FE1000\n(LE: 00 10 FE 07)"),
+    ]
+    for off, sz, fc, ec, top_lbl, bot_lbl in row1_blocks:
+        x0 = 0.2 + off
+        ax_map.add_patch(FancyBboxPatch((x0 + 0.04, 5.55), sz - 0.08, 3.20, boxstyle="round,pad=0.03", facecolor=fc, edgecolor=ec, lw=1.6))
+        fs_top = 7.1 if sz <= 1 else 7.8
+        fs_bot = 6.9 if sz <= 1 else 7.6
+        ax_map.text(x0 + sz / 2.0, 7.80, top_lbl, ha="center", va="center", fontsize=fs_top, fontweight="bold", color="#1A237E")
+        ax_map.text(x0 + sz / 2.0, 6.25, bot_lbl, ha="center", va="center", fontsize=fs_bot, color="#212121")
+
+    # Row 2: Bytes 20..35 (ACPI 2.0+ 16 bytes)
+    ax_map.text(0.2, 4.75, "■ ACPI 2.0+ 拡張領域 (Bytes 20..35 = 16 bytes, 拡張チェックサム `SumBytes(this, 36) == 0` 対象)", fontsize=8.8, fontweight="bold", color="#4A148C")
+    row2_blocks = [
+        (0, 4, "#E1BEE7", "#6A1B9A", "length\nuint32_t (20..23)", "36 (0x24)"),
+        (4, 8, "#B2EBF2", "#00695C", "xsdt_address\nuint64_t (24..31)", "0x0000000007FE2000\n(64-bit XSDT 物理アドレス)"),
+        (12, 1, "#FFE0B2", "#E65100", "ext\n(32)", f"0x{f_sample['extended_checksum']:02X}"),
+        (13, 3, "#ECEFF1", "#607D8B", "reserved[3]\n(33..35)", "00 00 00"),
+    ]
+    for off, sz, fc, ec, top_lbl, bot_lbl in row2_blocks:
+        x0 = 0.2 + off
+        ax_map.add_patch(FancyBboxPatch((x0 + 0.04, 1.05), sz - 0.08, 3.20, boxstyle="round,pad=0.03", facecolor=fc, edgecolor=ec, lw=1.6))
+        fs_top = 7.1 if sz <= 1 else 7.8
+        fs_bot = 6.9 if sz <= 1 else 7.6
+        ax_map.text(x0 + sz / 2.0, 3.30, top_lbl, ha="center", va="center", fontsize=fs_top, fontweight="bold", color="#1A237E")
+        ax_map.text(x0 + sz / 2.0, 1.75, bot_lbl, ha="center", va="center", fontsize=fs_bot, color="#212121")
+
+    # Right side callout on Row 2 (bytes 16..20 unused area)
+    ax_map.add_patch(FancyBboxPatch((16.4, 1.05), 3.75, 3.20, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_map.text(
+        18.27, 2.65,
+        "合計 36 バイト\n"
+        "• ACPI 1.0: 0..19 (20B)\n"
+        "• ACPI 2.0+: 20..35 (16B)\n"
+        "• x86-64 では 64bit の\n"
+        "  `xsdt_address` を優先!",
+        ha="center", va="center", fontsize=7.65, fontweight="bold", color="#37474F", linespacing=1.42,
+    )
+
+    # Bottom-Left: packed vs unpacked + XSDT unaligned preview
+    ax_pk = fig.add_subplot(gs[1, 0])
+    ax_pk.set_xlim(0, 10)
+    ax_pk.set_ylim(0, 10)
+    ax_pk.axis("off")
+    ax_pk.set_title("2. `__attribute__((packed))` の必然性 (40B パディング & XSDT 非整列)", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    ax_pk.add_patch(FancyBboxPatch((0.2, 6.25), 9.6, 3.25, boxstyle="round,pad=0.07", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6))
+    ax_pk.text(0.45, 9.10, "[OK] `struct RSDP { ... } __attribute__((packed));`", fontsize=8.6, fontweight="bold", color="#1B5E20")
+    ax_pk.text(
+        0.45, 7.50,
+        "• sizeof(RSDP) == 36, alignof(RSDP) == 1 (ファームウェア定義と完全一致)\n"
+        "• `SumBytes(this, 36)` が構造体境界にぴったり一致し、配列化してもズレない",
+        fontsize=7.6, color="#212121", va="center", linespacing=1.42,
+    )
+
+    ax_pk.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 5.55, boxstyle="round,pad=0.07", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.6))
+    ax_pk.text(0.45, 5.50, "[NG] `packed` を忘れた場合 (`UnpackedRSDP` & 次章 `XSDT` の罠)", fontsize=8.6, fontweight="bold", color="#B71C1C")
+    ax_pk.text(
+        0.45, 3.00,
+        "1) `uint64_t xsdt_address` により `alignof(UnpackedRSDP) == 8` に引き上げられる\n"
+        "2) 36 は 8 の倍数でないため、末尾 [36..39] に 4B の Tail Padding が挿入!\n"
+        "   → `sizeof(UnpackedRSDP) == 40` (ACPI 仕様 36B と 4B 乖離!)\n"
+        "3) さらに次節 `XSDT` は 36B ヘッダ直後 (offset 36, 36 % 8 == 4) に\n"
+        "   64bit ポインタ配列が並ぶため、`packed` なしでは全アドレスがズレる!",
+        fontsize=7.55, color="#212121", va="center", linespacing=1.40,
+    )
+
+    # Bottom-Right: osbook_day11d -> osbook_day11e diff bar chart
+    ax_diff = fig.add_subplot(gs[1, 1])
+    deltas = Chapter11_5DiffCatalog.FILE_DELTAS
+    fnames = [d["file"].replace("MikanLoaderPkg/", "Loader/") for d in deltas]
+    adds = np.array([d["added"] for d in deltas])
+    dels = np.array([-d["deleted"] for d in deltas])
+    y_i = np.arange(len(fnames))
+
+    ax_diff.barh(y_i, adds, color="#2E7D32", edgecolor="#1B5E20", height=0.58, label="追加行 (+115)")
+    ax_diff.barh(y_i, dels, color="#C62828", edgecolor="#7F0000", height=0.58, label="削除行 (-18)")
+    ax_diff.axvline(0, color="#37474F", lw=1.2)
+    ax_diff.set_yticks(y_i)
+    ax_diff.set_yticklabels(fnames, fontsize=8.0, fontweight="bold")
+    ax_diff.invert_yaxis()
+    ax_diff.set_xlim(-14, 72)
+    ax_diff.set_xlabel("変更行数 (`git diff --numstat osbook_day11d..osbook_day11e`)", fontsize=8.7, fontweight="bold")
+    ax_diff.set_title("3. `osbook_day11d` → `osbook_day11e` 全8ファイル差分 (+115 / -18)", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_diff.legend(loc="lower right", fontsize=7.8, framealpha=0.95)
+
+    for idx, d in enumerate(deltas):
+        if d["added"] > 0:
+            ax_diff.text(d["added"] + 1.2, idx, f"+{d['added']}", va="center", ha="left", fontsize=7.6, fontweight="bold", color="#1B5E20")
+        if d["deleted"] > 0:
+            ax_diff.text(-d["deleted"] - 1.2, idx, f"-{d['deleted']}", va="center", ha="right", fontsize=7.6, fontweight="bold", color="#B71C1C")
+
+    plt.suptitle(
+        "第11章 11.5 RSDP 36バイト構造・`__attribute__((packed))`・`osbook_day11e` 実装差分",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_15_rsdp_checksum_validation_and_faults(
+    output_path: str | Path = "11/result/fig11_15_rsdp_checksum_validation_and_faults.png",
+) -> Path:
+    """Generate Fig 11.15: RSDP checksum trajectory, fault-injection matrix, and day11e screen (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.08], height_ratios=[1.0, 1.05], hspace=0.42, wspace=0.22)
+
+    valid_rsdp = RSDPSim.build_valid(oem_id=b"BOCHS ", rsdt_address=0x07FE_1000, xsdt_address=0x0000_0000_07FE_2000)
+    bad_xsdt = valid_rsdp.clone()
+    bad_xsdt.raw[25] ^= 0x10  # corrupt 1 bit inside xsdt_address (bytes [24..31])
+
+    # Top-Left: Cumulative mod-256 checksum trace
+    ax_tr = fig.add_subplot(gs[0, 0])
+    x_idx = np.arange(36)
+    tr_ok = valid_rsdp.cumulative_mod256_trace()
+    tr_bad = bad_xsdt.cumulative_mod256_trace()
+
+    ax_tr.plot(x_idx, tr_ok, marker="o", ms=4.2, lw=2.2, color="#1565C0", label="正常 RSDP: byte 19 と byte 35 で両方 `0 (mod 256)` に着地")
+    ax_tr.plot(x_idx, tr_bad, marker="x", ms=4.5, lw=1.9, ls="--", color="#C62828", label="`xsdt_address` 1bit破損 (byte 25): 20Bは通過し 36B で検出!")
+    ax_tr.axvline(19, color="#2E7D32", ls=":", lw=1.5)
+    ax_tr.axvline(35, color="#6A1B9A", ls=":", lw=1.5)
+    ax_tr.scatter([19, 35], [tr_ok[19], tr_ok[35]], s=85, color="#2E7D32", zorder=6)
+    ax_tr.scatter([35], [tr_bad[35]], s=95, marker="X", color="#C62828", zorder=7)
+
+    ax_tr.annotate(
+        "byte 19: sum20 == 0\n(checksum=0x3B 効果)",
+        xy=(19, 0), xytext=(8.5, 45),
+        fontsize=7.35, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+    ax_tr.annotate(
+        f"byte 35: sum36 == {int(tr_bad[35])}\n(!= 0 で異常検出!)",
+        xy=(35, int(tr_bad[35])), xytext=(21.5, int(tr_bad[35]) + 42),
+        fontsize=7.35, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"),
+    )
+
+    ax_tr.set_xlim(-0.5, 36.2)
+    ax_tr.set_ylim(-18, 330)
+    ax_tr.set_xlabel("RSDP バイトオフセット (0..19: ACPI 1.0 / 20..35: ACPI 2.0+)", fontsize=8.6, fontweight="bold")
+    ax_tr.set_ylabel("累積バイト和 mod 256", fontsize=8.7, fontweight="bold")
+    ax_tr.set_title("1. 8ビット剰余チェックサム軌跡 (`SumBytes(this, 20)` & `36`)", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_tr.legend(loc="upper left", fontsize=7.15, framealpha=0.95)
+
+    # Bottom-Left: Fault Injection Matrix
+    ax_mat = fig.add_subplot(gs[1, 0])
+    ax_mat.axis("off")
+    ax_mat.set_title("2. `RSDP::IsValid()` Fault Injection 検証マトリクス (全6ケース)", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    c_sig = valid_rsdp.clone()
+    c_sig.raw[7] = 0  # "RSD PTR\0"
+    c_rev0 = RSDPSim.build_valid(revision=0)
+    c_oem = valid_rsdp.clone()
+    c_oem.raw[11] ^= 0x01
+    c_comp = valid_rsdp.clone()
+    c_comp.raw[9] = (c_comp.raw[9] + 1) & 0xFF
+    c_comp.raw[16] = (c_comp.raw[16] - 1) & 0xFF
+
+    cases = [
+        ("1. 正常 ACPI 2.0", valid_rsdp.is_valid(), "BOOT OK"),
+        ("2. NUL終端シグネチャ", c_sig.is_valid(), "exit(1)"),
+        ("3. revision == 0", c_rev0.is_valid(), "exit(1)"),
+        ("4. [0..19] 1bit破損", c_oem.is_valid(), "exit(1)"),
+        ("5. [20..35] 1bit破損", bad_xsdt.is_valid(), "exit(1)"),
+        ("6. 相殺 (+1/-1) 破損", c_comp.is_valid(), "偽陽性(注意)"),
+    ]
+
+    col_labels = ["テストケース", "strncmp(8)", "rev==2", "sum20==0", "sum36==0", "判定結果"]
+    table_rows = []
+    cell_colors = []
+    for name, res, outcome in cases:
+        s1 = "OK" if res["sig_ok"] else "NG"
+        s2 = "-" if not res["sig_ok"] else ("OK" if res["rev_ok"] else "NG")
+        s3 = "-" if not (res["sig_ok"] and res["rev_ok"]) else ("OK" if res["sum20_ok"] else f"NG({res['sum20']})")
+        s4 = "-" if not (res["sig_ok"] and res["rev_ok"] and res["sum20_ok"]) else ("OK" if res["sum36_ok"] else f"NG({res['sum36']})")
+        table_rows.append([name, s1, s2, s3, s4, outcome])
+
+        row_cols = ["#ECEFF1"]
+        for tok in (s1, s2, s3, s4):
+            if tok == "OK":
+                row_cols.append("#E8F5E9")
+            elif tok == "-":
+                row_cols.append("#F5F5F5")
+            else:
+                row_cols.append("#FFCDD2")
+        if outcome == "BOOT OK":
+            row_cols.append("#C8E6C9")
+        elif "偽陽性" in outcome:
+            row_cols.append("#FFF9C4")
+        else:
+            row_cols.append("#FFCDD2")
+        cell_colors.append(row_cols)
+
+    tbl = ax_mat.table(
+        cellText=table_rows,
+        colLabels=col_labels,
+        cellColours=cell_colors,
+        colColours=["#1A237E"] * 6,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.28, 0.14, 0.12, 0.15, 0.15, 0.16],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.55)
+    tbl.scale(1.0, 1.85)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c in (0, 5):
+            cell.get_text().set_fontweight("bold")
+
+    # Right panel: MikanOS osbook_day11e GOP FrameBuffer Simulation + error exit path comparison
+    ax_fb = fig.add_subplot(gs[:, 1])
+    rep = MikanOSDay11eSim(rsdp=valid_rsdp).run(total_ticks=720)
+    d_rep = rep["day11d_sim"]
+
+    w, h = 640, 400
+    fb = FrameBufferSimulator(width=w, height=h)
+    fb.fill_rectangle(0, 0, w, h - 50, (45, 118, 237))
+    fb.fill_rectangle(0, h - 50, w, 50, (1, 8, 17))
+    fb.fill_rectangle(0, h - 50, w // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, h - 40, 30, 30, (160, 160, 160))
+
+    for row_idx, line in enumerate(d_rep["console_lines"][:10]):
+        _draw_mikan_text(fb.buffer, 0, row_idx * 16, line, (255, 255, 255))
+
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            if ch == "@":
+                col = (0, 0, 0)
+            elif ch == "$":
+                col = (132, 132, 132)
+            elif ch == ":":
+                col = (198, 198, 198)
+            else:
+                col = (255, 255, 255)
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, d_rep["displayed_str"], (0, 0, 0))
+
+    mx, my = 200, 220
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("3. MikanOS `osbook_day11e` 実行画面再現 (RSDP 検証合格後 / 不合格時分岐)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "RSDP 検証合格時は無言で次段へ進み\n`InitializeLAPICTimer()` が正常起動!",
+        xy=(405, 98), xytext=(285, 36),
+        fontsize=7.65, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+    ax_fb.text(
+        315, 265,
+        "[異常時分岐: !rsdp.IsValid()]\n"
+        "• `Log(kError, \"RSDP is not valid\\n\")`\n"
+        "• `exit(1);` でタイマ起動前に安全停止!\n"
+        "• (`SetLogLevel(kWarn)` のため kDebug\n"
+        "  ログを見たい時は kDebug へ変更)",
+        fontsize=7.55, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.4),
+        va="center",
+    )
+
+    plt.suptitle(
+        "第11章 11.5 RSDP チェックサム検証・Fault Injection・MikanOS `osbook_day11e` 実行シミュレーション",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig11_13_acpi_motivation_and_uefi_config_table = generate_ch11_13_acpi_motivation_and_uefi_config_table
+plot_fig11_14_rsdp_36byte_layout_and_packed_diff = generate_ch11_14_rsdp_36byte_layout_and_packed_diff
+plot_fig11_15_rsdp_checksum_validation_and_faults = generate_ch11_15_rsdp_checksum_validation_and_faults

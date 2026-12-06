@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-723%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-39.9%25%20(91%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-732%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-40.4%25%20(92%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -98,7 +98,7 @@ cmake --build build
 | **第8章** | メモリ管理 | 7 | `day08a`–`08c` | カーネルスタック移動、GDT、初期ページング、`BitmapMemoryManager` | [`8_Exercises.ipynb`](8/8_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `sbrk`と`new`、`LayerManager`、差分再描画・スクロール高速化 | [`9_Exercises.ipynb`](9/9_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
-| **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | `11_Exercises.ipynb` | `[-]` 進行中 (4/6) |
+| **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | `11_Exercises.ipynb` | `[-]` 進行中 (5/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス | `12_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
@@ -274,6 +274,7 @@ cmake --build build
 | [`11.2_Local_APIC_Timer_Interrupts.ipynb`](11/11.2_Local_APIC_Timer_Interrupts.ipynb) | 11.2 タイマ割り込み（`osbook_day11b`・Local APIC MMIOレジスタ LVT Timer `0xFEE00320` (`0x00010020`→`0x00020041` Periodic/Unmasked) と DCR `0b1011` (`1:1`分周) 導出・`kCountMax` (`0xFFFFFFFF`) による4.295秒周期数理・`InterruptVector::kLAPICTimer=0x41` 優先度調停 (`0x41 > 0x40`)・IDT Interrupt Gate `0x8E00` 排他制御・EOI忘れデッドロック Fault Injection・C++20/Python検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.2_Local_APIC_Timer_Interrupts.ipynb) |
 | [`11.3_Tick_Counter_and_Volatile_Keyword.ipynb`](11/11.3_Tick_Counter_and_Volatile_Keyword.ipynb) | 11.3 細かく時間を計る（`osbook_day11c`・`initial_count=0x1000000u` 256倍細粒度化 (16.777ms / 59.60Hz)・`TimerManager` と `new` 先行生成不変条件・`LAPICTimerOnInterrupt()` 直接更新・`cli/sti` + `%010lu` + `sti\n\thlt` Interrupt Shadow 省電力と Lost Wakeup 防止・コラム11.1 `volatile` 必要性と GCC `-std=c++20 -O2` 実アセンブリ比較・`-Wvolatile` と `std::atomic` 対比・C++20/Python検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.3_Tick_Counter_and_Volatile_Keyword.ipynb) |
 | [`11.4_Priority_Queue_TimerManager.ipynb`](11/11.4_Priority_Queue_TimerManager.ipynb) | 11.4 複数のタイマとタイムアウト通知（`osbook_day11d`・`Timer`クラスと反転 `operator<` Min-Heap数理・番兵 `ULONG_MAX` による空チェック排除・`Message::kTimerTimeout` 24Bタグ付き共用体・`while(true)` 同刻全消化と Use-After-Pop 防止・再入/動的確保保護・`timeout+100` ゼロドリフト周期再登録・C++20/Python検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.4_Priority_Queue_TimerManager.ipynb) |
+| [`11.5_ACPI_Tables_and_RSDP_Validation.ipynb`](11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb) | 11.5 ACPI PMタイマとRSDP（`osbook_day11e`・LAPIC周波数環境差と 3.579545 MHz ACPI PMタイマの必然性・UEFI `ConfigurationTable` での `gEfiAcpiTableGuid` 探索と `RDX` ABI橋渡し・36Bパック済み `RSDP` と40B末尾パディング罠・`SumBytes<T>`/`SumBytes<uint8_t>` 特殊化と20B/36B二重チェックサム・Fault Injection・C++20/ASan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb) |
 
 
 
