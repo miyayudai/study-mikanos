@@ -274,6 +274,9 @@ add_test(NAME test_ch10_dragging_windows COMMAND ch10_dragging_windows)
 add_executable(ch10_draggable_layer src/ch10/os_chapter10_draggable_layer.cpp)
 add_test(NAME test_ch10_draggable_layer COMMAND ch10_draggable_layer)
 
+add_executable(ch10_os_chapter10_exercises src/ch10/os_chapter10_exercises.cpp)
+add_test(NAME test_ch10_os_chapter10_exercises COMMAND ch10_os_chapter10_exercises --test)
+
 
 
 

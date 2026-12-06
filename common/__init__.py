@@ -604,6 +604,10 @@ from common.os_sim import (
     plot_fig10_20_occluding_non_draggable_click_through_analysis,
     generate_ch10_21_draggable_layer_desktop_simulation,
     plot_fig10_21_draggable_layer_desktop_simulation,
+    Chapter10Quiz,
+    Chapter10TheoryValidator,
+    plot_chapter10_exercises_summary,
+    plot_chapter10_mastery_radar,
 )
 
 __all__ = [
@@ -1210,4 +1214,8 @@ __all__ = [
     "plot_fig10_20_occluding_non_draggable_click_through_analysis",
     "generate_ch10_21_draggable_layer_desktop_simulation",
     "plot_fig10_21_draggable_layer_desktop_simulation",
+    "Chapter10Quiz",
+    "Chapter10TheoryValidator",
+    "plot_chapter10_exercises_summary",
+    "plot_chapter10_mastery_radar",
 ]

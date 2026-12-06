@@ -40805,3 +40805,828 @@ def generate_ch10_21_draggable_layer_desktop_simulation(
 plot_fig10_19_layer_draggable_flag_architecture = generate_ch10_19_layer_draggable_flag_architecture
 plot_fig10_20_occluding_non_draggable_click_through_analysis = generate_ch10_20_occluding_non_draggable_click_through_analysis
 plot_fig10_21_draggable_layer_desktop_simulation = generate_ch10_21_draggable_layer_desktop_simulation
+
+
+# ==============================================================================
+# Chapter 10 Comprehensive Exercises: Theory, Quiz, Simulation & Radar Chart
+# ==============================================================================
+
+
+def _evaluate_chapter_quiz(
+    questions: list[QuizQuestion], user_answers: dict[int, int]
+) -> dict[str, Any]:
+    """Evaluate a chapter's multiple-choice answers and compute section mastery rates."""
+    correct_count = 0
+    section_stats: dict[str, dict[str, int]] = {}
+    results: list[dict[str, Any]] = []
+
+    for q in questions:
+        sec = q.section
+        if sec not in section_stats:
+            section_stats[sec] = {"total": 0, "correct": 0}
+        section_stats[sec]["total"] += 1
+
+        u_ans = user_answers.get(q.question_id)
+        is_correct = u_ans == q.correct_index
+        if is_correct:
+            correct_count += 1
+            section_stats[sec]["correct"] += 1
+
+        results.append({
+            "question_id": q.question_id,
+            "section": sec,
+            "topic": q.topic,
+            "user_answer": u_ans,
+            "correct_index": q.correct_index,
+            "is_correct": is_correct,
+            "explanation": q.explanation,
+        })
+
+    total = len(questions)
+    pct = (correct_count / total * 100.0) if total > 0 else 0.0
+    mastery_rates = {
+        sec: (stats["correct"] / stats["total"] * 100.0)
+        for sec, stats in sorted(section_stats.items())
+    }
+    return {
+        "total_questions": total,
+        "correct_count": correct_count,
+        "percentage": pct,
+        "passed": pct >= 80.0,
+        "mastery_rates": mastery_rates,
+        "question_results": results,
+    }
+
+
+class Chapter10Quiz:
+    """Comprehensive 10-question quiz engine covering Sections 10.1 to 10.7."""
+
+    def __init__(self) -> None:
+        self.questions: list[QuizQuestion] = [
+            QuizQuestion(
+                question_id=1,
+                section="10.1",
+                topic="マウス絶対座標クランプと透過色ウィンドウのクリッピング",
+                question=(
+                    "10.1節 (`osbook_day10a`) におけるマウス座標管理と透過色付き `Window::DrawTo` の"
+                    "画面端はみ出し防止メカニズムとして正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "マウス絶対座標を `ElementMin`/`ElementMax` で `[0, W-1] × [0, H-1]` にクランプし、"
+                        "透過描画ループを `x ∈ [max(0, -pos.x), min(width_, dst_w - pos.x))`・"
+                        "`y ∈ [max(0, -pos.y), min(height_, dst_h - pos.y))` に制限して不正メモリアクセスを根絶する"
+                    ),
+                    (
+                        "マウス座標が負になったらカーソルレイヤを非表示にし、画面右下端では 16px 手前で強制停止させる"
+                    ),
+                    (
+                        "透過色ウィンドウであっても `memcpy` で画面外ごと一括コピーし、MMU のページフォルトで範囲外を無視する"
+                    ),
+                    (
+                        "マウスドライバ（`HIDMouseDriver`）内部で画面解像度をハードコードして相対変位をゼロに書き換える"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "10.1節では `MouseObserver` 側で `mouse_position` を `[0, screen_size.x-1] × [0, screen_size.y-1]` に"
+                    "クランプし、カーソル先端（ホットスポット）が画面外へ消える問題を防止しました。同時にカーソル本体が右端・下端で"
+                    "はみ出す場合に備え、`Window::DrawTo` の走査範囲を画面矩形との交差区間に制限することで VRAM 境界外書き込みをゼロにしています。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=2,
+                section="10.2",
+                topic="3Dベベル（立体枠）の光源モデルと閉じるボタン配置",
+                question=(
+                    "10.2節 (`osbook_day10b`) の `DrawWindow` 関数が描画する立体的な GUI ウィンドウの"
+                    "3Dベベル配色および閉じるボタン（16×14）配置の仕様として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "左上の平行光源を想定し、上辺・左辺の外枠を `0xc6c6c6`/内枠を `0xffffff` のハイライト、"
+                        "右辺・下辺の内枠を `0x848484`/外枠を `0x000000` のシャドウで描画し、"
+                        "閉じるボタンを `(win_w - 5 - 16, 5)` に配置する"
+                    ),
+                    (
+                        "右下の平行光源を想定し、上辺・左辺を黒 (`0x000000`)、右辺・下辺を白 (`0xffffff`) で描画し、"
+                        "閉じるボタンを `(5, 5)` の左上に配置する"
+                    ),
+                    (
+                        "GPU の 3D シェーダを呼び出して法線ベクトルを計算し、アルファブレンディングで影を落とす"
+                    ),
+                    (
+                        "外枠は単一色の `0x000084` だけで構成され、閉じるボタンは文字列 `'X'` を `WriteAscii` で描画している"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`DrawWindow` は左上45度からの平行光源モデルに基づき、上・左のエッジに明色（`0xc6c6c6`, `0xffffff`）、"
+                    "下・右のエッジに暗色（`0x848484`, `0x000000`）の二重枠線を10本の `FillRectangle` で描きます。"
+                    "タイトルバーは濃紺 `0x000084`（高さ 18px）、閉じるボタン（16×14 ASCIIアート配列）は右端から5px内側の `(win_w - 21, 5)` に配置されます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=3,
+                section="10.3",
+                topic="高速カウンタにおける画面フリッカーとメモリ帯域浪費",
+                question=(
+                    "10.3節 (`osbook_day10c`) で高速カウンタウィンドウを毎ループ更新した際に発生した"
+                    "激しい画面チラつき（Flickering）と操作もたつきの根本原因として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "10桁文字領域（`80×16 = 5,120 B`）を更新するたびに 1024×768（`3,145,728 B`, 約 614.4倍）を"
+                        "ペインターズアルゴリズムで直接 VRAM へ全再描画しており、60Hz ラスタ走査線と背景消去〜上書きの"
+                        "過渡状態が競合したうえ、`hlt` 削除のビジーループでメモリバス帯域が飽和したため"
+                    ),
+                    (
+                        "カウンタ値が 32bit 符号付き整数の上限を超えて毎回オーバーフロー例外を起こしていたため"
+                    ),
+                    (
+                        "タイトルバーの濃紺色が VGA ハードウェアの点滅属性ビット（Blink Bit）と衝突していたため"
+                    ),
+                    (
+                        "`sprintf` が毎回ヒープから 10MB のバッファを確保してページテーブルを再構築していたため"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "10.3節のボトルネックは2重でした。(1) 変更箇所がわずか `80×16×4 = 5,120 B` なのに画面全体 `1024×768×4 = 3.14 MB`"
+                    "（614.4倍）を毎フレーム VRAM へ再転送してメモリバスを飽和させたこと、(2) VRAM へ直接下層レイヤから順次描くため、"
+                    "60Hz（16.67ms周期）の走査線が描画途中の消去・上書き状態を読み取ってしまうことです。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=4,
+                section="10.4",
+                topic="LayerManager::Draw(id) と FrameBuffer::Copy の3重矩形交差",
+                question=(
+                    "10.4節 (`osbook_day10d`) で導入された `LayerManager::Draw(id)` および"
+                    "`FrameBuffer::Copy(dst_pos, src, src_area)` の動作数理として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`Draw(id)` は `layer_stack_` で `id` より下位の背景・コンソールをスキップして `id` 以上のみを再描画し、"
+                        "`Copy` は `dst_outline & src_outline & src_area_shifted` の3重矩形交差 `copy_area` と"
+                        "転送元開始座標 `src_start_pos = copy_area.pos - (dst_pos - src_area.pos)` を用いて行単位 `memcpy` を行う"
+                    ),
+                    (
+                        "`Draw(id)` は `id` 番目のレイヤ1つだけを描画し、その上に重なるマウスカーソルレイヤは描画をスキップする"
+                    ),
+                    (
+                        "`Copy` は矩形交差を行わず、ウィンドウ全体が画面内に完全に収まっていることを前提に `src` 全域をコピーする"
+                    ),
+                    (
+                        "`Rectangle::operator&` は2つの矩形の和集合（Bounding Union）を返す演算子として定義されている"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`Draw(id)` は対象レイヤが見つかるまで `draw = false` でスキップし、見つかった後はそのウィンドウ矩形 `window_area` に対して"
+                    "自分自身と上位レイヤ（マウス等）を重ね描きます。また `FrameBuffer::Copy` は描画先画面枠・転送元バッファ枠・要求矩形の"
+                    "3重交差 `copy_area` を `operator&` で厳密計算し、安全な領域だけを走査線 `memcpy` で高速転送します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=5,
+                section="10.4",
+                topic="LayerManager::Move と 10.4節終了時点の残存フリッカー",
+                question=(
+                    "10.4節 (`osbook_day10d`) における `LayerManager::Move` の描画戦略と、"
+                    "10.4節の段階では依然として解消しきれなかった「文字・マウス重なりフリッカー」の理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`Move` は移動前の残像を消す `Draw({old_pos, window_size})` と移動先を描く `Draw(id)` の2段階で描画するが、"
+                        "依然として VRAM へ直接描画するため、`FillRectangle` で背景色に消去した瞬間や下層レイヤ上書きで"
+                        "マウスが一瞬消える過渡状態がディスプレイ走査線に露出してしまう"
+                    ),
+                    (
+                        "`Move` は移動後座標だけを再描画するため、移動前のウィンドウ残像が画面に残り続けてしまう"
+                    ),
+                    (
+                        "10.4節で導入した `operator&` が 16の倍数座標以外では常に空矩形を返すバグがあったため"
+                    ),
+                    (
+                        "マウスカーソルの `kTransColor` が黒 (`0x000000`) に変更され文字と重なったため"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "10.4節では背景とコンソールの再描画スキップにより約126倍の転送量削減を達成しましたが、シングルバッファ（VRAM 直描き）のままであるため、"
+                    "ウィンドウ内のカウンタ数字を `FillRectangle` で消してから `WriteString` で描き直す一瞬の「空白状態」や、"
+                    "`Draw(main_window_layer_id)` がマウスを消してから再描画する「マウス消失瞬間」が画面上に露出していました。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=6,
+                section="10.5",
+                topic="FrameBuffer::Initialize の RAM 自動確保とストライド正規化",
+                question=(
+                    "10.5節 (`osbook_day10e`) のダブルバッファリング導入において、`LayerManager::SetWriter` が"
+                    "`back_config.frame_buffer = nullptr` を指定して `back_buffer_.Initialize(back_config)` を呼ぶとき、"
+                    "内部で行われるメモリ確保とストライド正規化の説明として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`frame_buffer == nullptr` の場合、`FrameBuffer` 自身が RAM 上に `horizontal_resolution × vertical_resolution × 4` B の"
+                        "専用バッファを自動確保し、`pixels_per_scan_line = horizontal_resolution` へ正規化して VRAM 固有の右端パディングを除去する"
+                    ),
+                    (
+                        "`frame_buffer == nullptr` は無効な設定であり、カーネルは `Error::kInvalidFormat` を返して停止する"
+                    ),
+                    (
+                        "VRAM 内の未使用領域をポインタ参照するため RAM は 0 バイトしか消費せず、ストライドは常に `2048` に固定される"
+                    ),
+                    (
+                        "ピクセルフォーマットが自動的に 8bit グレースケールへ変換され、メモリ消費量が 1/4 に圧縮される"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "UEFI GOP の実 VRAM にはハードウェアアライメント都合の余分なパディング（`pixels_per_scan_line > horizontal_resolution`、例: 1088 vs 1024）が"
+                    "存在し得ますが、`FrameBuffer::Initialize` は `frame_buffer == nullptr` を受け取ると純粋な RAM 配列を"
+                    "`horizontal_resolution × vertical_resolution × (bpp/8)` 分確保して `pixels_per_scan_line` を水平解像度に揃えます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=7,
+                section="10.5",
+                topic="LayerManager::back_buffer_ による原子的 VRAM 転送と V-Sync の違い",
+                question=(
+                    "10.5節 (`osbook_day10e`) で `LayerManager::Draw` が `back_buffer_`（`mutable FrameBuffer`）上で"
+                    "全レイヤ合成後に `screen_->Copy(..., back_buffer_, ...)` を実行することの技術的効果として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "中間合成ステップ（背景消去・下位レイヤ上書き・マウス再描画）がすべて不可視の RAM 上で完結し、"
+                        "VRAM には完成済みピクセル列が1回の `Copy` で原子的に転送されるため、過渡的なマウス・文字のチラつきが完全に根絶される"
+                    ),
+                    (
+                        "この変更だけでハードウェアの垂直同期（V-Sync）待機も自動的に行われるため、ティアリングも物理的に一切発生しなくなる"
+                    ),
+                    (
+                        "`mutable` キーワードを付けることで `back_buffer_` が自動的に GPU キャッシュの書き込み禁止領域に配置される"
+                    ),
+                    (
+                        "VRAM の書き込み速度が RAM と同じ速度になるため、`Draw(id)` を呼ばずに全画面を再描画しても負荷がゼロになる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`LayerManager::Draw(...) const` の `const` 性を維持したままオフスクリーン合成領域 `back_buffer_` を書き換えるため `mutable` が使われています。"
+                    "全対象レイヤの合成を RAM 上で完了させてから1回だけ `screen_->Copy` で VRAM へ転送するため、マウス重なりやウィンドウ過渡状態のチラつきはゼロになります。"
+                    "（なお、垂直帰線期間と非同期にコピーすることによる水平走査線境界のティアリングは V-Sync 機構で別途対処する領域です。）"
+                ),
+            ),
+            QuizQuestion(
+                question_id=8,
+                section="10.6",
+                topic="USB HID マウスボタン通知と FindLayerByPosition 探索仕様",
+                question=(
+                    "10.6節 (`osbook_day10f`) における USB HID マウスレポート拡張と"
+                    "`LayerManager::FindLayerByPosition(pos, exclude_id)` の実装仕様として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`HIDMouseDriver` が `Buffer()[0]` の `buttons`（bit0=左ボタン）を通知し、"
+                        "`FindLayerByPosition` は `layer_stack_.rbegin()` から最前面順に走査して `exclude_id`（マウス）・"
+                        "`!win`（ウィンドウ無し）を除き、半開区間 `[win_pos, win_pos + win_size)` に含まれる最初のレイヤを返す"
+                    ),
+                    (
+                        "`FindLayerByPosition` は `layer_stack_.begin()` から最背面順に走査し、最初にヒットした背景レイヤを常に返す"
+                    ),
+                    (
+                        "矩形の境界判定は閉区間 `[win_pos, win_pos + win_size]`（右端・下端も `<=`）で判定される"
+                    ),
+                    (
+                        "`HIDMouseDriver` の `displacement_x` / `displacement_y` は符号なし `uint8_t` として扱われ、負の移動はできない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "USB HID Boot Protocol の 3バイトマウスレポートは `byte[0]=buttons`（bit0:左, bit1:右, bit2:中）、"
+                    "`byte[1]=int8_t dx`、`byte[2]=int8_t dy` です。`FindLayerByPosition` は画面手前から探索するため逆イテレータ `rbegin()..rend()` を使い、"
+                    "半開区間 `win_pos.x <= pos.x && pos.x < win_end_pos.x` で隣接ウィンドウ間の二重ヒットを防ぎます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=9,
+                section="10.6",
+                topic="MouseObserver 4状態エッジ検出 FSM と画面端 posdiff 同期",
+                question=(
+                    "10.6節 (`osbook_day10f`) の `MouseObserver` において、ドラッグ移動時にウィンドウ座標を"
+                    "生の `(displacement_x, displacement_y)` ではなく `posdiff = mouse_position - oldpos` で移動させる理由と、"
+                    "エッジ検出ステートマシンの動作として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`!previous_left_pressed && left_pressed` の立ち上がりエッジでのみ `FindLayerByPosition` を実行して対象をロックし、"
+                        "ドラッグ中の変位には画面端クランプ後の `posdiff = mouse_position - oldpos` を用いることで、"
+                        "カーソルが画面端に張り付いた際もカーソルとウィンドウの相対位置ズレを防ぐ"
+                    ),
+                    (
+                        "ドラッグ中（`previous_left_pressed && left_pressed`）も毎フレーム `FindLayerByPosition` を再実行し、"
+                        "別のウィンドウの上を通過したら自動的にドラッグ対象を切り替える"
+                    ),
+                    (
+                        "画面端でカーソルがクランプされた場合でも生の `displacement_x` を使うことで、ウィンドウだけを画面外へ押し出せる"
+                    ),
+                    (
+                        "左ボタンを離した瞬間に `mouse_drag_layer_id` を保持したままにし、次回のクリックで前回のウィンドウを再移動させる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "左ボタンの立ち上がりエッジ（`!prev && curr`）だけで対象レイヤ ID を確定し、押下継続中（`prev && curr`）は保持した `mouse_drag_layer_id` を"
+                    "`MoveRelative(..., posdiff)` で動かします。クランプ後の差分 `posdiff = clamped_newpos - oldpos` を使うため、"
+                    "マウスが画面端（例: `x = 1023`）で止まった後に移動量が大きくてもウィンドウがカーソルからズレて滑ってしまう現象を防げます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=10,
+                section="10.7",
+                topic="Layer::draggable_ ホワイトリスト設計と SRP 遮蔽 (Occlusion) 原則",
+                question=(
+                    "10.7節 (`osbook_day10g`) における `Layer::draggable_` の設計方針および、"
+                    "なぜ `FindLayerByPosition` の内部で `IsDraggable()` をチェックせず `MouseObserver` 側で判定するのか（SRP）の理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`draggable_` の既定値を `false` とするホワイトリスト方式＋NSDMI 初期化・Fluent Interface (`SetDraggable`) を採用し、"
+                        "`FindLayerByPosition` を純粋な視覚ヒットテストに保つことで、前面の非ドラッグレイヤ越しに背後のドラッグ可能ウィンドウを掴む"
+                        "「Click-Through（クリック貫通）バグ」を防止する"
+                    ),
+                    (
+                        "`draggable_` の既定値を `true` にしておき、背景とコンソールだけ `SetDraggable(false)` を呼ぶブラックリスト方式を採用している"
+                    ),
+                    (
+                        "`FindLayerByPosition` 内で `!layer->IsDraggable()` をスキップした方が、背後のウィンドウを透かしてドラッグできて直感的であるため"
+                    ),
+                    (
+                        "`if (layer && layer->IsDraggable())` は C++20 の並列実行構文であり、両辺を常に同時に評価する"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "新規レイヤの `draggable_` は安全側既定値（Fail-Safe Default）の `false` に均一初期化され、動かしたいウィンドウだけ `.SetDraggable(true)` を指定します。"
+                    "また `FindLayerByPosition` は「その座標で視覚的に最前面に見えるレイヤを返す」という単一責任（SRP）に徹し、`MouseObserver` が短絡評価ガード"
+                    "`if (layer && layer->IsDraggable())` でドラッグ可否を判定します。これにより、固定パネルやコンソールの裏にあるウィンドウへの誤ったクリック貫通を防げます。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[int, int]) -> dict[str, Any]:
+        """Evaluate submitted answers and return score, percentage, and section-wise mastery rates."""
+        return _evaluate_chapter_quiz(self.questions, user_answers)
+
+
+class Chapter10TheoryValidator:
+    """Validation helper for Chapter 10 GUI windowing theory, geometry, and drag FSM."""
+
+    @staticmethod
+    def validate_mouse_clipping_bounds(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate mouse coordinate clamping and transparent Window::DrawTo clipping bounds (10.1)."""
+        screen_w = data.get("screen_w", 640)
+        screen_h = data.get("screen_h", 400)
+        start_pos = data.get("start_pos", (10, 10))
+        delta = data.get("delta", (-50, -50))
+        win_pos = data.get("window_pos", (-6, -8))
+        win_size = data.get("window_size", (16, 24))
+
+        mouse_sim = MousePositionClampingSim(
+            screen_width=screen_w,
+            screen_height=screen_h,
+            pos_x=start_pos[0],
+            pos_y=start_pos[1],
+        )
+        exp_clamped = mouse_sim.move(delta[0], delta[1])
+
+        clip_sim = WindowDrawClippingSim(
+            window_width=win_size[0],
+            window_height=win_size[1],
+            screen_width=screen_w,
+            screen_height=screen_h,
+        )
+        bounds = clip_sim.compute_clipping_bounds(win_pos[0], win_pos[1])
+
+        errors: list[str] = []
+        if data.get("clamped_pos") != exp_clamped:
+            errors.append(f"クランプ後マウス座標: 期待値={exp_clamped}, 入力値={data.get('clamped_pos')}")
+        if data.get("x_range") != bounds["x_range"]:
+            errors.append(f"クリッピング X 範囲: 期待値={bounds['x_range']}, 入力値={data.get('x_range')}")
+        if data.get("y_range") != bounds["y_range"]:
+            errors.append(f"クリッピング Y 範囲: 期待値={bounds['y_range']}, 入力値={data.get('y_range')}")
+        if data.get("drawn_pixels") != bounds["drawn_pixels"]:
+            errors.append(f"可視描画ピクセル数: 期待値={bounds['drawn_pixels']}, 入力値={data.get('drawn_pixels')}")
+
+        if not errors:
+            return True, (
+                f"正解！10.1 マウス絶対座標クランプと幾何交差クリッピング範囲を検証しました。"
+                f" [clamped={exp_clamped}, x_range={bounds['x_range']}, y_range={bounds['y_range']}, pixels={bounds['drawn_pixels']}]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_window_decoration_geometry(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 3D bevel light-source palette, close button position, and client area (10.2)."""
+        win_w = data.get("win_w", 160)
+        win_h = data.get("win_h", 68)
+
+        exp_close_pos = (win_w - 5 - 16, 5)
+        exp_client_area = (4, 25, win_w - 8, win_h - 29)
+        expected_colors = {
+            "top_outer_color": 0xC6C6C6,
+            "top_inner_color": 0xFFFFFF,
+            "bottom_inner_color": 0x848484,
+            "bottom_outer_color": 0x000000,
+            "title_bar_color": 0x000084,
+        }
+
+        errors: list[str] = []
+        for key, exp_val in expected_colors.items():
+            if data.get(key) != exp_val:
+                in_val = data.get(key)
+                in_str = f"0x{in_val:06X}" if isinstance(in_val, int) else repr(in_val)
+                errors.append(f"{key}: 期待値=0x{exp_val:06X}, 入力値={in_str}")
+        if data.get("close_btn_pos") != exp_close_pos:
+            errors.append(f"閉じるボタン座標: 期待値={exp_close_pos}, 入力値={data.get('close_btn_pos')}")
+        if data.get("client_area") != exp_client_area:
+            errors.append(f"クライアント領域: 期待値={exp_client_area}, 入力値={data.get('client_area')}")
+
+        if not errors:
+            return True, (
+                f"正解！10.2 3Dベベル立体枠配色・閉じるボタン配置・クライアント領域を検証しました。"
+                f" [win={win_w}x{win_h}, close_btn={exp_close_pos}, client={exp_client_area}]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_flicker_bandwidth_math(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate full-redraw vs counter-diff bandwidth waste and 60Hz raster period (10.3)."""
+        screen_w = data.get("screen_w", 1024)
+        screen_h = data.get("screen_h", 768)
+        bpp = data.get("bpp", 4)
+        counter_w = data.get("counter_w", 80)
+        counter_h = data.get("counter_h", 16)
+        refresh_hz = data.get("refresh_hz", 60.0)
+
+        analyzer = BandwidthWasteAnalyzer(
+            screen_w=screen_w,
+            screen_h=screen_h,
+            bpp=bpp,
+            counter_w=counter_w,
+            counter_h=counter_h,
+        )
+        exp_frame_ms = 1000.0 / refresh_hz
+
+        errors: list[str] = []
+        if data.get("full_redraw_bytes") != analyzer.full_redraw_bytes:
+            errors.append(
+                f"全画面転送バイト数: 期待値={analyzer.full_redraw_bytes:,}, 入力値={data.get('full_redraw_bytes')}"
+            )
+        if data.get("diff_redraw_bytes") != analyzer.diff_redraw_bytes:
+            errors.append(
+                f"カウンタ差分バイト数: 期待値={analyzer.diff_redraw_bytes:,}, 入力値={data.get('diff_redraw_bytes')}"
+            )
+        waste_in = data.get("waste_factor")
+        if waste_in is None or abs(waste_in - analyzer.waste_factor) > 0.05:
+            errors.append(f"帯域浪費倍率: 期待値={analyzer.waste_factor:.2f}, 入力値={waste_in}")
+        frame_in = data.get("frame_period_ms")
+        if frame_in is None or abs(frame_in - exp_frame_ms) > 0.05:
+            errors.append(f"1フレーム周期(ms): 期待値={exp_frame_ms:.3f}, 入力値={frame_in}")
+
+        if not errors:
+            return True, (
+                f"正解！10.3 全画面再描画の帯域浪費数理と 60Hz 走査線周期を検証しました。"
+                f" [full={analyzer.full_redraw_bytes:,}B, diff={analyzer.diff_redraw_bytes:,}B, "
+                f"浪費倍率={analyzer.waste_factor:.1f}x, period={exp_frame_ms:.2f}ms]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_3way_copy_clipping(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate FrameBuffer::Copy 3-way intersection clipping math (10.4)."""
+        dst_size = data.get("dst_size", (320, 200))
+        src_size = data.get("src_size", (160, 120))
+        dst_pos = data.get("dst_pos", (150, 80))
+        src_area = data.get("src_area", (20, 20, 120, 80))
+
+        sim = Rectangle3WayIntersectionSim(
+            dst_size=dst_size,
+            src_size=src_size,
+            dst_pos=dst_pos,
+            src_area=src_area,
+        )
+        res = sim.compute()
+
+        errors: list[str] = []
+        if data.get("copy_area") != res["copy_area"]:
+            errors.append(f"3重交差 copy_area: 期待値={res['copy_area']}, 入力値={data.get('copy_area')}")
+        if data.get("src_start_pos") != res["src_start_pos"]:
+            errors.append(f"転送元開始座標 src_start_pos: 期待値={res['src_start_pos']}, 入力値={data.get('src_start_pos')}")
+        if data.get("pixels_copied") != res["pixels_copied"]:
+            errors.append(f"転送ピクセル数: 期待値={res['pixels_copied']}, 入力値={data.get('pixels_copied')}")
+
+        if not errors:
+            return True, (
+                f"正解！10.4 FrameBuffer::Copy の3重矩形交差数理を検証しました。"
+                f" [copy_area={res['copy_area']}, src_start={res['src_start_pos']}, pixels={res['pixels_copied']}]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_back_buffer_stride_math(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate RAM back_buffer_ allocation size and scanline stride normalization (10.5)."""
+        screen_w = data.get("screen_w", 1024)
+        screen_h = data.get("screen_h", 768)
+        vram_stride = data.get("vram_stride", 1088)
+        bpp = data.get("bpp", 4)
+
+        exp_ram_bytes = screen_w * screen_h * bpp
+        exp_bb_stride = screen_w
+        exp_vram_scanline = vram_stride * bpp
+        exp_ram_scanline = screen_w * bpp
+
+        errors: list[str] = []
+        if data.get("ram_back_buffer_bytes") != exp_ram_bytes:
+            errors.append(
+                f"RAM back_buffer_ 容量: 期待値={exp_ram_bytes:,}B, 入力値={data.get('ram_back_buffer_bytes')}"
+            )
+        if data.get("back_buffer_stride") != exp_bb_stride:
+            errors.append(
+                f"正規化後 pixels_per_scan_line: 期待値={exp_bb_stride}, 入力値={data.get('back_buffer_stride')}"
+            )
+        if data.get("vram_scanline_bytes") != exp_vram_scanline:
+            errors.append(
+                f"VRAM 走査線バイト数: 期待値={exp_vram_scanline}, 入力値={data.get('vram_scanline_bytes')}"
+            )
+        if data.get("ram_scanline_bytes") != exp_ram_scanline:
+            errors.append(
+                f"RAM 走査線バイト数: 期待値={exp_ram_scanline}, 入力値={data.get('ram_scanline_bytes')}"
+            )
+
+        if not errors:
+            return True, (
+                f"正解！10.5 ダブルバッファ RAM 確保量とストライドパディング正規化数理を検証しました。"
+                f" [RAM={exp_ram_bytes:,}B ({exp_ram_bytes / (1024*1024):.1f}MiB), stride={vram_stride}->{exp_bb_stride}]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_drag_fsm_and_posdiff(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate MouseObserver FSM transition, clamped posdiff sync, and draggable guard (10.6, 10.7)."""
+        screen_w = data.get("screen_w", 320)
+        screen_h = data.get("screen_h", 200)
+        mouse_pos = data.get("mouse_pos", (250, 116))
+        delta = data.get("delta", (100, 0))
+        win_pos = data.get("win_pos", (200, 106))
+        prev_left = data.get("prev_left", True)
+        curr_left = data.get("curr_left", True)
+        hit_draggable = data.get("hit_draggable", True)
+
+        cx = max(0, min(screen_w - 1, mouse_pos[0] + delta[0]))
+        cy = max(0, min(screen_h - 1, mouse_pos[1] + delta[1]))
+        exp_posdiff = (cx - mouse_pos[0], cy - mouse_pos[1])
+
+        if not prev_left and curr_left:
+            exp_drag_accepted = bool(hit_draggable)
+            exp_win_pos = win_pos
+        elif prev_left and curr_left:
+            exp_drag_accepted = bool(hit_draggable)
+            exp_win_pos = (
+                (win_pos[0] + exp_posdiff[0], win_pos[1] + exp_posdiff[1])
+                if hit_draggable
+                else win_pos
+            )
+        else:
+            exp_drag_accepted = False
+            exp_win_pos = win_pos
+
+        errors: list[str] = []
+        if data.get("clamped_mouse_pos") != (cx, cy):
+            errors.append(f"クランプ後マウス位置: 期待値={(cx, cy)}, 入力値={data.get('clamped_mouse_pos')}")
+        if data.get("posdiff") != exp_posdiff:
+            errors.append(f"画面端同期 posdiff: 期待値={exp_posdiff}, 入力値={data.get('posdiff')}")
+        if data.get("new_win_pos") != exp_win_pos:
+            errors.append(f"移動後ウィンドウ位置: 期待値={exp_win_pos}, 入力値={data.get('new_win_pos')}")
+        if data.get("drag_accepted") != exp_drag_accepted:
+            errors.append(f"ドラッグ許可状態: 期待値={exp_drag_accepted}, 入力値={data.get('drag_accepted')}")
+
+        if not errors:
+            return True, (
+                f"正解！10.6/10.7 ドラッグ FSM・クランプ後 posdiff 同期・draggable ガードを検証しました。"
+                f" [mouse={(cx, cy)}, posdiff={exp_posdiff}, new_win={exp_win_pos}, accepted={exp_drag_accepted}]"
+            )
+        return False, f"不正解です。{'; '.join(errors)}"
+
+
+def plot_chapter10_exercises_summary(output_path: Path | str) -> Path:
+    """Generate Chapter 10 comprehensive exercises curriculum & GUI performance summary (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(2, 2, figsize=(15.0, 10.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第10章 ウィンドウ — 総合演習問題カリキュラム & GUI 描画・ドラッグ設計評価マップ\n"
+        "(Chapter 10 Comprehensive Exercises: Window Decoration, Double Buffering & Drag FSM)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.98,
+    )
+
+    # 1. 第10章 7節の技術スタック構造 (Top-Left)
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第10章 GUI ウィンドウ・ダブルバッファ・ドラッグ 7大技術要素", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("10.1-10.2 クランプ & 3DベベルGUI", "マウス境界保護・透過クリッピング・光源枠・閉じるボタン", "#E3F2FD", "#1565C0"),
+        ("10.3 カウンタ & フリッカー解剖", "60Hz走査線競合・3.14MB vs 5.12KB (614.4x) 帯域飽和", "#FFF3E0", "#E65100"),
+        ("10.4-10.5 Draw(id) & BackBuffer", "3重交差 Copy・下位スキップ・RAM合成後の一括原子的転送", "#E8F5E9", "#2E7D32"),
+        ("10.6-10.7 ドラッグFSM & SRP制御", "HID buttons・rbegin探索・posdiff同期・draggable_ホワイトリスト", "#F3E5F5", "#6A1B9A"),
+    ]
+    y_pos = 0.82
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.03, y_pos - 0.06), 0.94, 0.14,
+            boxstyle="round,pad=0.015", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.055, y_pos + 0.025, title, fontsize=9.0, fontweight="bold", color=border)
+        ax1.text(0.055, y_pos - 0.032, desc, fontsize=7.9, color="#263238")
+        y_pos -= 0.22
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # 2. 演習問題構成比率 (Top-Right)
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証モジュール構成比率", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "10.1 境界クランプ",
+        "10.2 3DベベルGUI",
+        "10.3 帯域/フリッカー",
+        "10.4 3重交差Copy",
+        "10.5 BackBuffer",
+        "10.6-7 ドラッグFSM/SRP",
+    ]
+    weights = [15, 15, 15, 15, 20, 20]
+    colors = ["#1976D2", "#00897B", "#F57C00", "#388E3C", "#5E35B1", "#C2185B"]
+    _, _, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.0f%%",
+        startangle=135,
+        colors=colors,
+        textprops=dict(fontsize=8.3, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.5, antialiased=True),
+    )
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+
+    # 3. ウィンドウ合成 & ドラッグパイプライン (Bottom-Left)
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. ダブルバッファ合成 & ホワイトリストドラッグパイプライン", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+
+    stages = [
+        ("1. HID Mouse & Clamp", "3B Report (buttons, dx, dy) → [0, W-1]x[0, H-1] クランプ & posdiff", "#E1F5FE", "#0288D1"),
+        ("2. Hit-Test & SRP Guard", "FindLayerByPosition (rbegin順, exclude_id) → layer && layer->IsDraggable()", "#FFF8E1", "#FFA000"),
+        ("3. RAM BackBuffer Composite", "LayerManager::Draw(old_rect) + Draw(id) を RAM 上の back_buffer_ で合成", "#E8F5E9", "#388E3C"),
+        ("4. Atomic VRAM Copy", "screen_->Copy(area.pos, back_buffer_, area) で過渡状態ゼロの一括転送", "#EDE7F6", "#512DA8"),
+    ]
+    for idx, (name, detail, bg, border) in enumerate(stages):
+        y = 0.84 - idx * 0.235
+        box = FancyBboxPatch(
+            (0.04, y - 0.06), 0.92, 0.14,
+            boxstyle="round,pad=0.015", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax3.add_patch(box)
+        ax3.text(0.07, y + 0.032, name, fontsize=9.0, fontweight="bold", color=border)
+        ax3.text(0.07, y - 0.025, detail, fontsize=7.8, color="#37474F")
+        if idx < len(stages) - 1:
+            next_y_top = (0.84 - (idx + 1) * 0.235) + 0.08 + 0.015
+            curr_y_bot = (y - 0.06) - 0.015
+            ax3.annotate(
+                "", xy=(0.5, next_y_top), xytext=(0.5, curr_y_bot),
+                arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.8),
+            )
+    ax3.set_xlim(0, 1.0)
+    ax3.set_ylim(0, 1.0)
+    ax3.axis("off")
+
+    # 4. VRAM 転送ピクセル数削減の定量比較 (Bottom-Right)
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 再描画パイプライン進化による VRAM 転送ピクセル数削減 (対数比較)", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+
+    arch_labels = [
+        "10.3 全画面再描画\n(フリッカー極大)",
+        "10.4 Draw(id) 限定\n(文字/重複ちらつき残存)",
+        "10.5 BackBuffer 導入\n(過渡フリッカー 0!)",
+    ]
+    vram_pixels = [1_051_112, 8_680, 8_320]
+    bar_colors = ["#EF5350", "#FFA726", "#26A69A"]
+
+    bars = ax4.bar(arch_labels, vram_pixels, color=bar_colors, edgecolor="#37474F", width=0.48, linewidth=1.2)
+    ax4.set_ylabel("1フレームあたり VRAM 書き込みピクセル数 (px)", fontsize=9.2, fontweight="bold")
+    ax4.set_yscale("log")
+    ax4.set_ylim(1_000, 5_000_000)
+
+    annotations = ["1,051,112 px\n(基準 1x)", "8,680 px\n(121x 削減)", "8,320 px\n(126x 削減・原子的Copy)"]
+    for bar, ann in zip(bars, annotations):
+        y = bar.get_height()
+        ax4.text(
+            bar.get_x() + bar.get_width() / 2, y * 1.35, ann,
+            ha="center", va="bottom", fontsize=8.6, fontweight="bold", color="#1A237E",
+        )
+    ax4.grid(True, linestyle="--", alpha=0.5, axis="y")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def plot_chapter10_mastery_radar(output_path: Path | str, mastery_rates: dict[str, float]) -> Path:
+    """Generate Chapter 10 section-wise mastery radar chart across Sections 10.1 to 10.7 (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+
+    sections = ["10.1", "10.2", "10.3", "10.4", "10.5", "10.6", "10.7"]
+    labels = [
+        "10.1 もっとマウス\n(クランプ・境界保護)",
+        "10.2 初のウィンドウ\n(3Dベベル・閉じるボタン)",
+        "10.3 高速カウンタ\n(フリッカー・帯域浪費)",
+        "10.4 チラチラ解消\n(Draw(id)・3重交差)",
+        "10.5 バックバッファ\n(RAM合成・原子的転送)",
+        "10.6 ドラッグ移動\n(HitTest・4状態FSM)",
+        "10.7 ウィンドウ限定\n(draggable_・SRP遮蔽)",
+    ]
+
+    values = [mastery_rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(9.6, 8.8), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#1E88E5", linewidth=2.5, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#2196F3", alpha=0.3)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 105)
+
+    # Place section labels comfortably outside the outer circle without colliding with ring or % ticks
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)  # because theta_offset=pi/2, direction=-1 -> x ~ sin(angle), y ~ cos(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 114, lbl,
+            fontsize=9.2, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars  # Halfway between 10.1 and 10.2 spokes
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(r_label_angle, r + 3, f"{r}%", color="#607D8B", fontsize=8.0, ha="center", va="center")
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第10章 ウィンドウ 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13,
+        fontweight="bold",
+        color=title_color,
+        y=0.98,
+    )
+
+    plt.tight_layout(rect=[0.02, 0.02, 0.98, 0.86])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
