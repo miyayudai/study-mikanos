@@ -284,6 +284,9 @@ add_test(NAME test_ch11_kernel_modularization COMMAND ch11_kernel_modularization
 add_executable(ch11_lapic_timer_interrupts src/ch11/os_chapter11_lapic_timer_interrupts.cpp)
 add_test(NAME test_ch11_lapic_timer_interrupts COMMAND ch11_lapic_timer_interrupts)
 
+add_executable(ch11_tick_counter_and_volatile src/ch11/os_chapter11_tick_counter_and_volatile.cpp)
+add_test(NAME test_ch11_tick_counter_and_volatile COMMAND ch11_tick_counter_and_volatile)
+
 
 
 

@@ -628,6 +628,16 @@ from common.os_sim import (
     plot_fig11_05_lapic_timer_interrupt_e2e_pipeline,
     generate_ch11_06_lapic_periodic_execution_and_console_timeline,
     plot_fig11_06_lapic_periodic_execution_and_console_timeline,
+    Chapter11_3DiffCatalog,
+    TimerManagerSim,
+    MikanOSDay11cSim,
+    VolatileOptimizationAnalyzer,
+    generate_ch11_07_timer_granularity_and_manager_arch,
+    plot_fig11_07_timer_granularity_and_manager_arch,
+    generate_ch11_08_hlt_power_saving_and_tick_timeline,
+    plot_fig11_08_hlt_power_saving_and_tick_timeline,
+    generate_ch11_09_volatile_compiler_optimization_and_asm,
+    plot_fig11_09_volatile_compiler_optimization_and_asm,
 )
 
 __all__ = [
@@ -1258,4 +1268,14 @@ __all__ = [
     "plot_fig11_05_lapic_timer_interrupt_e2e_pipeline",
     "generate_ch11_06_lapic_periodic_execution_and_console_timeline",
     "plot_fig11_06_lapic_periodic_execution_and_console_timeline",
+    "Chapter11_3DiffCatalog",
+    "TimerManagerSim",
+    "MikanOSDay11cSim",
+    "VolatileOptimizationAnalyzer",
+    "generate_ch11_07_timer_granularity_and_manager_arch",
+    "plot_fig11_07_timer_granularity_and_manager_arch",
+    "generate_ch11_08_hlt_power_saving_and_tick_timeline",
+    "plot_fig11_08_hlt_power_saving_and_tick_timeline",
+    "generate_ch11_09_volatile_compiler_optimization_and_asm",
+    "plot_fig11_09_volatile_compiler_optimization_and_asm",
 ]

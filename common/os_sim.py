@@ -43175,3 +43175,890 @@ def generate_ch11_06_lapic_periodic_execution_and_console_timeline(
 plot_fig11_04_lapic_lvt_periodic_and_divider_bits = generate_ch11_04_lapic_lvt_periodic_and_divider_bits
 plot_fig11_05_lapic_timer_interrupt_e2e_pipeline = generate_ch11_05_lapic_timer_interrupt_e2e_pipeline
 plot_fig11_06_lapic_periodic_execution_and_console_timeline = generate_ch11_06_lapic_periodic_execution_and_console_timeline
+
+
+# =============================================================================
+# Chapter 11.3: Tick Counter & Volatile Keyword (`osbook_day11c`)
+# =============================================================================
+
+
+class Chapter11_3DiffCatalog:
+    """Catalog of exact git diff deltas between `osbook_day11b` and `osbook_day11c`."""
+
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/interrupt.cpp",
+            "added": 4,
+            "deleted": 5,
+            "role": "Include timer.hpp and replace msg_queue push with LAPICTimerOnInterrupt()",
+        },
+        {
+            "file": "kernel/interrupt.hpp",
+            "added": 0,
+            "deleted": 2,
+            "role": "Clean up book snippet range markers around InterruptVector",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 8,
+            "deleted": 8,
+            "role": "Display cli/CurrentTick()/sti as %010lu and sleep with sti;hlt when queue empty",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 15,
+            "deleted": 1,
+            "role": "Allocate TimerManager, set initial_count=0x1000000u, implement Tick() & hook",
+        },
+        {
+            "file": "kernel/timer.hpp",
+            "added": 15,
+            "deleted": 0,
+            "role": "Define TimerManager class with volatile unsigned long tick_{0} and extern ptr",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return aggregated file/line delta statistics matching `git diff --numstat`."""
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": sum(d["added"] for d in cls.FILE_DELTAS),
+            "total_deleted": sum(d["deleted"] for d in cls.FILE_DELTAS),
+            "net_delta": sum(d["added"] - d["deleted"] for d in cls.FILE_DELTAS),
+        }
+
+
+class TimerManagerSim:
+    """Simulation and timing math model for MikanOS `TimerManager` (`osbook_day11c`)."""
+
+    INITIAL_COUNT_DAY11B = 0xFFFFFFFF
+    INITIAL_COUNT_DAY11C = 0x01000000  # 2^24 = 16,777,216
+    U32_MAX = 0xFFFFFFFF
+    U64_MAX = 0xFFFFFFFFFFFFFFFF
+    TEN_DIGIT_CAP = 9_999_999_999
+
+    def __init__(self) -> None:
+        self._tick: int = 0
+
+    def tick(self) -> None:
+        """Increment tick counter modulo 64-bit unsigned long."""
+        self._tick = (self._tick + 1) & self.U64_MAX
+
+    def current_tick(self) -> int:
+        """Return current tick value."""
+        return self._tick
+
+    def lapic_timer_on_interrupt(self) -> None:
+        """Mirror `LAPICTimerOnInterrupt()` calling `timer_manager->Tick()`."""
+        self.tick()
+
+    @classmethod
+    def compute_granularity_metrics(
+        cls,
+        initial_count: int = INITIAL_COUNT_DAY11C,
+        divide_config: int = 0b1011,
+        bus_freq_hz: float = 1_000_000_000.0,
+        irq_overhead_us: float = 2.0,
+    ) -> dict[str, float]:
+        """Compute period, frequency, CPU IRQ overhead, and counter overflow lifespans."""
+        if initial_count <= 0:
+            raise ValueError("initial_count must be positive")
+        if bus_freq_hz <= 0:
+            raise ValueError("bus_freq_hz must be positive")
+        if irq_overhead_us < 0:
+            raise ValueError("irq_overhead_us must be non-negative")
+
+        period_s = LVTTimerConfig.period_seconds(initial_count, divide_config, bus_freq_hz)
+        freq_hz = 1.0 / period_s
+        period_day11b_s = LVTTimerConfig.period_seconds(
+            cls.INITIAL_COUNT_DAY11B, divide_config, bus_freq_hz
+        )
+        speedup_vs_day11b = period_day11b_s / period_s
+        cpu_overhead_pct = min(100.0, freq_hz * (irq_overhead_us * 1.0e-6) * 100.0)
+        sec_per_day = 86400.0
+        sec_per_year = 86400.0 * 365.25
+        u32_overflow_days = (cls.U32_MAX * period_s) / sec_per_day
+        u64_overflow_years = (cls.U64_MAX * period_s) / sec_per_year
+        ten_digit_years = (cls.TEN_DIGIT_CAP * period_s) / sec_per_year
+        return {
+            "initial_count": float(initial_count),
+            "period_s": period_s,
+            "period_ms": period_s * 1.0e3,
+            "freq_hz": freq_hz,
+            "speedup_vs_day11b": speedup_vs_day11b,
+            "cpu_overhead_pct": cpu_overhead_pct,
+            "u32_overflow_days": u32_overflow_days,
+            "u64_overflow_years": u64_overflow_years,
+            "ten_digit_years": ten_digit_years,
+        }
+
+    @classmethod
+    def sweep_initial_counts(
+        cls,
+        counts: tuple[int, ...] = (
+            0xFFFFFFFF,
+            0x40000000,
+            0x10000000,
+            0x04000000,
+            0x01000000,
+            0x00400000,
+            0x00100000,
+            0x00010000,
+            0x00001000,
+        ),
+        bus_freq_hz: float = 1_000_000_000.0,
+        irq_overhead_us: float = 2.0,
+    ) -> list[dict[str, float]]:
+        """Sweep Initial Count values to illustrate granularity vs IRQ overhead tradeoff."""
+        return [
+            cls.compute_granularity_metrics(
+                initial_count=cnt,
+                divide_config=0b1011,
+                bus_freq_hz=bus_freq_hz,
+                irq_overhead_us=irq_overhead_us,
+            )
+            for cnt in counts
+        ]
+
+
+class MikanOSDay11cSim:
+    """Hardware + kernel event-loop simulator comparing `osbook_day11b` vs `osbook_day11c`."""
+
+    VECTOR_XHCI = 0x40
+    VECTOR_LAPIC_TIMER = 0x41
+
+    def __init__(self, use_day11c: bool = True) -> None:
+        self.use_day11c = use_day11c
+        self.timer_manager: TimerManagerSim | None = None
+        self.idt_ready: bool = False
+        self.rflags_if: bool = True
+        self.irr: set[int] = set()
+        self.isr: set[int] = set()
+        self.msg_queue: list[str] = []
+
+        self.initial_count: int = 0
+        self.current_count: int = 0
+        self.running: bool = False
+        self.halted: bool = False
+
+        self.timer_irqs: int = 0
+        self.xhci_irqs: int = 0
+        self.fast_counter: int = 0
+        self.displayed_str: str = "0000000000"
+        self.console_lines: list[str] = ["Welcome to MikanOS!"]
+        self.cpu_active_steps: int = 0
+        self.cpu_hlt_steps: int = 0
+        self.lost_wakeup_occurred: bool = False
+        self.faults: list[str] = []
+
+    def initialize_interrupt(self) -> None:
+        """Register IDT Interrupt Gates for xHCI (0x40) and LAPICTimer (0x41)."""
+        self.idt_ready = True
+
+    def initialize_lapic_timer(
+        self,
+        initial_count: int = 10,
+        init_manager_first: bool = True,
+    ) -> None:
+        """Initialize TimerManager and start periodic LAPIC timer countdown."""
+        if self.use_day11c and init_manager_first:
+            self.timer_manager = TimerManagerSim()
+        self.initial_count = initial_count
+        self.current_count = initial_count
+        self.running = initial_count > 0
+
+    def inject_xhci_irq(self) -> None:
+        """Simulate an external xHCI mouse interrupt (0x40)."""
+        self.irr.add(self.VECTOR_XHCI)
+
+    def _service_pending_irqs(self) -> list[str]:
+        serviced: list[str] = []
+        while self.rflags_if and self.irr:
+            vec = max(self.irr)
+            if not self.idt_ready:
+                self.faults.append(f"CPU #NP: IDT[0x{vec:02X}] missing")
+                self.irr.remove(vec)
+                break
+            self.irr.remove(vec)
+            self.isr.add(vec)
+            if vec == self.VECTOR_LAPIC_TIMER:
+                self.timer_irqs += 1
+                if self.use_day11c:
+                    if self.timer_manager is None:
+                        self.faults.append("Null pointer dereference: timer_manager == nullptr")
+                    else:
+                        self.timer_manager.lapic_timer_on_interrupt()
+                else:
+                    self.msg_queue.append("kInterruptLAPICTimer")
+                serviced.append("kLAPICTimer(0x41)")
+            elif vec == self.VECTOR_XHCI:
+                self.xhci_irqs += 1
+                self.msg_queue.append("kInterruptXHCI")
+                serviced.append("kXHCI(0x40)")
+            self.isr.remove(vec)
+            self.halted = False
+        return serviced
+
+    def step_hardware_tick(self, cycles: int = 1) -> list[str]:
+        """Advance timer countdown by `cycles` and dispatch IRQs if IF=1."""
+        for _ in range(cycles):
+            if self.running:
+                self.current_count -= 1
+                if self.current_count <= 0:
+                    self.current_count = self.initial_count
+                    self.irr.add(self.VECTOR_LAPIC_TIMER)
+        return self._service_pending_irqs()
+
+    def run_timeline(
+        self,
+        total_steps: int = 60,
+        timer_period_steps: int = 10,
+        xhci_steps: tuple[int, ...] = (15, 33, 52),
+        use_hlt: bool = True,
+        atomic_sti_hlt: bool = True,
+    ) -> dict[str, Any]:
+        """Simulate main loop execution step-by-step with HLT vs busy-wait and Lost Wakeup test."""
+        self.initialize_interrupt()
+        self.initialize_lapic_timer(initial_count=timer_period_steps, init_manager_first=True)
+
+        steps: list[int] = []
+        tick_series: list[int] = []
+        cpu_busy_series: list[int] = []
+        queue_len_series: list[int] = []
+        console_line_counts: list[int] = []
+
+        for step in range(1, total_steps + 1):
+            if step in xhci_steps:
+                self.inject_xhci_irq()
+
+            # Hardware countdown tick happens during this step
+            self.step_hardware_tick(1)
+
+            if self.halted:
+                # Remains in HLT unless an interrupt woke the CPU during step_hardware_tick
+                self.cpu_hlt_steps += 1
+                steps.append(step)
+                val = self.timer_manager.current_tick() if self.timer_manager else self.fast_counter
+                tick_series.append(val)
+                cpu_busy_series.append(0)
+                queue_len_series.append(len(self.msg_queue))
+                console_line_counts.append(len(self.console_lines))
+                continue
+
+            # Awake: execute one KernelMainNewStack iteration
+            self.cpu_active_steps += 1
+            if self.use_day11c:
+                # cli -> CurrentTick() -> sti
+                self.rflags_if = False
+                assert self.timer_manager is not None
+                tick_val = self.timer_manager.current_tick()
+                self.rflags_if = True
+                self._service_pending_irqs()
+                self.displayed_str = f"{tick_val:010d}"
+            else:
+                self.fast_counter += 1
+                self.displayed_str = f"{self.fast_counter:010d}"
+
+            # Check main_queue under cli
+            self.rflags_if = False
+            if not self.msg_queue:
+                if use_hlt:
+                    if not atomic_sti_hlt:
+                        # Simulate non-atomic window between sti and hlt when an IRQ arrives!
+                        self.rflags_if = True
+                        self.inject_xhci_irq()
+                        self._service_pending_irqs()
+                        # Missed queue check -> enters HLT while msg_queue is non-empty!
+                        self.halted = True
+                        self.lost_wakeup_occurred = len(self.msg_queue) > 0
+                    else:
+                        # Interrupt shadow keeps sti;hlt atomic: sleep until next IRQ wakes us
+                        self.rflags_if = True
+                        self.halted = True
+                        self._service_pending_irqs()
+                else:
+                    # day11b busy-wait: sti + continue immediately
+                    self.rflags_if = True
+                    self._service_pending_irqs()
+            else:
+                msg = self.msg_queue.pop(0)
+                self.rflags_if = True
+                self._service_pending_irqs()
+                if msg == "kInterruptLAPICTimer":
+                    self.console_lines.append("Timer interrupt")
+
+            steps.append(step)
+            val = self.timer_manager.current_tick() if self.timer_manager else self.fast_counter
+            tick_series.append(val)
+            cpu_busy_series.append(1)
+            queue_len_series.append(len(self.msg_queue))
+            console_line_counts.append(len(self.console_lines))
+
+        return {
+            "steps": steps,
+            "tick_series": tick_series,
+            "cpu_busy_series": cpu_busy_series,
+            "queue_len_series": queue_len_series,
+            "console_line_counts": console_line_counts,
+            "displayed_str": self.displayed_str,
+            "console_lines": list(self.console_lines),
+            "timer_irqs": self.timer_irqs,
+            "xhci_irqs": self.xhci_irqs,
+            "cpu_active_steps": self.cpu_active_steps,
+            "cpu_hlt_steps": self.cpu_hlt_steps,
+            "cpu_duty_cycle_pct": 100.0 * self.cpu_active_steps / float(total_steps),
+            "lost_wakeup_occurred": self.lost_wakeup_occurred,
+            "faults": list(self.faults),
+        }
+
+
+class VolatileOptimizationAnalyzer:
+    """Model compiler optimization effects on `volatile` vs non-`volatile` `tick_` polling."""
+
+    @staticmethod
+    def simulate_wait_loop(
+        target_tick: int = 5,
+        use_volatile: bool = True,
+        opt_level: str = "-O2",
+        has_side_effect: bool = True,
+        irq_interval_iters: int = 4,
+        max_iters: int = 40,
+    ) -> dict[str, Any]:
+        """Simulate `while (timer_manager->CurrentTick() < target_tick)` under compiler optimizations."""
+        if opt_level not in {"-O0", "-O2"}:
+            raise ValueError(f"Unsupported opt_level: {opt_level}")
+        if target_tick <= 0:
+            raise ValueError("target_tick must be positive")
+
+        actual_tick = 0
+        # Under -O2 without volatile and no observable side effects in the loop body,
+        # C++ forward progress rules permit eliding the entire loop!
+        if opt_level == "-O2" and not use_volatile and not has_side_effect:
+            return {
+                "status": "elided_zero_wait",
+                "iterations": 0,
+                "observed_ticks": [0],
+                "actual_ticks": [0],
+                "memory_reads": 0,
+                "escaped": True,
+                "note": "Empty non-volatile loop elided by C++ forward-progress assumption (ret immediately)",
+            }
+
+        # Under -O2 without volatile and a non-clobbering loop body,
+        # LICM hoists `tick_` read once before the loop into a CPU register!
+        hoist_read_to_register = opt_level == "-O2" and not use_volatile
+        cached_tick = actual_tick if hoist_read_to_register else 0
+        memory_reads = 1 if hoist_read_to_register else 0
+
+        observed_ticks: list[int] = []
+        actual_ticks: list[int] = []
+        iters = 0
+
+        while iters < max_iters:
+            if hoist_read_to_register:
+                seen = cached_tick
+            else:
+                seen = actual_tick
+                memory_reads += 1
+
+            observed_ticks.append(seen)
+            actual_ticks.append(actual_tick)
+
+            if seen >= target_tick:
+                return {
+                    "status": "exited",
+                    "iterations": iters,
+                    "observed_ticks": observed_ticks,
+                    "actual_ticks": actual_ticks,
+                    "memory_reads": memory_reads,
+                    "escaped": True,
+                    "note": "Exited cleanly when memory tick reached target_tick",
+                }
+
+            iters += 1
+            if iters % irq_interval_iters == 0:
+                actual_tick += 1  # Interrupt handler modifies RAM `tick_`
+
+        return {
+            "status": "infinite_loop_hang",
+            "iterations": iters,
+            "observed_ticks": observed_ticks,
+            "actual_ticks": actual_ticks,
+            "memory_reads": memory_reads,
+            "escaped": False,
+            "note": "HUNG: LICM hoisted `tick_` into a register; IRQ updates in RAM are never observed",
+        }
+
+    @staticmethod
+    def comparison_matrix() -> list[dict[str, str]]:
+        """Return structured comparison of `volatile`, `std::atomic`, and `cli/sti`."""
+        return [
+            {
+                "mechanism": "volatile unsigned long",
+                "compiler_reload": "Yes (every read/write emits memory op)",
+                "prevent_licm": "Yes",
+                "cpu_barrier_smp": "No (CPU/cache may reorder across cores)",
+                "atomic_rmw": "No (`++tick_` deprecated in C++20)",
+                "mmio_use": "Required (preserves exact MMIO accesses)",
+            },
+            {
+                "mechanism": "std::atomic<unsigned long>",
+                "compiler_reload": "Yes (abstract machine synchronization)",
+                "prevent_licm": "Yes",
+                "cpu_barrier_smp": "Yes (Acquire/Release/SeqCst fences)",
+                "atomic_rmw": "Yes (`fetch_add` / `LOCK ADD`)",
+                "mmio_use": "No (not specified for MMIO side effects)",
+            },
+            {
+                "mechanism": "cli / sti (IF=0 critical section)",
+                "compiler_reload": "Needs volatile or compiler barrier",
+                "prevent_licm": "With volatile / asm memory clobber",
+                "cpu_barrier_smp": "Single-core IRQ masking only",
+                "atomic_rmw": "Yes on single core (no preemption)",
+                "mmio_use": "Orthogonal (protects multi-step invariants)",
+            },
+        ]
+
+
+def generate_ch11_07_timer_granularity_and_manager_arch(
+    output_path: str | Path = "11/result/fig11_07_timer_granularity_and_manager_arch.png",
+) -> Path:
+    """Generate Fig 11.7: day11b vs day11c architecture, 256x granularity sweep, and counter lifespan (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.12, 1.0], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    # Left panel: Architecture evolution day11b -> day11c
+    ax_arch = fig.add_subplot(gs[:, 0])
+    ax_arch.set_xlim(0, 10)
+    ax_arch.set_ylim(0, 10)
+    ax_arch.axis("off")
+    ax_arch.set_title(
+        "1. 割り込み処理経路の進化 (`osbook_day11b` → `osbook_day11c`)",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Before card (day11b)
+    ax_arch.add_patch(FancyBboxPatch((0.25, 6.45), 9.5, 3.10, boxstyle="round,pad=0.08", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.7))
+    ax_arch.text(0.45, 9.22, "Before (`osbook_day11b`): キュー経由 + printk + 100% ビジーウェイト", fontsize=9.1, fontweight="bold", color="#B71C1C")
+    ax_arch.text(
+        0.45, 7.78,
+        "• initial_count = 0xFFFFFFFF (約 4.295 秒/回) — ミリ秒単位の制御には粗すぎる\n"
+        "• IntHandlerLAPICTimer → msg_queue->push_back(kInterruptLAPICTimer) → EOI\n"
+        "• main.cpp: `++count;` を全力回転し、メッセージ受信時に `printk(\"Timer interrupt\\n\")`\n"
+        "• 限界: 60Hz化すると毎秒60行スクロールが発生し、キュー溢れ & 画面破壊を起こす！",
+        fontsize=7.8, color="#212121", va="center", linespacing=1.45,
+    )
+
+    # Arrow down
+    ax_arch.annotate("", xy=(5.0, 5.75), xytext=(5.0, 6.40), arrowprops=dict(arrowstyle="->", lw=2.2, color="#1565C0"))
+    ax_arch.text(5.18, 6.08, "256倍細粒度化 & TimerManager 直結化", fontsize=8.0, fontweight="bold", color="#0D47A1", va="center")
+
+    # After card (day11c)
+    ax_arch.add_patch(FancyBboxPatch((0.25, 2.55), 9.5, 3.15, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7))
+    ax_arch.text(0.45, 5.36, "After (`osbook_day11c`): TimerManager::Tick() 直結 + %010lu + sti;hlt", fontsize=9.1, fontweight="bold", color="#1B5E20")
+    ax_arch.text(
+        0.45, 3.92,
+        "• initial_count = 0x1000000u (2^24 = 16,777,216 → 1GHz時 約 16.78ms / 59.6Hz)\n"
+        "• IntHandlerLAPICTimer → LAPICTimerOnInterrupt() → timer_manager->Tick() (++tick_)\n"
+        "• msg_queue への push を廃止: 割り込みオーバヘッド極小・コンソール一切汚れない！\n"
+        "• main.cpp: `cli`→`CurrentTick()`→`sti` で安全に読み、`sti\\n\\thlt` で省電力待機",
+        fontsize=7.8, color="#212121", va="center", linespacing=1.45,
+    )
+
+    # Initialization invariant warning card
+    ax_arch.add_patch(FancyBboxPatch((0.25, 0.25), 9.5, 2.00, boxstyle="round,pad=0.08", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.7))
+    ax_arch.text(0.45, 1.92, "初期化順序の不変条件 (Invariant): `new TimerManager` は必ず MMIO 起動より先！", fontsize=8.7, fontweight="bold", color="#E65100")
+    ax_arch.text(
+        0.45, 1.02,
+        "1. `timer_manager = new TimerManager;`  (最初に有効なヒープポインタを確定)\n"
+        "2. `divide_config = 0b1011;  lvt_timer = (0b010 << 16) | 0x41;  initial_count = 0x1000000u;`\n"
+        "※もし `initial_count` 書込後に `new` すると、直後の割り込みで `timer_manager == nullptr` 参照墜落！",
+        fontsize=7.65, color="#212121", va="center", linespacing=1.42,
+    )
+
+    # Top-Right: Initial Count Sweep -> Period vs CPU IRQ Overhead
+    ax_sweep = fig.add_subplot(gs[0, 1])
+    rows = TimerManagerSim.sweep_initial_counts()
+    counts = np.array([r["initial_count"] for r in rows])
+    periods_ms = np.array([r["period_ms"] for r in rows])
+    overheads = np.array([r["cpu_overhead_pct"] for r in rows])
+
+    ax_sweep_r = ax_sweep.twinx()
+    l1 = ax_sweep.loglog(counts, periods_ms, marker="o", color="#1565C0", lw=2.3, label="割り込み周期 T [ms]")
+    l2 = ax_sweep_r.loglog(counts, overheads, marker="^", color="#C62828", lw=2.0, ls="--", label="CPU 割り込み負荷 ρ [%] (2μs/IRQ仮定)")
+
+    m_11b = TimerManagerSim.compute_granularity_metrics(TimerManagerSim.INITIAL_COUNT_DAY11B)
+    m_11c = TimerManagerSim.compute_granularity_metrics(TimerManagerSim.INITIAL_COUNT_DAY11C)
+    ax_sweep.scatter([m_11b["initial_count"], m_11c["initial_count"]], [m_11b["period_ms"], m_11c["period_ms"]], color=["#7B1FA2", "#2E7D32"], s=95, zorder=6)
+
+    ax_sweep.set_ylim(1e-3, 2e4)
+    ax_sweep.annotate(
+        f"day11b: 0xFFFFFFFF\nT = {m_11b['period_s']:.3f} s ({m_11b['freq_hz']:.2f} Hz)",
+        xy=(m_11b["initial_count"], m_11b["period_ms"]), xytext=(4.0e7, 4.0e2),
+        fontsize=7.6, fontweight="bold", color="#6A1B9A",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#F3E5F5", edgecolor="#7B1FA2"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#7B1FA2"),
+    )
+    ax_sweep.annotate(
+        f"day11c: 0x1000000\nT = {m_11c['period_ms']:.2f} ms ({m_11c['freq_hz']:.1f} Hz)\n256倍細粒度 / 負荷わずか {m_11c['cpu_overhead_pct']:.3f}%",
+        xy=(m_11c["initial_count"], m_11c["period_ms"]), xytext=(4.5e3, 1.5e0),
+        fontsize=7.5, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+
+    ax_sweep.set_xlabel("LAPIC Initial Count N (対数スケール, 1 GHz バス)", fontsize=9.0, fontweight="bold")
+    ax_sweep.set_ylabel("割り込み周期 T [ms]", fontsize=9.0, fontweight="bold", color="#1565C0")
+    ax_sweep_r.set_ylabel("CPU 割り込み負荷 ρ [%]", fontsize=9.0, fontweight="bold", color="#C62828")
+    ax_sweep.set_title("2. Initial Count と 分解能 vs 割り込み負荷トレードオフ", fontsize=10.5, fontweight="bold", color="#1A237E")
+    lines = l1 + l2
+    ax_sweep.legend(lines, [ln.get_label() for ln in lines], loc="lower left", fontsize=7.6, framealpha=0.95)
+    ax_sweep_r.grid(False)
+
+    # Bottom-Right: Counter Type Lifespan & Format String
+    ax_life = fig.add_subplot(gs[1, 1])
+    labels = ["uint32_t\n(32-bit, %u)\n60 Hz", "uint32_t\n(32-bit, %u)\n1000 Hz", "10桁表示上限\n(9,999,999,999)\n60 Hz", "unsigned long\n(64-bit, %lu)\n60 Hz"]
+    m_1000 = TimerManagerSim.compute_granularity_metrics(1_000_000)  # 1000 Hz
+    days_vals = [
+        m_11c["u32_overflow_days"],
+        m_1000["u32_overflow_days"],
+        m_11c["ten_digit_years"] * 365.25,
+        m_11c["u64_overflow_years"] * 365.25,
+    ]
+    colors = ["#EF6C00", "#C62828", "#1565C0", "#2E7D32"]
+    bars = ax_life.bar(labels, days_vals, color=colors, edgecolor="#263238", linewidth=1.2, width=0.55)
+    ax_life.set_yscale("log")
+    ax_life.set_ylim(10, 1.0e14)
+    ax_life.set_ylabel("ラップアラウンド / 到達日数 [日] (対数)", fontsize=9.0, fontweight="bold")
+    ax_life.set_title("3. `tick_` の型選択 (`unsigned long`) と桁あふれ寿命", fontsize=10.5, fontweight="bold", color="#1A237E")
+    annots = [
+        f"{m_11c['u32_overflow_days']:.0f} 日\n(約2.3年)",
+        f"{m_1000['u32_overflow_days']:.1f} 日\n(49.7日問題!)",
+        f"{m_11c['ten_digit_years']:.2f} 年\n(10桁超え)",
+        "9.8×10^9 年\n(事実上無限)",
+    ]
+    for bar, txt in zip(bars, annots):
+        ax_life.text(bar.get_x() + bar.get_width() / 2.0, bar.get_height() * 1.45, txt, ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#212121")
+    ax_life.tick_params(axis="x", labelsize=8.0)
+
+    plt.suptitle(
+        "第11章 11.3 タイマ細粒度化 (`0x1000000u`) と `TimerManager` アーキテクチャ (`osbook_day11c`)",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_08_hlt_power_saving_and_tick_timeline(
+    output_path: str | Path = "11/result/fig11_08_hlt_power_saving_and_tick_timeline.png",
+) -> Path:
+    """Generate Fig 11.8: Busy-wait vs sti;hlt power-saving timeline, Interrupt Shadow, and GOP screen (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.02, 1.15], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    sim_11b = MikanOSDay11cSim(use_day11c=False).run_timeline(
+        total_steps=60, timer_period_steps=20, xhci_steps=(15, 33, 52), use_hlt=False
+    )
+    sim_11c = MikanOSDay11cSim(use_day11c=True).run_timeline(
+        total_steps=60, timer_period_steps=6, xhci_steps=(15, 33, 52), use_hlt=True, atomic_sti_hlt=True
+    )
+
+    # Top-Left: Tick progression & CPU Duty Cycle comparison
+    ax_tl = fig.add_subplot(gs[0, 0])
+    t = np.array(sim_11c["steps"])
+    ax_tl.step(t, sim_11c["tick_series"], where="post", color="#2E7D32", lw=2.4, label="`day11c` `TimerManager::tick_` (60Hz 規則増加)")
+    ax_tl_r = ax_tl.twinx()
+    ax_tl_r.fill_between(t, 0, sim_11b["cpu_busy_series"], step="post", color="#FFCDD2", alpha=0.35, label="`day11b` CPU稼働 (100% ビジー)")
+    ax_tl_r.fill_between(t, 0, sim_11c["cpu_busy_series"], step="post", color="#1565C0", alpha=0.65, label="`day11c` CPU稼働 (`sti;hlt` 稼働スパイクのみ!)")
+
+    ax_tl.set_xlim(1, 60)
+    ax_tl.set_ylim(-0.5, max(sim_11c["tick_series"]) + 4.5)
+    ax_tl_r.set_ylim(0, 1.45)
+    ax_tl_r.set_yticks([0, 1])
+    ax_tl_r.set_yticklabels(["HLT (休止)", "Active"], fontsize=8.0)
+    ax_tl.set_xlabel("シミュレーション時間ステップ", fontsize=9.0, fontweight="bold")
+    ax_tl.set_ylabel("TimerManager::tick_ 累積値", fontsize=9.0, fontweight="bold", color="#2E7D32")
+    ax_tl.set_title(
+        f"1. `sti;hlt` 省電力化: CPU稼働率 100.0% (`day11b`) → {sim_11c['cpu_duty_cycle_pct']:.1f}% (`day11c`)",
+        fontsize=10.3, fontweight="bold", color="#1A237E",
+    )
+    h1, l1 = ax_tl.get_legend_handles_labels()
+    h2, l2 = ax_tl_r.get_legend_handles_labels()
+    ax_tl.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.4, framealpha=0.95)
+    ax_tl_r.grid(False)
+
+    # Bottom-Left: Interrupt Shadow & Critical Section Diagram
+    ax_sh = fig.add_subplot(gs[1, 0])
+    ax_sh.set_xlim(0, 10)
+    ax_sh.set_ylim(0, 10)
+    ax_sh.axis("off")
+    ax_sh.set_title("2. `cli/sti` 保護 & `sti\\n\\thlt` Interrupt Shadow 原子性", fontsize=10.5, fontweight="bold", color="#1A237E")
+
+    ax_sh.add_patch(FancyBboxPatch((0.25, 5.25), 9.5, 4.35, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6))
+    ax_sh.text(0.45, 9.20, "正常系 (`__asm__(\"sti\\n\\thlt\");`): Interrupt Shadow による完全原子的休止", fontsize=8.5, fontweight="bold", color="#1B5E20")
+    ax_sh.text(
+        0.45, 7.15,
+        "  [1] `cli` → `CurrentTick()` → `sti`   (IF=0 区間で 64bit tick を安全に読取)\n"
+        "  [2] `cli` → `if (main_queue->size() == 0)`  (IF=0 で空判定・他IRQの割り込みを遮断)\n"
+        "  [3] `sti` 実行: CPU仕様上「次の1命令 (`hlt`) 完了まで」外部割り込み受理を遅延!\n"
+        "  [4] `hlt` で低消費電力 C1 状態へ遷移した直後に IF=1 が有効化 → Lost Wakeup ゼロ!\n"
+        "  [5] タイマ IRQ 発火で即座に起床 → `continue;` でループ先頭へ戻り最新 tick を再描画",
+        fontsize=7.55, color="#212121", va="center", linespacing=1.42,
+    )
+
+    ax_sh.add_patch(FancyBboxPatch((0.25, 0.45), 9.5, 4.35, boxstyle="round,pad=0.08", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.6))
+    ax_sh.text(0.45, 4.42, "アンチパターン (`sti;` と `hlt;` を分離): Lost Wakeup レースコンディション", fontsize=8.5, fontweight="bold", color="#B71C1C")
+    ax_sh.text(
+        0.45, 2.38,
+        "  × もし `sti` と `hlt` の間に別命令（やコンパイラ挿入コード）が挟まると:\n"
+        "     1) `size() == 0` 確認後に `sti` で IF=1 に戻った瞬間、xHCI IRQ が割り込んで\n"
+        "        `main_queue` にメッセージが積まれる\n"
+        "     2) ハンドラから帰った後、プログラムは「空だった」結果のまま `hlt` を実行!\n"
+        "     3) キューに未処理イベントがあるのに次の割り込みまで永久スリープ (Lost Wakeup)",
+        fontsize=7.55, color="#212121", va="center", linespacing=1.42,
+    )
+
+    # Right panel: MikanOS osbook_day11c GOP Framebuffer Screen (Clean console + tick counter!)
+    ax_fb = fig.add_subplot(gs[:, 1])
+    w, h = 640, 400
+    fb = FrameBufferSimulator(width=w, height=h)
+    fb.fill_rectangle(0, 0, w, h - 50, (45, 118, 237))
+    fb.fill_rectangle(0, h - 50, w, 50, (1, 8, 17))
+    fb.fill_rectangle(0, h - 50, w // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, h - 40, 30, 30, (160, 160, 160))
+
+    # Console stays clean: only Welcome to MikanOS! (no Timer interrupt spam!)
+    _draw_mikan_text(fb.buffer, 0, 0, "Welcome to MikanOS!", (255, 255, 255))
+
+    # Hello Window (160x52) at (300, 100)
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            if ch == "@":
+                col = (0, 0, 0)
+            elif ch == "$":
+                col = (132, 132, 132)
+            elif ch == ":":
+                col = (198, 198, 198)
+            else:
+                col = (255, 255, 255)
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+
+    # Regular time tick rendered with sprintf("%010lu", tick) -> e.g. 0000000180 (~3 sec @ 59.6Hz)
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, "0000000180", (0, 0, 0))
+
+    mx, my = 200, 200
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("3. MikanOS `osbook_day11c` 実行画面再現 (GOP FrameBuffer)", fontsize=10.8, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=9.0, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=9.0, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "Timer interrupt の連続出力が消え、\nコンソールはクリーンなまま！",
+        xy=(140, 22), xytext=(45, 78),
+        fontsize=8.1, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#2E7D32"),
+    )
+    ax_fb.annotate(
+        "CPU ループ回数ではなく\n経過ティック値 (`%010lu`)\nが約 59.6 Hz で規則増加！",
+        xy=(380, 145), xytext=(330, 220),
+        fontsize=8.1, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+
+    plt.suptitle(
+        "第11章 11.3 イベントループ刷新：`sti; hlt` 省電力稼働と実時間ティック画面再現",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_09_volatile_compiler_optimization_and_asm(
+    output_path: str | Path = "11/result/fig11_09_volatile_compiler_optimization_and_asm.png",
+) -> Path:
+    """Generate Fig 11.9: Column 11.1 `volatile` LICM bug, x86-64 assembly comparison, and C++20/atomic matrix (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.0, 8.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.12, 1.0], height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.22)
+
+    # Left panel: Real GCC -O2 Assembly Comparison (without vs with volatile)
+    ax_asm = fig.add_subplot(gs[:, 0])
+    ax_asm.set_xlim(0, 10)
+    ax_asm.set_ylim(0, 10)
+    ax_asm.axis("off")
+    ax_asm.set_title(
+        "1. コラム11.1: `g++ -std=c++20 -O2` が生成する x86-64 アセンブリの決定的な差",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Non-volatile -O2 card
+    ax_asm.add_patch(FancyBboxPatch((0.25, 5.35), 9.5, 4.20, boxstyle="round,pad=0.08", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.7))
+    ax_asm.text(0.45, 9.20, "[NG] volatile なし (`unsigned long tick_{0};`) + `-O2` 最適化: LICM 無限ループ", fontsize=8.5, fontweight="bold", color="#B71C1C")
+    ax_asm.text(
+        0.45, 7.50,
+        "C++: while (t->CurrentTick() < target) { ++spin; }\n"
+        "--------------------------------------------------\n"
+        "  cmpq  %rsi, (%rdi)\n"
+        "  jnb   .L2\n"
+        ".L3:\n"
+        "  addq  $1, %rax\n"
+        "  jmp   .L3",
+        fontsize=7.55, fontfamily="monospace", color="#212121", va="center", linespacing=1.42,
+    )
+    ax_asm.text(
+        5.05, 7.22,
+        "\n"
+        "# 1. ループ開始前に『1回だけ』RAM比較\n"
+        "#    target 以上なら終了へ\n\n"
+        "# 2. ループ内に RAM 読込 (%rdi) が皆無!\n"
+        "# 3. 割り込みで更新されても永久に脱出不能!",
+        fontsize=7.55, color="#B71C1C", va="center", linespacing=1.42,
+    )
+    ax_asm.text(
+        0.45, 5.66,
+        "※さらに空ループ `while (t->CurrentTick() < target) {}` は `-O2` で丸ごと消滅 (`ret`)!",
+        fontsize=7.5, fontweight="bold", color="#7F0000", va="center",
+    )
+
+    # Volatile -O2 card
+    ax_asm.add_patch(FancyBboxPatch((0.25, 0.45), 9.5, 4.45, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7))
+    ax_asm.text(0.45, 4.55, "[OK] volatile あり (`volatile unsigned long tick_{0};`) + `-O2` 最適化: 毎反復読込", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    ax_asm.text(
+        0.45, 2.68,
+        "C++: while (t->CurrentTick() < target) { ++spin; }\n"
+        "--------------------------------------------------\n"
+        ".L7:\n"
+        "  addq  $1, %rax\n"
+        "  movq  (%rdi), %rdx\n"
+        "  cmpq  %rsi, %rdx\n"
+        "  jb    .L7",
+        fontsize=7.55, fontfamily="monospace", color="#212121", va="center", linespacing=1.42,
+    )
+    ax_asm.text(
+        5.05, 2.42,
+        "\n\n"
+        "# ループ内反復ごとに必ず実行\n"
+        "# ★ RAM (%rdi) から最新 tick_ を再読込!\n"
+        "#    割り込みによる加算を即座に検知\n"
+        "#    target 到達で確実にループ脱出!",
+        fontsize=7.55, color="#1B5E20", va="center", linespacing=1.42,
+    )
+    ax_asm.text(
+        0.45, 0.78,
+        "※C++20 注記: `++tick_` は -Wvolatile 非推奨警告 → C++20 では `tick_ = tick_ + 1;` 等を推奨",
+        fontsize=7.45, fontweight="bold", color="#1B5E20", va="center",
+    )
+
+    # Top-Right: Wait loop simulation plot
+    ax_sim = fig.add_subplot(gs[0, 1])
+    res_vol = VolatileOptimizationAnalyzer.simulate_wait_loop(target_tick=5, use_volatile=True, opt_level="-O2", max_iters=32)
+    res_nonvol = VolatileOptimizationAnalyzer.simulate_wait_loop(target_tick=5, use_volatile=False, opt_level="-O2", max_iters=32)
+
+    it_vol = np.arange(len(res_vol["observed_ticks"]))
+    it_non = np.arange(len(res_nonvol["observed_ticks"]))
+    ax_sim.step(it_non, res_nonvol["actual_ticks"], where="post", color="#78909C", lw=1.8, ls=":", label="RAM上の真の `tick_` (割り込みが加算)")
+    ax_sim.step(it_non, res_nonvol["observed_ticks"], where="post", color="#C62828", lw=2.4, label="`volatile` なし `-O2`: 観測値が 0 に固定 (ハング!)")
+    ax_sim.step(it_vol, res_vol["observed_ticks"], where="post", color="#2E7D32", lw=2.5, label="`volatile` あり `-O2`: 最新値を観測し t=20 で正常脱出")
+    ax_sim.axhline(5, color="#1565C0", ls="--", lw=1.4, label="待機目標 `target_tick = 5`")
+    ax_sim.scatter([res_vol["iterations"]], [5], color="#2E7D32", s=90, zorder=6)
+
+    ax_sim.annotate(
+        f"正常脱出!\n反復 {res_vol['iterations']} 回\nメモリ読込 {res_vol['memory_reads']} 回",
+        xy=(res_vol["iterations"], 5.0), xytext=(21.5, 2.75),
+        fontsize=7.6, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+    ax_sim.annotate(
+        "RAM では tick_ が増えているのに\nレジスタ値が 0 のまま永遠にループ!",
+        xy=(26, 0.15), xytext=(9.0, 0.95),
+        fontsize=7.6, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"),
+    )
+    ax_sim.set_xlim(0, 31)
+    ax_sim.set_ylim(-0.5, 8.8)
+    ax_sim.set_xlabel("ポーリングループ反復回数", fontsize=9.0, fontweight="bold")
+    ax_sim.set_ylabel("コードが観測する `tick_` 値", fontsize=9.0, fontweight="bold")
+    ax_sim.set_title("2. ポーリング待機ループ挙動比較 (`target_tick = 5`)", fontsize=10.5, fontweight="bold", color="#1A237E")
+    ax_sim.legend(loc="upper left", fontsize=7.35, framealpha=0.95)
+
+    # Bottom-Right: Role Matrix (volatile vs std::atomic vs cli/sti)
+    ax_mat = fig.add_subplot(gs[1, 1])
+    ax_mat.set_xlim(0, 10)
+    ax_mat.set_ylim(0, 10)
+    ax_mat.axis("off")
+    ax_mat.set_title("3. `volatile` vs `std::atomic` vs `cli/sti` 責務境界マトリクス", fontsize=10.5, fontweight="bold", color="#1A237E")
+
+    cards = [
+        (6.65, "#FFF3E0", "#E65100",
+         "`volatile` (MikanOS Ch.11 採用): コンパイラ最適化抑止 & MMIO 専用",
+         "✓ レジスタキャッシュ/LICM/読込削除を禁止  ✓ MMIO (`0xFEE00320`) 副作用保持\n"
+         "× CPU 間メモリバリアなし  × マルチコア不可分 RMW (`LOCK ADD`) なし"),
+        (3.45, "#E3F2FD", "#1565C0",
+         "`std::atomic<T>` (現代マルチコア SMP 向け標準): スレッド間同期専用",
+         "✓ コンパイラ最適化抑止 + CPU メモリ順序保証 + `LOCK` 不可分命令生成\n"
+         "× ハードウェア MMIO 副作用の保証対象外 (通常メモリ間の同期機構)"),
+        (0.25, "#F3E5F5", "#7B1FA2",
+         "`cli` / `sti` (シングルコア割り込み排他): 複合操作の原子性確保",
+         "✓ RFLAGS.IF=0 により単一コア上のハンドラ割り込みを物理的に完全遮断\n"
+         "※単一変数でも『読込＋周辺処理』や『キュー判定＋hlt』の複合不変条件を保護"),
+    ]
+    for yb, fc, ec, title, body in cards:
+        ax_mat.add_patch(FancyBboxPatch((0.15, yb), 9.7, 2.75, boxstyle="round,pad=0.08", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_mat.text(0.35, yb + 2.25, title, fontsize=8.3, fontweight="bold", color=ec)
+        ax_mat.text(0.35, yb + 0.95, body, fontsize=7.55, color="#212121", va="center", linespacing=1.42)
+
+    plt.suptitle(
+        "第11章 11.3 コラム11.1：`volatile` の必要性 — `-O2` 最適化の罠・x86-64 アセンブリ・`std::atomic` との対比",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig11_07_timer_granularity_and_manager_arch = generate_ch11_07_timer_granularity_and_manager_arch
+plot_fig11_08_hlt_power_saving_and_tick_timeline = generate_ch11_08_hlt_power_saving_and_tick_timeline
+plot_fig11_09_volatile_compiler_optimization_and_asm = generate_ch11_09_volatile_compiler_optimization_and_asm
