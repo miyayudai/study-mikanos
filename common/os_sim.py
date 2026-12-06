@@ -41630,3 +41630,824 @@ def plot_chapter10_mastery_radar(output_path: Path | str, mastery_rates: dict[st
     plt.close()
     return output_path
 
+
+
+# ==============================================================================
+# Chapter 11.1: Kernel Modularization & Subsystem Refactoring (osbook_day11a)
+# ==============================================================================
+
+
+@dataclass(frozen=True)
+class KernelFileRefactorStats:
+    """Exact file-level refactoring metrics between osbook_day10g and osbook_day11a."""
+
+    file_path: str
+    subsystem: str
+    before_lines: int
+    after_lines: int
+    added: int
+    deleted: int
+    init_function: str = "-"
+    exported_symbols: tuple[str, ...] = ()
+    internal_symbols: tuple[str, ...] = ()
+
+    @property
+    def net_delta(self) -> int:
+        return self.added - self.deleted
+
+
+@dataclass
+class BootSimulationResult:
+    """Result of executing a kernel initialization sequence against the 11.1 DAG."""
+
+    order: list[str]
+    succeeded: bool
+    errors: list[str]
+    warnings: list[str]
+    z_order_stack: list[str]
+    console_writer_history: list[str]
+    step_traces: list[dict[str, Any]]
+
+
+class KernelModularizationSim:
+    """Simulates osbook_day11a subsystem decomposition and 13-stage boot dependency DAG."""
+
+    FILE_STATS: tuple[KernelFileRefactorStats, ...] = (
+        KernelFileRefactorStats(
+            "kernel/main.cpp", "Kernel Orchestrator", 375, 126, 35, 284,
+            "KernelMainNewStack / InitializeMainWindow",
+            ("main_window", "main_window_layer_id", "main_queue", "printk", "KernelMainNewStack"),
+            (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/graphics.hpp", "Graphics", 126, 132, 6, 0,
+            "InitializeGraphics", ("screen_config", "screen_writer", "ScreenSize", "InitializeGraphics"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/graphics.cpp", "Graphics", 63, 96, 33, 0,
+            "InitializeGraphics", ("screen_config", "screen_writer", "ScreenSize", "InitializeGraphics"),
+            ("pixel_writer_buf",),
+        ),
+        KernelFileRefactorStats(
+            "kernel/console.hpp", "Console", 28, 32, 4, 0,
+            "InitializeConsole", ("console", "InitializeConsole"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/console.cpp", "Console", 86, 99, 13, 0,
+            "InitializeConsole", ("console", "InitializeConsole"), ("console_buf",),
+        ),
+        KernelFileRefactorStats(
+            "kernel/segment.hpp", "Segmentation", 44, 49, 5, 0,
+            "InitializeSegmentation", ("kKernelCS", "kKernelSS", "kKernelDS", "InitializeSegmentation"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/segment.cpp", "Segmentation", 48, 55, 7, 0,
+            "InitializeSegmentation", ("InitializeSegmentation",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/paging.hpp", "Paging", 22, 24, 2, 0,
+            "InitializePaging", ("InitializePaging",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/paging.cpp", "Paging", 28, 32, 4, 0,
+            "InitializePaging", ("InitializePaging",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/memory_manager.hpp", "Memory & Heap", 89, 90, 2, 1,
+            "InitializeMemoryManager", ("InitializeMemoryManager",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/memory_manager.cpp", "Memory & Heap", 81, 122, 49, 8,
+            "InitializeMemoryManager", ("InitializeMemoryManager",),
+            ("memory_manager_buf", "memory_manager", "InitializeHeap"),
+        ),
+        KernelFileRefactorStats(
+            "kernel/message.hpp", "Message Contract", 0, 7, 7, 0,
+            "-", ("Message",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/queue.hpp", "Legacy Queue (Deleted)", 82, 0, 0, 82,
+            "-", (), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/interrupt.hpp", "Interrupt (IDT)", 70, 74, 4, 0,
+            "InitializeInterrupt", ("InitializeInterrupt",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/interrupt.cpp", "Interrupt (IDT)", 25, 48, 23, 0,
+            "InitializeInterrupt", ("InitializeInterrupt",), ("msg_queue", "IntHandlerXHCI"),
+        ),
+        KernelFileRefactorStats(
+            "kernel/pci.hpp", "PCI Bus", 173, 175, 2, 0,
+            "InitializePCI", ("InitializePCI",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/pci.cpp", "PCI Bus", 320, 337, 17, 0,
+            "InitializePCI", ("InitializePCI",), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/usb/xhci/xhci.hpp", "xHCI USB Driver", 67, 72, 5, 0,
+            "usb::xhci::Initialize", ("controller", "Initialize", "ProcessEvents"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/usb/xhci/xhci.cpp", "xHCI USB Driver", 507, 602, 96, 1,
+            "usb::xhci::Initialize", ("controller", "Initialize", "ProcessEvents"), ("SwitchEhci2Xhci",),
+        ),
+        KernelFileRefactorStats(
+            "kernel/layer.hpp", "Layer & Window", 100, 100, 2, 2,
+            "InitializeLayer", ("layer_manager", "InitializeLayer"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/layer.cpp", "Layer & Window", 172, 210, 40, 2,
+            "InitializeLayer", ("layer_manager", "InitializeLayer"), ("screen",),
+        ),
+        KernelFileRefactorStats(
+            "kernel/mouse.hpp", "Mouse Driver", 15, 36, 21, 0,
+            "InitializeMouse", ("Mouse", "InitializeMouse"), (),
+        ),
+        KernelFileRefactorStats(
+            "kernel/mouse.cpp", "Mouse Driver", 46, 106, 60, 0,
+            "InitializeMouse", ("Mouse", "InitializeMouse"), (),
+        ),
+        KernelFileRefactorStats("kernel/test/.gitignore", "Legacy Test (Deleted)", 1, 0, 0, 1),
+        KernelFileRefactorStats("kernel/test/Makefile", "Legacy Test (Deleted)", 69, 0, 0, 69),
+        KernelFileRefactorStats("kernel/test/logger.cpp", "Legacy Test (Deleted)", 27, 0, 0, 27),
+        KernelFileRefactorStats("kernel/test/main.cpp", "Legacy Test (Deleted)", 5, 0, 0, 5),
+        KernelFileRefactorStats("kernel/test/print-objs", "Legacy Test (Deleted)", 5, 0, 0, 5),
+        KernelFileRefactorStats("kernel/test/test_memory_manager.cpp", "Legacy Test (Deleted)", 67, 0, 0, 67),
+    )
+
+    CANONICAL_BOOT_ORDER: tuple[str, ...] = (
+        "InitializeGraphics",
+        "InitializeConsole",
+        "InitializeSegmentation",
+        "InitializePaging",
+        "InitializeMemoryManager",
+        "AllocateMainQueue",
+        "InitializeInterrupt",
+        "InitializePCI",
+        "usb::xhci::Initialize",
+        "InitializeLayer",
+        "InitializeMainWindow",
+        "InitializeMouse",
+        "LayerManager::Draw",
+    )
+
+    @classmethod
+    def total_diff_summary(cls) -> dict[str, int]:
+        """Return exact file count, additions, deletions, and net delta across osbook_day11a."""
+        added = sum(s.added for s in cls.FILE_STATS)
+        deleted = sum(s.deleted for s in cls.FILE_STATS)
+        main_stats = next(s for s in cls.FILE_STATS if s.file_path == "kernel/main.cpp")
+        return {
+            "files_changed": len(cls.FILE_STATS),
+            "total_added": added,
+            "total_deleted": deleted,
+            "net_delta": added - deleted,
+            "main_before": main_stats.before_lines,
+            "main_after": main_stats.after_lines,
+            "main_reduction_pct": round((1 - main_stats.after_lines / main_stats.before_lines) * 100, 1),
+        }
+
+    @classmethod
+    def simulate_boot_sequence(cls, order: list[str] | None = None) -> BootSimulationResult:
+        """Simulate the 13-stage KernelMainNewStack initialization sequence and verify DAG constraints."""
+        steps = list(cls.CANONICAL_BOOT_ORDER if order is None else order)
+        state = {
+            "graphics": False,
+            "console": False,
+            "segmentation": False,
+            "paging": False,
+            "heap": False,
+            "main_queue": False,
+            "interrupt": False,
+            "pci": False,
+            "xhci": False,
+            "layer": False,
+            "main_window": False,
+            "mouse": False,
+            "drawn": False,
+        }
+        errors: list[str] = []
+        warnings: list[str] = []
+        z_order: list[str] = []
+        console_history: list[str] = []
+        traces: list[dict[str, Any]] = []
+
+        for idx, step in enumerate(steps, start=1):
+            step_errs: list[str] = []
+            alloc_phase = "Heap Active (new/shared_ptr)" if state["heap"] else "Bare-Metal (Placement New Only)"
+
+            if step == "InitializeGraphics":
+                state["graphics"] = True
+            elif step == "InitializeConsole":
+                if not state["graphics"]:
+                    step_errs.append("Requires InitializeGraphics (screen_writer)")
+                state["console"] = True
+                console_history.append("Phase 1: screen_writer (direct VRAM)")
+            elif step == "InitializeSegmentation":
+                state["segmentation"] = True
+            elif step == "InitializePaging":
+                state["paging"] = True
+            elif step == "InitializeMemoryManager":
+                state["heap"] = True
+                alloc_phase = "Heap Transition (sbrk armed)"
+            elif step == "AllocateMainQueue":
+                if not state["heap"]:
+                    step_errs.append("Requires InitializeMemoryManager (sbrk heap for new std::deque)")
+                state["main_queue"] = True
+                warnings.append(
+                    "Pitfall check: new std::deque<Message>(32) creates 32 pre-filled items instead of 0"
+                )
+            elif step == "InitializeInterrupt":
+                if not state["segmentation"]:
+                    step_errs.append("Requires InitializeSegmentation (kKernelCS)")
+                if not state["main_queue"]:
+                    step_errs.append("Requires main_queue pointer for dependency injection")
+                state["interrupt"] = True
+            elif step == "InitializePCI":
+                if not state["console"]:
+                    step_errs.append("Requires InitializeConsole for Log()")
+                state["pci"] = True
+            elif step == "usb::xhci::Initialize":
+                if not state["heap"]:
+                    step_errs.append("Requires heap for new usb::xhci::Controller")
+                if not state["pci"]:
+                    step_errs.append("Requires InitializePCI (pci::devices)")
+                if not state["interrupt"]:
+                    step_errs.append("Requires InitializeInterrupt (IDT kXHCI vector)")
+                state["xhci"] = True
+            elif step == "InitializeLayer":
+                if not (state["graphics"] and state["console"] and state["heap"]):
+                    step_errs.append("Requires Graphics, Console, and Heap")
+                state["layer"] = True
+                z_order.extend(["DesktopBG (Z=0)", "Console (Z=1)"])
+                console_history.append("Phase 2: console_window->Writer() (Layer ID=2)")
+            elif step == "InitializeMainWindow":
+                if not (state["layer"] and state["graphics"]):
+                    step_errs.append("Requires InitializeLayer and screen_config")
+                state["main_window"] = True
+                z_order.append(f"MainWindow (Z={len(z_order)})")
+                if state["mouse"]:
+                    warnings.append(
+                        "Z-order inversion: InitializeMainWindow called after InitializeMouse! "
+                        "MainWindow obscures Mouse because both pass INT_MAX to UpDown()."
+                    )
+            elif step == "InitializeMouse":
+                if not (state["layer"] and state["graphics"]):
+                    step_errs.append("Requires InitializeLayer and screen_config")
+                state["mouse"] = True
+                z_order.append(f"Mouse (Z={len(z_order)})")
+            elif step == "LayerManager::Draw":
+                if not state["layer"]:
+                    step_errs.append("Requires InitializeLayer")
+                state["drawn"] = True
+            else:
+                step_errs.append(f"Unknown initialization step: {step}")
+
+            errors.extend(f"[{idx}:{step}] {e}" for e in step_errs)
+            traces.append({
+                "step": idx,
+                "name": step,
+                "phase": alloc_phase,
+                "ok": len(step_errs) == 0,
+                "errors": step_errs,
+                "z_order_snapshot": list(z_order),
+            })
+
+        return BootSimulationResult(
+            order=steps,
+            succeeded=(len(errors) == 0 and state["drawn"]),
+            errors=errors,
+            warnings=warnings,
+            z_order_stack=z_order,
+            console_writer_history=console_history,
+            step_traces=traces,
+        )
+
+
+class DequeInitPitfallSim:
+    """Compares ArrayQueue (day10g), new std::deque<Message>(32) (day11a), and empty deque."""
+
+    @staticmethod
+    def simulate(
+        mode: str,
+        total_iters: int = 36,
+        real_xhci_irq_iters: tuple[int, ...] = (12, 28),
+    ) -> dict[str, Any]:
+        """Simulate main loop queue draining across construction modes."""
+        if mode == "array_queue":
+            queue: list[str] = []
+            desc = "ArrayQueue<Message> main_queue{buf} (day10g: size=0, cap=32)"
+        elif mode == "deque_32_pitfall":
+            queue = ["kInterruptXHCI (spurious default)"] * 32
+            desc = "new std::deque<Message>(32) (day11a fill ctor: size=32!)"
+        elif mode == "deque_empty":
+            queue = []
+            desc = "new std::deque<Message>() (intended empty deque: size=0)"
+        else:
+            raise ValueError(f"Unsupported mode: {mode}")
+
+        initial_size = len(queue)
+        spurious_calls = 0
+        real_trbs = 0
+        size_trace: list[int] = [initial_size]
+        process_events_trace: list[int] = []
+
+        for it in range(1, total_iters + 1):
+            has_real_irq = it in real_xhci_irq_iters
+            if has_real_irq:
+                queue.append("kInterruptXHCI (hardware IRQ)")
+
+            if queue:
+                item = queue.pop(0)
+                process_events_trace.append(1)
+                if has_real_irq or "hardware" in item:
+                    real_trbs += 1
+                else:
+                    spurious_calls += 1
+            else:
+                process_events_trace.append(0)
+            size_trace.append(len(queue))
+
+        return {
+            "mode": mode,
+            "description": desc,
+            "initial_size": initial_size,
+            "spurious_process_events_calls": spurious_calls,
+            "real_trbs_processed": real_trbs,
+            "final_size": len(queue),
+            "size_trace": size_trace,
+            "process_events_trace": process_events_trace,
+        }
+
+
+class RefactoredMouseDesktopSim:
+    """Simulates osbook_day11a Mouse class encapsulation and shared_ptr lambda observer lifetime."""
+
+    def __init__(self, screen_w: int = 320, screen_h: int = 200) -> None:
+        self.desktop = DraggableLayerSim.create_mikanos_desktop_sim(
+            screen_w=screen_w, screen_h=screen_h, init_mouse_pos=(200, 120)
+        )
+        # Re-sync initial Mouse::SetPosition({200, 120}) and MainWindow position (130, 56)
+        self.desktop.db_sim.move_layer(4, 200, 120, use_double_buffer=True)
+        self.shared_refcount_after_init: int = 1
+        self.observer_alive: bool = True
+
+    def z_order_names(self) -> list[str]:
+        return [self.desktop.db_sim.layers[lid].name for lid in self.desktop.db_sim.layer_stack]
+
+    def on_interrupt(self, buttons: int, dx: int, dy: int) -> DraggableLayerTraceEntry:
+        if not self.observer_alive:
+            raise RuntimeError("Mouse observer closure is not registered")
+        return self.desktop.mouse_observer(buttons, dx, dy)
+
+
+def generate_ch11_01_main_cpp_decomposition_and_metrics(
+    output_path: str | Path = "11/result/fig11_01_main_cpp_decomposition_and_metrics.png",
+) -> Path:
+    """Generate Fig 11.1: osbook_day10g -> osbook_day11a line metrics and modular architecture (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(
+        1, 2, figsize=(16.5, 7.2), gridspec_kw={"width_ratios": [1.05, 1.15]}
+    )
+    fig.patch.set_facecolor("#FAFAFA")
+
+    # Left panel: Line delta chart by subsystem
+    ax1 = axes[0]
+    subsystems = [
+        ("main.cpp (オーケストレータ)", +35, -284),
+        ("kernel/test/* (旧壊れたテスト)", 0, -174),
+        ("queue.hpp (ArrayQueue削除)", 0, -82),
+        ("usb/xhci.hpp/cpp (xHCI統合)", +101, -1),
+        ("mouse.hpp/cpp (Mouseクラス化)", +81, 0),
+        ("memory_manager (Heap隠蔽)", +51, -9),
+        ("layer.hpp/cpp (InitializeLayer)", +42, -4),
+        ("graphics.hpp/cpp (Screen管理)", +39, 0),
+        ("interrupt.hpp/cpp (DI注入)", +27, 0),
+        ("pci / console / seg / pag / msg", +61, 0),
+    ]
+    labels = [s[0] for s in subsystems][::-1]
+    adds = [s[1] for s in subsystems][::-1]
+    dels = [s[2] for s in subsystems][::-1]
+    y_pos = np.arange(len(labels))
+
+    ax1.barh(y_pos, adds, color="#2E7D32", alpha=0.88, height=0.58, label="追加行数 (+437 total)")
+    ax1.barh(y_pos, dels, color="#C62828", alpha=0.88, height=0.58, label="削除行数 (-554 total)")
+    ax1.axvline(0, color="#37474F", lw=1.2)
+    ax1.set_yticks(y_pos)
+    ax1.set_yticklabels(labels, fontsize=8.6, fontweight="bold")
+    ax1.set_xlim(-345, 155)
+    ax1.set_xlabel("変更行数 (削除 ← 0 → 追加)", fontsize=9.5, fontweight="bold")
+    ax1.set_title(
+        "1. `osbook_day10g` → `osbook_day11a` モジュール別コード移動量 (全29ファイル)",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    for idx, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax1.text(a + 4, idx, f"+{a}", va="center", ha="left", fontsize=8.0, fontweight="bold", color="#1B5E20")
+        if d < 0:
+            ax1.text(d - 4, idx, f"{d}", va="center", ha="right", fontsize=8.0, fontweight="bold", color="#B71C1C")
+
+    ax1.legend(loc="lower left", fontsize=8.6, framealpha=0.95)
+    ax1.text(
+        -155, 1.35,
+        "main.cpp: 375行 → 126行 (-66.4%)\n初期化本体: 約200行 → 12行へ凝縮!",
+        fontsize=8.3, fontweight="bold", color="#0D47A1", ha="center",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.4),
+    )
+
+    # Right panel: Monolithic vs Modular Architecture + Linkage Boundary
+    ax2 = axes[1]
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title(
+        "2. 無名名前空間 (内部リンケージ) と `Initialize*()` ファサード分離",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Top: Monolithic day10g box
+    mono_box = FancyBboxPatch(
+        (0.3, 7.65), 9.4, 1.85,
+        boxstyle="round,pad=0.12", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.8,
+    )
+    ax2.add_patch(mono_box)
+    ax2.text(
+        0.55, 9.12,
+        "Before (`osbook_day10g`): モノリシック `main.cpp` (375行)",
+        fontsize=9.3, fontweight="bold", color="#B71C1C",
+    )
+    ax2.text(
+        0.55, 8.28,
+        "・全グローバル状態 (pixel_writer_buf, memory_manager, mouse_position, screen_size) が露出\n"
+        "・IntHandlerXHCI, SwitchEhci2Xhci, MouseObserver, メモリマップ走査が main.cpp に混在",
+        fontsize=8.0, color="#212121",
+    )
+
+    # Arrow down
+    ax2.annotate(
+        "",
+        xy=(5.0, 6.80), xytext=(5.0, 7.62),
+        arrowprops=dict(arrowstyle="->", lw=2.2, color="#1565C0"),
+    )
+    ax2.text(
+        5.22, 7.21,
+        "リファクタリング (SRP・情報隠蔽・DI 注入)",
+        ha="left", va="center", fontsize=8.3, fontweight="bold", color="#1565C0",
+    )
+
+    # Middle: Modular main.cpp facade
+    fac_box = FancyBboxPatch(
+        (0.3, 5.05), 9.4, 1.65,
+        boxstyle="round,pad=0.12", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.8,
+    )
+    ax2.add_patch(fac_box)
+    ax2.text(
+        0.55, 6.33,
+        "After (`osbook_day11a`): 薄く宣言的な `main.cpp` (126行) + `message.hpp` (7行)",
+        fontsize=9.2, fontweight="bold", color="#1B5E20",
+    )
+    ax2.text(
+        0.55, 5.57,
+        "KernelMainNewStack() は `InitializeGraphics()`〜`InitializeMouse()` を順に呼ぶだけ!\n"
+        "イベントループも `usb::xhci::ProcessEvents()` の1行ディスパッチに集約",
+        fontsize=8.0, color="#212121",
+    )
+
+    # Bottom: 2 columns showing External vs Internal linkage
+    ext_box = FancyBboxPatch(
+        (0.3, 0.35), 4.45, 4.2,
+        boxstyle="round,pad=0.12", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6,
+    )
+    ax2.add_patch(ext_box)
+    ax2.text(2.52, 4.20, "公開 API (`*.hpp` / `extern`)", ha="center", fontsize=9.0, fontweight="bold", color="#0D47A1")
+    ax2.text(
+        0.48, 2.30,
+        "• graphics.hpp: screen_config, screen_writer,\n"
+        "                ScreenSize(), InitializeGraphics()\n"
+        "• console.hpp:  console, InitializeConsole()\n"
+        "• segment.hpp:  kKernelCS/SS/DS, Initialize*()\n"
+        "• paging / pci: InitializePaging(), InitializePCI()\n"
+        "• memory_manager.hpp: InitializeMemoryManager()\n"
+        "• interrupt.hpp: InitializeInterrupt(msg_queue)\n"
+        "• layer.hpp / mouse.hpp: InitializeLayer/Mouse()",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.42,
+    )
+
+    int_box = FancyBboxPatch(
+        (5.25, 0.35), 4.45, 4.2,
+        boxstyle="round,pad=0.12", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.6,
+    )
+    ax2.add_patch(int_box)
+    ax2.text(7.47, 4.20, "内部リンケージ (`namespace { ... }`)", ha="center", fontsize=9.0, fontweight="bold", color="#E65100")
+    ax2.text(
+        5.43, 2.30,
+        "• graphics.cpp: pixel_writer_buf[...]\n"
+        "• console.cpp:  console_buf[sizeof(Console)]\n"
+        "• memory_manager.cpp:\n"
+        "    memory_manager_buf, memory_manager,\n"
+        "    InitializeHeap()  ← 生アクセスを完全遮断!\n"
+        "• interrupt.cpp: msg_queue, IntHandlerXHCI\n"
+        "• layer.cpp:     FrameBuffer* screen\n"
+        "• xhci.cpp:      SwitchEhci2Xhci()",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.42,
+    )
+
+    plt.suptitle(
+        "第11章 11.1 ソースコード整理 (`osbook_day11a`): `main.cpp` の解体と情報隠蔽アーキテクチャ",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_02_initialization_dag_and_memory_lifecycle(
+    output_path: str | Path = "11/result/fig11_02_initialization_dag_and_memory_lifecycle.png",
+) -> Path:
+    """Generate Fig 11.2: 13-stage initialization DAG & placement-new vs heap lifecycle (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(
+        1, 2, figsize=(16.5, 7.8), gridspec_kw={"width_ratios": [1.1, 1.05]}
+    )
+    fig.patch.set_facecolor("#FAFAFA")
+
+    # Left panel: 13-stage Initialization Dependency DAG
+    ax1 = axes[0]
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 13.6)
+    ax1.axis("off")
+    ax1.set_title(
+        "1. `KernelMainNewStack` 13段階初期化シーケンスと依存DAG",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Phase backgrounds
+    ax1.add_patch(FancyBboxPatch((0.25, 8.2), 9.5, 4.9, boxstyle="round,pad=0.08", facecolor="#FFF3E0", edgecolor="#FB8C00", lw=1.4, ls="--"))
+    ax1.text(9.6, 12.82, "Phase 1: ヒープ未整備 (配置 new のみ可)", ha="right", fontsize=8.0, fontweight="bold", color="#E65100")
+
+    ax1.add_patch(FancyBboxPatch((0.25, 0.2), 9.5, 7.65, boxstyle="round,pad=0.08", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.4, ls="--"))
+    ax1.text(9.6, 7.58, "Phase 2: sbrk ヒープ有効化後 (new / shared_ptr / deque 可)", ha="right", fontsize=7.8, fontweight="bold", color="#1B5E20")
+
+    nodes = [
+        (1, "InitializeGraphics(frame_buffer_config_ref)", "screen_config & screen_writer 確定", 12.1, "#FFE0B2", "#E65100"),
+        (2, "InitializeConsole()", "Phase 1: console->SetWriter(screen_writer)", 11.15, "#FFE0B2", "#E65100"),
+        (3, "InitializeSegmentation()", "GDT 再構築 + kKernelCS/SS/DS 設定", 10.2, "#FFE0B2", "#E65100"),
+        (4, "InitializePaging()", "64GiB 恒等ページング & CR3 設定", 9.25, "#FFE0B2", "#E65100"),
+        (5, "InitializeMemoryManager(memory_map)", "BitmapMemoryManager + InitializeHeap (sbrk)", 8.35, "#FFCC80", "#BF360C"),
+        (6, "main_queue = new std::deque<Message>(32)", "ヒープ上にイベントキュー確保 (fill ctor注意)", 6.8, "#C8E6C9", "#2E7D32"),
+        (7, "InitializeInterrupt(main_queue)", "IDT kXHCI 登録 (依存: CS & main_queue)", 5.85, "#C8E6C9", "#2E7D32"),
+        (8, "InitializePCI()", "全 PCI デバイス列挙 (依存: Log/Console)", 4.9, "#C8E6C9", "#2E7D32"),
+        (9, "usb::xhci::Initialize()", "MSI設定 + Controller生成 + ポート初期化", 3.95, "#C8E6C9", "#2E7D32"),
+        (10, "InitializeLayer()", "Phase 2: console_window 切替 + BG(0)/Con(1)", 3.0, "#BBDEFB", "#1565C0"),
+        (11, "InitializeMainWindow()", "Draggable ウィンドウ生成 + UpDown(INT_MAX) -> Z=2", 2.05, "#BBDEFB", "#1565C0"),
+        (12, "InitializeMouse()", "Mouse生成 + UpDown(INT_MAX) -> Z=3 (最前面)", 1.1, "#BBDEFB", "#1565C0"),
+        (13, "layer_manager->Draw({{0, 0}, ScreenSize()})", "全初期レイヤを初回合成・VRAM転送", 0.3, "#D1C4E9", "#4527A0"),
+    ]
+
+    for num, title, sub, yc, fc, ec in nodes:
+        box = FancyBboxPatch(
+            (0.45, yc), 6.2, 0.72,
+            boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, lw=1.4,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.62, yc + 0.45, f"{num:2d}. {title}", fontsize=7.65, fontweight="bold", color=ec)
+        ax1.text(0.75, yc + 0.14, sub, fontsize=7.2, color="#212121")
+        if num < 13:
+            next_y = nodes[num][3] + 0.72
+            ax1.annotate("", xy=(3.55, next_y), xytext=(3.55, yc), arrowprops=dict(arrowstyle="->", lw=1.3, color="#455A64"))
+
+    # Dependency callouts positioned cleanly on the right without overlapping Phase headers
+    callouts = [
+        (11.45, 11.45, "screen_writer 依存\n(Phase 1 Console)", "#E65100"),
+        (7.15, 6.45, "sbrk 有効化が必須境界\n(Step 5 → Step 6)", "#BF360C"),
+        (3.35, 3.65, "2段階コンソール切替\n(direct → window)", "#1565C0"),
+        (1.45, 1.65, "順序厳守: Mouse は\nMainWindow の後 (Z=3)", "#B71C1C"),
+    ]
+    for y_target, y_box, lbl, col in callouts:
+        ax1.annotate(
+            lbl, xy=(6.7, y_target), xytext=(7.25, y_box),
+            fontsize=7.5, fontweight="bold", color=col, va="center",
+            bbox=dict(boxstyle="round,pad=0.24", facecolor="#FFFFFF", edgecolor=col, lw=1.2),
+            arrowprops=dict(arrowstyle="->", lw=1.2, color=col),
+        )
+
+    # Right panel: Memory Allocation Lifecycle & Dangling Reference Hazard
+    ax2 = axes[1]
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title(
+        "2. 配置 new (.bss) vs 動的ヒープ寿命と潜在リスク解剖",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    sections = [
+        (
+            7.2, 2.2, "#FFF8E1", "#EF6C00",
+            "静的領域 (.bss) の無名名前空間バッファ (ヒープ不要・永続寿命)",
+            "・graphics.cpp:   char pixel_writer_buf[sizeof(RGBResv8BitPerColorPixelWriter)];\n"
+            "・console.cpp:    char console_buf[sizeof(Console)];\n"
+            "・memory_mgr.cpp: char memory_manager_buf[sizeof(BitmapMemoryManager)];\n"
+            "→ コンパイル時にサイズ確定。RGB/BGR 同サイズを static_assert で保証可能"
+        ),
+        (
+            4.55, 2.3, "#E8F5E9", "#2E7D32",
+            "InitializeMemoryManager() 以降の動的ヒープオブジェクト (program_break)",
+            "・main_queue:  new std::deque<Message>(32)  [ヒープ消費 + 32要素初期生成]\n"
+            "・xhci:        new usb::xhci::Controller{xhc_mmio_base}\n"
+            "・layer.cpp:   new FrameBuffer, new LayerManager, make_shared<Window>×2\n"
+            "・mouse.cpp:   make_shared<Mouse>(mouse_layer_id) → ラムダ値キャプチャ保持"
+        ),
+        (
+            2.15, 2.05, "#E3F2FD", "#1565C0",
+            "2段階コンソール・ブートストラップ (Two-Phase Console Bootstrap)",
+            "Step 2 (InitializeConsole):  console->SetWriter(screen_writer) → 即座に printk() 可\n"
+            "Step 10 (InitializeLayer):   console->SetWindow(console_window) → buffer_[25][81]\n"
+            "                             をそのまま新ウィンドウに Refresh() して継ぎ目なく移行"
+        ),
+        (
+            0.25, 1.55, "#FFEBEE", "#C62828",
+            "設計注意点: InitializeGraphics での FrameBufferWriter 参照束縛リスク",
+            "InitializeGraphics(const FrameBufferConfig& screen_config) 内で ::screen_config に\n"
+            "コピー後、PixelWriter{screen_config} に仮引数(UEFI側参照)を渡しており、::screen_config\n"
+            "を渡すべきだった箇所(後に Console は WindowWriter へ切替わるため実害は顕在化せず)"
+        ),
+    ]
+
+    for yb, h, fc, ec, title, body in sections:
+        ax2.add_patch(FancyBboxPatch((0.25, yb), 9.5, h, boxstyle="round,pad=0.1", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax2.text(0.45, yb + h - 0.34, title, fontsize=8.8, fontweight="bold", color=ec)
+        ax2.text(0.45, yb + (h - 0.42) / 2, body, fontsize=7.55, color="#212121", va="center")
+
+    plt.suptitle(
+        "第11章 11.1 カーネル初期化 DAG・メモリ配置寿命・2段階ブートストラップ解析",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch11_03_deque_pitfall_and_mouse_encapsulation(
+    output_path: str | Path = "11/result/fig11_03_deque_pitfall_and_mouse_encapsulation.png",
+) -> Path:
+    """Generate Fig 11.3: std::deque<Message>(32) pitfall & Mouse class lambda encapsulation (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(
+        1, 2, figsize=(16.5, 6.8), gridspec_kw={"width_ratios": [1.05, 1.05]}
+    )
+    fig.patch.set_facecolor("#FAFAFA")
+
+    # Left panel: std::deque<Message>(32) fill constructor trace
+    ax1 = axes[0]
+    sim_pitfall = DequeInitPitfallSim.simulate("deque_32_pitfall", total_iters=38, real_xhci_irq_iters=(35,))
+    sim_empty = DequeInitPitfallSim.simulate("deque_empty", total_iters=38, real_xhci_irq_iters=(35,))
+    iters = np.arange(0, 39)
+
+    ax1.step(iters, sim_pitfall["size_trace"], where="post", color="#D32F2F", lw=2.4, label="new std::deque<Message>(32) [day11a 実コード]")
+    ax1.step(iters, sim_empty["size_trace"], where="post", color="#2E7D32", lw=2.2, ls="--", label="new std::deque<Message>() [意図した空キュー]")
+    ax1.fill_between(iters, sim_pitfall["size_trace"], step="post", color="#FFCDD2", alpha=0.45)
+
+    ax1.annotate(
+        "初期値 size() == 32!\n(fill constructor が 32 個の\nMessage{kInterruptXHCI} を生成)",
+        xy=(0, 32), xytext=(7, 27),
+        fontsize=8.1, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.6, color="#C62828"),
+    )
+    ax1.annotate(
+        "イテレーション 1〜32:\nProcessEvents() が空リングを確認して\n無害にスキップ (HasFront() == false)",
+        xy=(16, 16), xytext=(15, 17),
+        fontsize=7.9, fontweight="bold", color="#4A148C",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#F3E5F5", edgecolor="#7B1FA2"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#7B1FA2"),
+    )
+    ax1.annotate(
+        "Iter 35: 実 xHCI 割り込み到着\n(push → 即時 ProcessEvents)",
+        xy=(35, 0.2), xytext=(24.8, 11.5),
+        fontsize=8.0, fontweight="bold", color="#1565C0",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#1565C0"),
+    )
+
+    ax1.set_xlim(0, 38)
+    ax1.set_ylim(-1.5, 36.5)
+    ax1.set_xlabel("イベントループ反復回数 (Iteration)", fontsize=9.5, fontweight="bold")
+    ax1.set_ylabel("main_queue->size() [要素数]", fontsize=9.5, fontweight="bold")
+    ax1.set_title(
+        "1. `std::deque<Message>(32)` の落とし穴と 32回空消費の挙動",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+    ax1.legend(loc="upper right", fontsize=8.4, framealpha=0.95)
+
+    # Right panel: Mouse class encapsulation + shared_ptr lambda + desktop result
+    ax2 = axes[1]
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title(
+        "2. `Mouse` クラス化と `std::shared_ptr<Mouse>` ラムダ捕捉",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Class Mouse box
+    m_box = FancyBboxPatch(
+        (0.3, 5.25), 9.4, 4.2,
+        boxstyle="round,pad=0.12", facecolor="#E8EAF6", edgecolor="#283593", lw=1.8,
+    )
+    ax2.add_patch(m_box)
+    ax2.text(0.55, 9.08, "`class Mouse` (`kernel/mouse.hpp` / `mouse.cpp`)", fontsize=9.2, fontweight="bold", color="#1A237E")
+    ax2.text(
+        0.55, 8.48,
+        "【旧 main.cpp 散在状態】", fontsize=8.3, fontweight="bold", color="#B71C1C",
+    )
+    ax2.text(
+        5.05, 8.48,
+        "【新 Mouse カプセル化メンバ】", fontsize=8.3, fontweight="bold", color="#1B5E20",
+    )
+    ax2.text(
+        0.55, 6.82,
+        "• global mouse_layer_id\n"
+        "• global mouse_position\n"
+        "• static mouse_drag_layer_id\n"
+        "• static previous_buttons\n"
+        "• void MouseObserver(...)",
+        fontsize=7.9, color="#212121", va="center", linespacing=1.45,
+    )
+    ax2.text(
+        4.35, 6.82,
+        "──▶\n──▶\n──▶\n──▶\n──▶",
+        fontsize=8.0, fontweight="bold", color="#1565C0", va="center", linespacing=1.45,
+    )
+    ax2.text(
+        5.05, 6.82,
+        "unsigned int layer_id_;\n"
+        "Vector2D<int> position_{};\n"
+        "unsigned int drag_layer_id_{0};\n"
+        "uint8_t previous_buttons_{0};\n"
+        "void OnInterrupt(buttons, dx, dy);",
+        fontsize=7.9, color="#1A237E", fontweight="bold", va="center", linespacing=1.45,
+    )
+
+    # Lambda capture & shared_ptr lifetime
+    lam_box = FancyBboxPatch(
+        (0.3, 2.45), 9.4, 2.4,
+        boxstyle="round,pad=0.12", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7,
+    )
+    ax2.add_patch(lam_box)
+    ax2.text(0.55, 4.5, "`InitializeMouse()` におけるラムダ値キャプチャによる寿命延長", fontsize=8.9, fontweight="bold", color="#1B5E20")
+    ax2.text(
+        0.55, 3.42,
+        "auto mouse = std::make_shared<Mouse>(mouse_layer_id);  // use_count == 1\n"
+        "usb::HIDMouseDriver::default_observer =\n"
+        "  [mouse](uint8_t buttons, int8_t dx, int8_t dy) {  // コピー捕捉: use_count == 2\n"
+        "    mouse->OnInterrupt(buttons, dx, dy);\n"
+        "  };  // InitializeMouse() を抜けても std::function 内に生存 (use_count == 1)",
+        fontsize=7.7, color="#212121", va="center", linespacing=1.38,
+    )
+
+    # Z-order bar
+    z_box = FancyBboxPatch(
+        (0.3, 0.35), 9.4, 1.75,
+        boxstyle="round,pad=0.12", facecolor="#FFF3E0", edgecolor="#E65100", lw=1.6,
+    )
+    ax2.add_patch(z_box)
+    ax2.text(0.55, 1.78, "モジュール化後の確定 Z オーダー (`LayerManager::layer_stack_`)", fontsize=8.8, fontweight="bold", color="#BF360C")
+    z_items = [
+        ("Z=0: DesktopBG\n(InitializeLayer)", "#90CAF9"),
+        ("Z=1: Console\n(InitializeLayer)", "#A5D6A7"),
+        ("Z=2: MainWindow\n(InitMainWindow)", "#FFE082"),
+        ("Z=3: Mouse\n(InitializeMouse)", "#EF9A9A"),
+    ]
+    for i, (z_lbl, z_col) in enumerate(z_items):
+        zx = 0.55 + i * 2.28
+        ax2.add_patch(FancyBboxPatch((zx, 0.58), 2.1, 0.92, boxstyle="round,pad=0.06", facecolor=z_col, edgecolor="#37474F", lw=1.2))
+        ax2.text(zx + 1.05, 1.04, z_lbl, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#212121")
+
+    plt.suptitle(
+        "第11章 11.1 `std::deque(32)` 落とし穴検証 & `Mouse` クラス化＋`shared_ptr` クロージャ設計",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig11_01_main_cpp_decomposition_and_metrics = generate_ch11_01_main_cpp_decomposition_and_metrics
+plot_fig11_02_initialization_dag_and_memory_lifecycle = generate_ch11_02_initialization_dag_and_memory_lifecycle
+plot_fig11_03_deque_pitfall_and_mouse_encapsulation = generate_ch11_03_deque_pitfall_and_mouse_encapsulation

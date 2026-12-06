@@ -277,6 +277,10 @@ add_test(NAME test_ch10_draggable_layer COMMAND ch10_draggable_layer)
 add_executable(ch10_os_chapter10_exercises src/ch10/os_chapter10_exercises.cpp)
 add_test(NAME test_ch10_os_chapter10_exercises COMMAND ch10_os_chapter10_exercises --test)
 
+# Chapter 11
+add_executable(ch11_kernel_modularization src/ch11/os_chapter11_kernel_modularization.cpp)
+add_test(NAME test_ch11_kernel_modularization COMMAND ch11_kernel_modularization)
+
 
 
 

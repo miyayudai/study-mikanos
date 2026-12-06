@@ -608,6 +608,17 @@ from common.os_sim import (
     Chapter10TheoryValidator,
     plot_chapter10_exercises_summary,
     plot_chapter10_mastery_radar,
+    KernelFileRefactorStats,
+    BootSimulationResult,
+    KernelModularizationSim,
+    DequeInitPitfallSim,
+    RefactoredMouseDesktopSim,
+    generate_ch11_01_main_cpp_decomposition_and_metrics,
+    plot_fig11_01_main_cpp_decomposition_and_metrics,
+    generate_ch11_02_initialization_dag_and_memory_lifecycle,
+    plot_fig11_02_initialization_dag_and_memory_lifecycle,
+    generate_ch11_03_deque_pitfall_and_mouse_encapsulation,
+    plot_fig11_03_deque_pitfall_and_mouse_encapsulation,
 )
 
 __all__ = [
@@ -1218,4 +1229,15 @@ __all__ = [
     "Chapter10TheoryValidator",
     "plot_chapter10_exercises_summary",
     "plot_chapter10_mastery_radar",
+    "KernelFileRefactorStats",
+    "BootSimulationResult",
+    "KernelModularizationSim",
+    "DequeInitPitfallSim",
+    "RefactoredMouseDesktopSim",
+    "generate_ch11_01_main_cpp_decomposition_and_metrics",
+    "plot_fig11_01_main_cpp_decomposition_and_metrics",
+    "generate_ch11_02_initialization_dag_and_memory_lifecycle",
+    "plot_fig11_02_initialization_dag_and_memory_lifecycle",
+    "generate_ch11_03_deque_pitfall_and_mouse_encapsulation",
+    "plot_fig11_03_deque_pitfall_and_mouse_encapsulation",
 ]
