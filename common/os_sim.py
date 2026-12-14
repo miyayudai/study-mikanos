@@ -46513,3 +46513,1023 @@ def plot_chapter11_mastery_radar(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     return output_path
+
+
+
+# =============================================================================
+# Chapter 12.1: Locating ACPI FADT via XSDT (osbook_day12a)
+# =============================================================================
+
+
+class Chapter12_1DiffCatalog:
+    """Exact file-level diff metadata between `osbook_day11e` and `osbook_day12a`."""
+
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/acpi.hpp",
+            "added": 38,
+            "deleted": 0,
+            "role": "Define 36B DescriptionHeader, XSDT (operator[], Count), 276B FADT, and extern const FADT* fadt",
+        },
+        {
+            "file": "kernel/acpi.cpp",
+            "added": 47,
+            "deleted": 0,
+            "role": "Implement DescriptionHeader::IsValid, XSDT indexing/count, fadt definition, and XSDT scan in Initialize",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return aggregated file/line delta statistics matching `git diff --numstat`."""
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": sum(d["added"] for d in cls.FILE_DELTAS),
+            "total_deleted": sum(d["deleted"] for d in cls.FILE_DELTAS),
+            "net_delta": sum(d["added"] - d["deleted"] for d in cls.FILE_DELTAS),
+        }
+
+
+class AcpiSignatureCatalog:
+    """Catalog of standard ACPI table signatures, highlighting historical naming gaps."""
+
+    TABLES: tuple[dict[str, str], ...] = (
+        {
+            "signature": "XSDT",
+            "struct_name": "XSDT",
+            "full_name": "Extended System Description Table",
+            "note": "64-bit physical address array of all ACPI tables (located via RSDP.xsdt_address)",
+        },
+        {
+            "signature": "FACP",
+            "struct_name": "FADT",
+            "full_name": "Fixed ACPI Description Table",
+            "note": "PM Timer I/O port (pm_tmr_blk @ +76) & flags (@ +112); uses historical 'FACP' signature!",
+        },
+        {
+            "signature": "APIC",
+            "struct_name": "MADT",
+            "full_name": "Multiple APIC Description Table",
+            "note": "Local APIC & I/O APIC topology; signature is 'APIC' rather than 'MADT'",
+        },
+        {
+            "signature": "MCFG",
+            "struct_name": "MCFG",
+            "full_name": "PCI Express Memory Mapped Configuration Space",
+            "note": "Base addresses for PCIe ECAM MMIO configuration space",
+        },
+        {
+            "signature": "HPET",
+            "struct_name": "HPET",
+            "full_name": "High Precision Event Timer Table",
+            "note": "Optional >= 10 MHz MMIO timer block descriptor",
+        },
+    )
+
+
+class DescriptionHeaderLayoutAnalyzer:
+    """Exact byte-offset analyzer for 36B ACPI `DescriptionHeader` and `XSDT` alignment trap."""
+
+    HEADER_SIZE = 36
+    PACKED_ALIGN = 1
+    XSDT_FIRST_ENTRY_OFFSET = 36
+    UNPACKED_XSDT_FIRST_ENTRY_OFFSET = 40
+
+    FIELDS: tuple[dict[str, Any], ...] = (
+        {"name": "signature", "cpp_type": "char[4]", "offset": 0, "size": 4, "role": "4-char ASCII ID (no NUL)"},
+        {"name": "length", "cpp_type": "uint32_t", "offset": 4, "size": 4, "role": "Total table size in bytes"},
+        {"name": "revision", "cpp_type": "uint8_t", "offset": 8, "size": 1, "role": "Table format revision"},
+        {"name": "checksum", "cpp_type": "uint8_t", "offset": 9, "size": 1, "role": "Sum of all length bytes == 0 (mod 256)"},
+        {"name": "oem_id", "cpp_type": "char[6]", "offset": 10, "size": 6, "role": "OEM identifier (e.g. 'BOCHS ')"},
+        {"name": "oem_table_id", "cpp_type": "char[8]", "offset": 16, "size": 8, "role": "OEM table model ID"},
+        {"name": "oem_revision", "cpp_type": "uint32_t", "offset": 24, "size": 4, "role": "OEM table revision"},
+        {"name": "creator_id", "cpp_type": "uint32_t", "offset": 28, "size": 4, "role": "ASL compiler/vendor ID"},
+        {"name": "creator_revision", "cpp_type": "uint32_t", "offset": 32, "size": 4, "role": "ASL compiler revision"},
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, Any]:
+        """Return exact layout sizes, alignment, and XSDT offset-36 padding analysis."""
+        return {
+            "header_size": cls.HEADER_SIZE,
+            "packed_align": cls.PACKED_ALIGN,
+            "xsdt_first_entry_offset": cls.XSDT_FIRST_ENTRY_OFFSET,
+            "xsdt_offset_mod_8": cls.XSDT_FIRST_ENTRY_OFFSET % 8,
+            "unpacked_xsdt_first_entry_offset": cls.UNPACKED_XSDT_FIRST_ENTRY_OFFSET,
+            "unpacked_padding_bytes": cls.UNPACKED_XSDT_FIRST_ENTRY_OFFSET - cls.XSDT_FIRST_ENTRY_OFFSET,
+            "fields": list(cls.FIELDS),
+        }
+
+
+class DescriptionHeaderSim:
+    """Faithful model of 36-byte ACPI `DescriptionHeader` and `IsValid(expected_signature)`."""
+
+    STRUCT_FMT = "<4sIBB6s8sIII"  # 4 + 4 + 1 + 1 + 6 + 8 + 4 + 4 + 4 = 36 bytes
+    HEADER_SIZE = 36
+
+    @classmethod
+    def build_table(
+        cls,
+        signature: bytes,
+        payload: bytes | bytearray = b"",
+        revision: int = 1,
+        oem_id: bytes = b"BOCHS ",
+        oem_table_id: bytes = b"BXPC    ",
+        oem_revision: int = 1,
+        creator_id: bytes = b"BXPC",
+        creator_revision: int = 1,
+    ) -> bytearray:
+        """Construct a complete ACPI table with a valid 8-bit modular checksum."""
+        if len(signature) != 4:
+            raise ValueError("signature must be exactly 4 bytes")
+        if len(oem_id) != 6:
+            raise ValueError("oem_id must be exactly 6 bytes")
+        if len(oem_table_id) != 8:
+            raise ValueError("oem_table_id must be exactly 8 bytes")
+        if len(creator_id) != 4:
+            raise ValueError("creator_id must be exactly 4 bytes")
+
+        total_len = cls.HEADER_SIZE + len(payload)
+        creator_id_u32 = struct.unpack("<I", creator_id)[0]
+        hdr = bytearray(
+            struct.pack(
+                cls.STRUCT_FMT,
+                signature,
+                total_len,
+                revision & 0xFF,
+                0,
+                oem_id,
+                oem_table_id,
+                oem_revision & 0xFFFF_FFFF,
+                creator_id_u32,
+                creator_revision & 0xFFFF_FFFF,
+            )
+        )
+        raw = hdr + bytearray(payload)
+        total_sum = int(np.sum(np.frombuffer(raw, dtype=np.uint8), dtype=np.uint64)) & 0xFF
+        raw[9] = (-total_sum) & 0xFF
+        return raw
+
+    @classmethod
+    def unpack_header(cls, raw: bytes | bytearray) -> dict[str, Any]:
+        """Unpack the 36-byte `DescriptionHeader` prefix from an ACPI table buffer."""
+        if len(raw) < cls.HEADER_SIZE:
+            raise ValueError(f"ACPI table too short: {len(raw)} < {cls.HEADER_SIZE}")
+        sig, length, rev, cksum, oem_id, oem_tbl, oem_rev, cr_id, cr_rev = struct.unpack(
+            cls.STRUCT_FMT, raw[: cls.HEADER_SIZE]
+        )
+        return {
+            "signature": sig,
+            "length": length,
+            "revision": rev,
+            "checksum": cksum,
+            "oem_id": oem_id,
+            "oem_table_id": oem_tbl,
+            "oem_revision": oem_rev,
+            "creator_id": cr_id,
+            "creator_revision": cr_rev,
+        }
+
+    @classmethod
+    def cumulative_mod256_trace(cls, raw: bytes | bytearray, length: int | None = None) -> np.ndarray:
+        """Return cumulative `(sum_{j=0..i} b[j]) mod 256` across `length` bytes."""
+        hdr = cls.unpack_header(raw)
+        n = hdr["length"] if length is None else length
+        if n > len(raw):
+            raise ValueError(f"Requested length {n} exceeds buffer size {len(raw)}")
+        arr = np.frombuffer(raw[:n], dtype=np.uint8).astype(np.uint64)
+        return np.cumsum(arr) % 256
+
+    @classmethod
+    def is_valid(cls, raw: bytes | bytearray, expected_signature: bytes) -> dict[str, Any]:
+        """Mirror MikanOS `DescriptionHeader::IsValid(expected_signature)` checks."""
+        if len(expected_signature) != 4:
+            raise ValueError("expected_signature must be 4 bytes")
+        hdr = cls.unpack_header(raw)
+        sig = hdr["signature"]
+        length = hdr["length"]
+        sig_ok = sig == expected_signature
+        length_ok = cls.HEADER_SIZE <= length <= len(raw)
+
+        if not sig_ok:
+            sig_ascii = sig.decode("ascii", errors="replace")
+            return {
+                "valid": False,
+                "sig_ok": False,
+                "length_ok": length_ok,
+                "sum_ok": False,
+                "sum": None,
+                "signature": sig,
+                "length": length,
+                "reason": f"invalid signature: {sig_ascii}",
+            }
+
+        if not length_ok:
+            return {
+                "valid": False,
+                "sig_ok": True,
+                "length_ok": False,
+                "sum_ok": False,
+                "sum": None,
+                "signature": sig,
+                "length": length,
+                "reason": f"invalid table length: {length}",
+            }
+
+        mod_sum = int(np.sum(np.frombuffer(raw[:length], dtype=np.uint8), dtype=np.uint64)) & 0xFF
+        sum_ok = mod_sum == 0
+        reason = "valid" if sum_ok else f"sum of {length} bytes must be 0: {mod_sum}"
+        return {
+            "valid": sum_ok,
+            "sig_ok": True,
+            "length_ok": True,
+            "sum_ok": sum_ok,
+            "sum": mod_sum,
+            "signature": sig,
+            "length": length,
+            "reason": reason,
+        }
+
+
+@dataclass
+class XSDTSim:
+    """Faithful model of ACPI `XSDT` (`DescriptionHeader` + unaligned `uint64_t` entry pointers)."""
+
+    raw: bytearray
+
+    def __post_init__(self) -> None:
+        if len(self.raw) < DescriptionHeaderSim.HEADER_SIZE:
+            raise ValueError("XSDT must be at least 36 bytes")
+
+    @classmethod
+    def build_valid(
+        cls,
+        entry_addresses: list[int] | tuple[int, ...],
+        signature: bytes = b"XSDT",
+        oem_id: bytes = b"BOCHS ",
+        oem_table_id: bytes = b"BXPC    ",
+    ) -> XSDTSim:
+        """Build an XSDT containing `len(entry_addresses)` 64-bit physical pointers at offset 36+."""
+        payload = bytearray()
+        for addr in entry_addresses:
+            payload.extend(struct.pack("<Q", addr & 0xFFFF_FFFF_FFFF_FFFF))
+        raw = DescriptionHeaderSim.build_table(
+            signature=signature,
+            payload=payload,
+            revision=1,
+            oem_id=oem_id,
+            oem_table_id=oem_table_id,
+        )
+        return cls(raw)
+
+    def clone(self) -> XSDTSim:
+        """Return an independent deep copy for fault-injection experiments."""
+        return XSDTSim(bytearray(self.raw))
+
+    def header_fields(self) -> dict[str, Any]:
+        """Unpack the 36-byte `DescriptionHeader` of this XSDT."""
+        return DescriptionHeaderSim.unpack_header(self.raw)
+
+    def count(self) -> int:
+        """Compute `(this->header.length - sizeof(DescriptionHeader)) / sizeof(uint64_t)`."""
+        length = self.header_fields()["length"]
+        if length < DescriptionHeaderSim.HEADER_SIZE:
+            return 0
+        return (length - DescriptionHeaderSim.HEADER_SIZE) // 8
+
+    @staticmethod
+    def entry_offset(index: int) -> int:
+        """Return byte offset of entry `index` relative to XSDT start (`36 + 8*i`, always `4 mod 8`)."""
+        if index < 0:
+            raise ValueError("index must be non-negative")
+        return DescriptionHeaderSim.HEADER_SIZE + index * 8
+
+    def entry_address(self, index: int) -> int:
+        """Read 64-bit physical address entry `index` matching `XSDT::operator[](i)`."""
+        n = self.count()
+        if not (0 <= index < n):
+            raise IndexError(f"XSDT index {index} out of range [0, {n})")
+        off = self.entry_offset(index)
+        return struct.unpack_from("<Q", self.raw, off)[0]
+
+    def entries(self) -> list[int]:
+        """Return all 64-bit table pointers stored in this XSDT."""
+        return [self.entry_address(i) for i in range(self.count())]
+
+    def is_valid(self) -> dict[str, Any]:
+        """Verify XSDT signature (`'XSDT'`) and full-table checksum."""
+        return DescriptionHeaderSim.is_valid(self.raw, b"XSDT")
+
+
+class FADTLayoutAnalyzer:
+    """Exact byte-offset analyzer for MikanOS 276-byte `acpi::FADT` (`osbook_day12a`)."""
+
+    TOTAL_SIZE = 276
+    OFFSET_PM_TMR_BLK = 76
+    OFFSET_FLAGS = 112
+    TMR_VAL_EXT_BIT = 8
+
+    BLOCKS: tuple[dict[str, Any], ...] = (
+        {"name": "header", "cpp_type": "DescriptionHeader", "offset": 0, "size": 36, "note": "signature='FACP', length=276"},
+        {"name": "reserved1", "cpp_type": "char[40]", "offset": 36, "size": 40, "note": "76 - sizeof(header) = 40B"},
+        {"name": "pm_tmr_blk", "cpp_type": "uint32_t", "offset": 76, "size": 4, "note": "PM Timer PMIO port (e.g. 0x0608)"},
+        {"name": "reserved2", "cpp_type": "char[32]", "offset": 80, "size": 32, "note": "112 - 80 = 32B"},
+        {"name": "flags", "cpp_type": "uint32_t", "offset": 112, "size": 4, "note": "Bit 8 = TMR_VAL_EXT (0:24b, 1:32b)"},
+        {"name": "reserved3", "cpp_type": "char[160]", "offset": 116, "size": 160, "note": "276 - 116 = 160B (ACPI 5.0/6.x)"},
+    )
+
+    FLAG_BITS: tuple[dict[str, Any], ...] = (
+        {"bit": 0, "name": "WBINVD", "meaning": "WBINVD instruction works properly"},
+        {"bit": 4, "name": "PWR_BUTTON", "meaning": "Power button treated as control-method device"},
+        {"bit": 5, "name": "SLP_BUTTON", "meaning": "Sleep button treated as control-method device"},
+        {"bit": 8, "name": "TMR_VAL_EXT", "meaning": "PM Timer counter width (0 = 24-bit, 1 = 32-bit extended)"},
+        {"bit": 10, "name": "RESET_REG_SUP", "meaning": "System reset via FADT RESET_REG supported"},
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, Any]:
+        """Return FADT structural size, field offsets, and PM Timer timing metadata."""
+        return {
+            "total_size": cls.TOTAL_SIZE,
+            "offset_pm_tmr_blk": cls.OFFSET_PM_TMR_BLK,
+            "offset_flags": cls.OFFSET_FLAGS,
+            "tmr_val_ext_bit": cls.TMR_VAL_EXT_BIT,
+            "blocks": list(cls.BLOCKS),
+            "flag_bits": list(cls.FLAG_BITS),
+        }
+
+
+@dataclass
+class FADTSim:
+    """Faithful 276-byte model of MikanOS `acpi::FADT` (`osbook_day12a`)."""
+
+    raw: bytearray
+
+    TOTAL_SIZE = 276
+    OFFSET_PM_TMR_BLK = 76
+    OFFSET_FLAGS = 112
+    TMR_VAL_EXT_MASK = 1 << 8
+    ACPI_PM_FREQ_HZ = 3_579_545
+
+    def __post_init__(self) -> None:
+        if len(self.raw) != self.TOTAL_SIZE:
+            raise ValueError(f"FADT must be exactly {self.TOTAL_SIZE} bytes, got {len(self.raw)}")
+
+    @classmethod
+    def build_valid(
+        cls,
+        pm_tmr_blk: int = 0x0608,
+        pm_timer_32bit: bool = False,
+        extra_flags: int = (1 << 0) | (1 << 4),
+        signature: bytes = b"FACP",
+        revision: int = 6,
+    ) -> FADTSim:
+        """Construct a valid 276-byte FADT with exact `pm_tmr_blk`, `flags`, and checksum."""
+        payload = bytearray(cls.TOTAL_SIZE - DescriptionHeaderSim.HEADER_SIZE)
+        flags = (extra_flags & ~cls.TMR_VAL_EXT_MASK) | (cls.TMR_VAL_EXT_MASK if pm_timer_32bit else 0)
+        struct.pack_into("<I", payload, cls.OFFSET_PM_TMR_BLK - DescriptionHeaderSim.HEADER_SIZE, pm_tmr_blk & 0xFFFF_FFFF)
+        struct.pack_into("<I", payload, cls.OFFSET_FLAGS - DescriptionHeaderSim.HEADER_SIZE, flags & 0xFFFF_FFFF)
+        raw = DescriptionHeaderSim.build_table(signature=signature, payload=payload, revision=revision)
+        return cls(raw)
+
+    def clone(self) -> FADTSim:
+        """Return an independent deep copy for fault-injection testing."""
+        return FADTSim(bytearray(self.raw))
+
+    @property
+    def pm_tmr_blk(self) -> int:
+        """Return 32-bit PM Timer I/O port base address at offset 76."""
+        return struct.unpack_from("<I", self.raw, self.OFFSET_PM_TMR_BLK)[0]
+
+    @property
+    def flags(self) -> int:
+        """Return 32-bit Fixed Feature Flags at offset 112."""
+        return struct.unpack_from("<I", self.raw, self.OFFSET_FLAGS)[0]
+
+    def is_pm_timer_32bit(self) -> bool:
+        """Mirror MikanOS `(fadt->flags >> 8) & 1` bit extraction."""
+        return ((self.flags >> 8) & 1) == 1
+
+    def pm_timer_bits(self) -> int:
+        """Return 32 when `TMR_VAL_EXT` (bit 8) is set, else 24."""
+        return 32 if self.is_pm_timer_32bit() else 24
+
+    def wrap_around_seconds(self) -> float:
+        """Compute roll-over period of the PM Timer counter at 3.579545 MHz."""
+        return float(1 << self.pm_timer_bits()) / float(self.ACPI_PM_FREQ_HZ)
+
+    def is_valid(self, expected_signature: bytes = b"FACP") -> dict[str, Any]:
+        """Verify FADT signature (default `'FACP'`) and 276-byte checksum."""
+        return DescriptionHeaderSim.is_valid(self.raw, expected_signature)
+
+
+class AcpiTableArenaSim:
+    """Physical-memory address map simulator for RSDP -> XSDT -> {APIC, MCFG, FACP, HPET}."""
+
+    DEFAULT_ADDRS: dict[str, int] = {
+        "RSDP": 0x07FE_0000,
+        "XSDT": 0x07FE_2000,
+        "APIC": 0x07FE_3000,
+        "MCFG": 0x07FE_4000,
+        "FACP": 0x07FE_5000,
+        "HPET": 0x07FE_6000,
+    }
+
+    def __init__(
+        self,
+        pm_tmr_blk: int = 0x0608,
+        pm_timer_32bit: bool = False,
+        fadt_signature: bytes = b"FACP",
+    ) -> None:
+        self.addrs = dict(self.DEFAULT_ADDRS)
+        self.tables: dict[int, bytearray] = {}
+
+        # Child tables
+        madt_payload = bytearray(72 - 36)
+        struct.pack_into("<I", madt_payload, 0, 0xFEE0_0000)
+        self.tables[self.addrs["APIC"]] = DescriptionHeaderSim.build_table(b"APIC", madt_payload, revision=3)
+
+        mcfg_payload = bytearray(60 - 36)
+        struct.pack_into("<Q", mcfg_payload, 8, 0x0000_0000_B000_0000)
+        self.tables[self.addrs["MCFG"]] = DescriptionHeaderSim.build_table(b"MCFG", mcfg_payload, revision=1)
+
+        fadt_sim = FADTSim.build_valid(
+            pm_tmr_blk=pm_tmr_blk,
+            pm_timer_32bit=pm_timer_32bit,
+            signature=fadt_signature,
+        )
+        self.tables[self.addrs["FACP"]] = fadt_sim.raw
+
+        hpet_payload = bytearray(56 - 36)
+        struct.pack_into("<Q", hpet_payload, 8, 0x0000_0000_FED0_0000)
+        self.tables[self.addrs["HPET"]] = DescriptionHeaderSim.build_table(b"HPET", hpet_payload, revision=1)
+
+        self.xsdt = XSDTSim.build_valid(
+            [self.addrs["APIC"], self.addrs["MCFG"], self.addrs["FACP"], self.addrs["HPET"]]
+        )
+        self.tables[self.addrs["XSDT"]] = self.xsdt.raw
+
+        self.rsdp = RSDPSim.build_valid(
+            oem_id=b"BOCHS ",
+            rsdt_address=0x07FE_1000,
+            xsdt_address=self.addrs["XSDT"],
+        )
+
+
+class MikanOSDay12aSim:
+    """End-to-end simulator of MikanOS `osbook_day12a` `acpi::Initialize(rsdp)`."""
+
+    def __init__(self, arena: AcpiTableArenaSim | None = None) -> None:
+        self.arena = arena if arena is not None else AcpiTableArenaSim()
+
+    def run(self) -> dict[str, Any]:
+        """Execute RSDP check -> XSDT check -> linear scan for `'FACP'` -> `acpi::fadt`."""
+        debug_logs: list[str] = []
+        scan_trace: list[dict[str, Any]] = []
+
+        rsdp_val = self.arena.rsdp.is_valid()
+        if not rsdp_val["valid"]:
+            debug_logs.append(rsdp_val["reason"])
+            return {
+                "boot_ok": False,
+                "halted_at": "RSDP_INVALID",
+                "error_log": "RSDP is not valid",
+                "debug_logs": debug_logs,
+                "scan_trace": scan_trace,
+                "fadt_addr": None,
+                "pm_tmr_blk": None,
+                "pm_timer_bits": None,
+            }
+
+        xsdt_addr = self.arena.rsdp.unpack_fields()["xsdt_address"]
+        xsdt_raw = self.arena.tables.get(xsdt_addr)
+        if xsdt_raw is None:
+            return {
+                "boot_ok": False,
+                "halted_at": "XSDT_UNMAPPED",
+                "error_log": "XSDT pointer unmapped",
+                "debug_logs": debug_logs,
+                "scan_trace": scan_trace,
+                "fadt_addr": None,
+                "pm_tmr_blk": None,
+                "pm_timer_bits": None,
+            }
+
+        xsdt_sim = XSDTSim(xsdt_raw)
+        xsdt_val = xsdt_sim.is_valid()
+        if not xsdt_val["valid"]:
+            debug_logs.append(xsdt_val["reason"])
+            return {
+                "boot_ok": False,
+                "halted_at": "XSDT_INVALID",
+                "error_log": "XSDT is not valid",
+                "debug_logs": debug_logs,
+                "scan_trace": scan_trace,
+                "fadt_addr": None,
+                "pm_tmr_blk": None,
+                "pm_timer_bits": None,
+            }
+
+        located_addr: int | None = None
+        located_fadt: FADTSim | None = None
+        total_entries = xsdt_sim.count()
+        for idx in range(total_entries):
+            ptr = xsdt_sim.entry_address(idx)
+            tbl_raw = self.arena.tables[ptr]
+            check = DescriptionHeaderSim.is_valid(tbl_raw, b"FACP")
+            sig_str = check["signature"].decode("ascii", errors="replace")
+            matched = check["valid"]
+            scan_trace.append(
+                {
+                    "index": idx,
+                    "entry_offset": XSDTSim.entry_offset(idx),
+                    "table_addr": ptr,
+                    "signature": sig_str,
+                    "length": check["length"],
+                    "matched": matched,
+                    "reason": check["reason"],
+                }
+            )
+            if matched:
+                located_addr = ptr
+                located_fadt = FADTSim(bytearray(tbl_raw))
+                break
+            debug_logs.append(check["reason"])
+
+        if located_fadt is None:
+            return {
+                "boot_ok": False,
+                "halted_at": "FADT_NOT_FOUND",
+                "error_log": "FADT is not found",
+                "debug_logs": debug_logs,
+                "scan_trace": scan_trace,
+                "fadt_addr": None,
+                "pm_tmr_blk": None,
+                "pm_timer_bits": None,
+            }
+
+        return {
+            "boot_ok": True,
+            "halted_at": None,
+            "error_log": None,
+            "debug_logs": debug_logs,
+            "scan_trace": scan_trace,
+            "fadt_addr": located_addr,
+            "pm_tmr_blk": located_fadt.pm_tmr_blk,
+            "pm_timer_bits": located_fadt.pm_timer_bits(),
+            "flags": located_fadt.flags,
+        }
+
+
+def generate_ch12_01_acpi_pointer_chain_and_xsdt_layout(
+    output_path: str | Path = "12/result/fig12_01_acpi_pointer_chain_and_xsdt_layout.png",
+) -> Path:
+    """Generate Fig 12.1: RSDP -> XSDT -> FADT pointer chain, 36B header, and day12a diff (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 9.0))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.12, 1.0], height_ratios=[1.12, 1.0], hspace=0.40, wspace=0.22)
+
+    # Top panel (full width): RSDP -> XSDT -> [APIC, MCFG, FACP, HPET] Pointer Chain
+    ax_chain = fig.add_subplot(gs[0, :])
+    ax_chain.set_xlim(0, 20)
+    ax_chain.set_ylim(0, 10)
+    ax_chain.axis("off")
+    ax_chain.set_title(
+        "1. RSDP → XSDT → FADT (\"FACP\") 3段階ポインタチェーンと XSDT 64bit エントリ配列 (offset +36〜)",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Box 1: RSDP
+    ax_chain.add_patch(FancyBboxPatch((0.3, 2.2), 4.1, 6.2, boxstyle="round,pad=0.08", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.8))
+    ax_chain.text(2.35, 7.85, "RSDP (36B @ 0x07FE0000)", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#0D47A1")
+    ax_chain.text(
+        0.55, 5.10,
+        "• signature: \"RSD PTR \"\n"
+        "• revision:  2 (ACPI 2.0+)\n"
+        "• [24..31] xsdt_address:\n"
+        "    0x0000000007FE2000\n"
+        "• checksum (20B & 36B) == 0",
+        fontsize=7.65, color="#212121", va="center", linespacing=1.45,
+    )
+
+    # Box 2: XSDT
+    ax_chain.add_patch(FancyBboxPatch((5.5, 1.0), 6.2, 8.2, boxstyle="round,pad=0.08", facecolor="#F3E5F5", edgecolor="#6A1B9A", lw=1.8))
+    ax_chain.text(8.6, 8.70, "XSDT (68B @ 0x07FE2000)", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#4A148C")
+    ax_chain.add_patch(FancyBboxPatch((5.75, 6.4), 5.7, 1.8, boxstyle="round,pad=0.04", facecolor="#E1BEE7", edgecolor="#7B1FA2", lw=1.3))
+    ax_chain.text(
+        8.6, 7.30,
+        "DescriptionHeader header (36B: offset 0..35)\n"
+        "signature=\"XSDT\", length=68 → Count() = (68-36)/8 = 4",
+        ha="center", va="center", fontsize=7.55, fontweight="bold", color="#311B92", linespacing=1.35,
+    )
+
+    xsdt_entries = [
+        (5.05, "entry[0] (+36): 0x07FE3000", "#ECEFF1", "#607D8B", "#37474F"),
+        (3.85, "entry[1] (+44): 0x07FE4000", "#ECEFF1", "#607D8B", "#37474F"),
+        (2.65, "entry[2] (+52): 0x07FE5000 ★MATCH", "#C8E6C9", "#2E7D32", "#1B5E20"),
+        (1.45, "entry[3] (+60): 0x07FE6000 (break前)", "#ECEFF1", "#607D8B", "#37474F"),
+    ]
+    for y_box, txt, fc, ec, tc in xsdt_entries:
+        ax_chain.add_patch(FancyBboxPatch((5.75, y_box), 5.7, 0.95, boxstyle="round,pad=0.03", facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_chain.text(8.6, y_box + 0.47, txt, ha="center", va="center", fontsize=7.55, fontweight="bold", color=tc)
+
+    # Child ACPI tables on right
+    child_tables = [
+        (7.25, "APIC (MADT, 72B @ 0x07FE3000)", "i=0: IsValid(\"FACP\") -> false (kDebug)", "#FFF3E0", "#EF6C00", "#BF360C"),
+        (5.25, "MCFG (60B @ 0x07FE4000)", "i=1: IsValid(\"FACP\") -> false (kDebug)", "#FFF3E0", "#EF6C00", "#BF360C"),
+        (2.75, "FACP (FADT, 276B @ 0x07FE5000)", "i=2: IsValid(\"FACP\") -> TRUE! fadt=&entry; break", "#E8F5E9", "#2E7D32", "#1B5E20"),
+        (0.75, "HPET (56B @ 0x07FE6000)", "i=3: break により走査スキップ", "#ECEFF1", "#78909C", "#455A64"),
+    ]
+    for y_tbl, title, sub, fc, ec, tc in child_tables:
+        ax_chain.add_patch(FancyBboxPatch((13.3, y_tbl), 6.3, 1.65, boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax_chain.text(16.45, y_tbl + 1.15, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        ax_chain.text(16.45, y_tbl + 0.48, sub, ha="center", va="center", fontsize=7.35, color="#212121")
+
+    # Arrows: RSDP -> XSDT, XSDT entries -> Child tables
+    ax_chain.annotate("", xy=(5.45, 7.30), xytext=(4.45, 5.20), arrowprops=dict(arrowstyle="->", lw=2.2, color="#1565C0"))
+    for (y_e, _t, _fc, ec, _tc), (y_c, _tt, _sb, _cfc, _cec, _ctc) in zip(xsdt_entries, child_tables):
+        ax_chain.annotate("", xy=(13.25, y_c + 0.82), xytext=(11.50, y_e + 0.47), arrowprops=dict(arrowstyle="->", lw=1.8, color=ec))
+
+    # Bottom-Left: 36B DescriptionHeader & Packed vs Unpacked XSDT alignment trap
+    ax_hdr = fig.add_subplot(gs[1, 0])
+    ax_hdr.set_xlim(0, 10)
+    ax_hdr.set_ylim(0, 10)
+    ax_hdr.axis("off")
+    ax_hdr.set_title("2. `DescriptionHeader` (36B) と XSDT 非整列 (36 % 8 == 4) の罠", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    ax_hdr.add_patch(FancyBboxPatch((0.2, 6.20), 9.6, 3.35, boxstyle="round,pad=0.06", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6))
+    ax_hdr.text(0.45, 9.15, "[OK] `DescriptionHeader` (36B) + `&this->header + 1` ポインタ算術", fontsize=8.45, fontweight="bold", color="#1B5E20")
+    ax_hdr.text(
+        0.45, 7.55,
+        "• `signature[4]` (0..3), `length` (4..7), `revision` (8), `checksum` (9),\n"
+        "  `oem_id[6]` (10..15), `oem_table_id[8]` (16..23), `oem_rev/creator` (24..35)\n"
+        "• `&this->header + 1` は +sizeof(DescriptionHeader) = +36B 正確に進む!",
+        fontsize=7.45, color="#212121", va="center", linespacing=1.42,
+    )
+
+    ax_hdr.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 5.45, boxstyle="round,pad=0.06", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.6))
+    ax_hdr.text(0.45, 5.40, "[NG] `XSDT` で `__attribute__((packed))` を忘れた場合", fontsize=8.45, fontweight="bold", color="#B71C1C")
+    ax_hdr.text(
+        0.45, 2.85,
+        "• `struct UnpackedXsdt { DescriptionHeader h; uint64_t entries[1]; };`\n"
+        "• `uint64_t` は 8 バイト境界要求だが `sizeof(DescriptionHeader) == 36` (36%8==4)!\n"
+        "• コンパイラが [36..39] に 4B 暗黙パディングを挿入し `entries[0]` が +40 へズレる!\n"
+        "• 注意: ホスト側 UBSan (-fsanitize=undefined) では 4B 境界の `uint64_t*`\n"
+        "  直接参照が未整列警告になるため、ホスト検証では `std::memcpy` で安全ロード",
+        fontsize=7.35, color="#212121", va="center", linespacing=1.40,
+    )
+
+    # Bottom-Right: Signature mismatch catalog & osbook_day12a diff
+    ax_sig = fig.add_subplot(gs[1, 1])
+    ax_sig.set_xlim(0, 10)
+    ax_sig.set_ylim(0, 10)
+    ax_sig.axis("off")
+    ax_sig.set_title("3. 歴史的シグネチャ命名ギャップと `osbook_day12a` 差分 (+85/-0)", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    ax_sig.add_patch(FancyBboxPatch((0.2, 4.65), 9.6, 4.90, boxstyle="round,pad=0.06", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.6))
+    ax_sig.text(0.45, 9.15, "なぜ FADT のシグネチャは \"FADT\" ではなく \"FACP\" なのか？", fontsize=8.45, fontweight="bold", color="#E65100")
+    ax_sig.text(
+        0.45, 6.80,
+        "• ACPI 1.0 初期ドラフトでは FADT が FACP (Fixed ACPI Control Table) と\n"
+        "  呼ばれていた歴史的経緯から、正式名称改定後も互換性のため \"FACP\" が維持!\n"
+        "• 同様に MADT (Multiple APIC Description Table) のシグネチャも \"APIC\"!\n"
+        "• 罠: `entry.IsValid(\"FADT\")` と書くと永遠に見つからず `exit(1)` で停止!",
+        fontsize=7.45, color="#212121", va="center", linespacing=1.42,
+    )
+
+    ax_sig.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 3.90, boxstyle="round,pad=0.06", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6))
+    ax_sig.text(0.45, 3.85, "`osbook_day11e` → `osbook_day12a` 変更差分 (全2ファイル +85 / -0 行)", fontsize=8.45, fontweight="bold", color="#0D47A1")
+    ax_sig.text(
+        0.45, 2.00,
+        "• `kernel/acpi.hpp` (+38 / -0): DescriptionHeader, XSDT, FADT, extern const FADT* fadt\n"
+        "• `kernel/acpi.cpp` (+47 / -0): IsValid(), XSDT::operator[]/Count(), Initialize() 拡張\n"
+        "• `kernel/main.cpp` 変更なし: 既に `acpi::Initialize(acpi_table)` を呼出済み!",
+        fontsize=7.45, color="#212121", va="center", linespacing=1.45,
+    )
+
+    plt.suptitle(
+        "第12章 12.1 ACPI テーブル探索機構: RSDP → XSDT → FADT (\"FACP\") (`osbook_day12a`)",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_02_fadt_276byte_layout_and_flags(
+    output_path: str | Path = "12/result/fig12_02_fadt_276byte_layout_and_flags.png",
+) -> Path:
+    """Generate Fig 12.2: 276-byte FADT byte map, flags Bit 8 (TMR_VAL_EXT), and const FADT* (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 8.9))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.02], height_ratios=[1.08, 1.02], hspace=0.40, wspace=0.22)
+
+    # Top panel (full width): 276-byte FADT byte map (proportional visual scale with highlighted target fields)
+    ax_map = fig.add_subplot(gs[0, :])
+    ax_map.set_xlim(0, 22)
+    ax_map.set_ylim(0, 10)
+    ax_map.axis("off")
+    ax_map.set_title(
+        "1. `struct FADT` 276 バイト完全メモリレイアウト (`__attribute__((packed))`, ACPI 5.0/6.x 準拠)",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    fadt_blocks = [
+        (0.2, 3.6, "#BBDEFB", "#1565C0", "header (36B)\n[0..35]", "DescriptionHeader\nsig=\"FACP\", len=276"),
+        (3.9, 3.4, "#ECEFF1", "#607D8B", "reserved1 (40B)\n[36..75]", "76 - sizeof(header)\n= 40 bytes スキップ"),
+        (7.4, 2.7, "#FFE0B2", "#E65100", "pm_tmr_blk (4B)\n[76..79] ★", "uint32_t\nPMIO ポート (0x0608)"),
+        (10.2, 3.0, "#ECEFF1", "#607D8B", "reserved2 (32B)\n[80..111]", "112 - 80\n= 32 bytes スキップ"),
+        (13.3, 2.7, "#C8E6C9", "#2E7D32", "flags (4B)\n[112..115] ★", "uint32_t\nBit 8: TMR_VAL_EXT"),
+        (16.1, 5.7, "#F3E5F5", "#6A1B9A", "reserved3 (160B)\n[116..275]", "276 - 116 = 160 bytes\n(X_PM_TMR_BLK / Reset 等)"),
+    ]
+    for x0, w0, fc, ec, top_lbl, bot_lbl in fadt_blocks:
+        ax_map.add_patch(FancyBboxPatch((x0, 3.8), w0, 4.6, boxstyle="round,pad=0.05", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax_map.text(x0 + w0 / 2.0, 7.10, top_lbl, ha="center", va="center", fontsize=8.0, fontweight="bold", color="#1A237E")
+        ax_map.text(x0 + w0 / 2.0, 5.05, bot_lbl, ha="center", va="center", fontsize=7.45, color="#212121")
+
+    # Offset calculation callout strip
+    ax_map.add_patch(FancyBboxPatch((0.2, 0.55), 21.6, 2.65, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_map.text(
+        11.0, 1.88,
+        "オフセット導出公式:  header[0..35] (36B)  +  reserved1[36..75] (76 - 36 = 40B)  →  pm_tmr_blk @ 76..79 (4B, end=80)\n"
+        "                    +  reserved2[80..111] (112 - 80 = 32B)  →  flags @ 112..115 (4B, end=116)  +  reserved3[116..275] (276 - 116 = 160B)  =  合計 276 バイト\n"
+        "※ ACPI 1.0 FADT (116B) や ACPI 2.0 (244B) でも `pm_tmr_blk`(76) と `flags`(112) は先頭 116B 以内に存在するため全世代で安全参照可能!",
+        ha="center", va="center", fontsize=7.65, fontweight="bold", color="#37474F", linespacing=1.48,
+    )
+
+    # Bottom-Left: flags Bit 8 (TMR_VAL_EXT) 24-bit vs 32-bit roll-over comparison
+    ax_flg = fig.add_subplot(gs[1, 0])
+    modes = ["TMR_VAL_EXT = 0\n(標準 24-bit カウンタ)", "TMR_VAL_EXT = 1\n(拡張 32-bit カウンタ)"]
+    wrap_secs = [float(1 << 24) / 3_579_545.0, float(1 << 32) / 3_579_545.0]
+    ax_flg.bar(modes, [wrap_secs[0], wrap_secs[1]], color=["#1565C0", "#2E7D32"], edgecolor="#263238", width=0.36)
+    ax_flg.set_yscale("log")
+    ax_flg.set_xlim(-0.55, 1.55)
+    ax_flg.set_ylim(1.0, 9500.0)
+    ax_flg.set_ylabel("カウンタ1周時間 [秒] (対数スケール, 3.579545 MHz)", fontsize=8.5, fontweight="bold")
+    ax_flg.set_title("2. `flags` Bit 8 (`(flags >> 8) & 1`) による PM タイマ幅と 1 周周期", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    ax_flg.text(0, wrap_secs[0] * 1.30, f"0x00FFFFFF\n{wrap_secs[0]:.3f} 秒\n(QEMU 等は要注意!)", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color="#0D47A1")
+    ax_flg.text(1, wrap_secs[1] * 1.25, f"0xFFFFFFFF\n{wrap_secs[1]:.2f} 秒 (約20分)", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color="#1B5E20")
+
+    ax_flg.text(
+        0.14, 380.0,
+        "次節 12.2 (`WaitMilliseconds`) への直結ポイント:\n"
+        "24bit 時は約 4.69 秒で 0 に折り返すため、`end &= 0x00ffffffu` と\n"
+        "`if (end < start)` によるオーバーフロー待機が必須になる!",
+        ha="center", va="center", fontsize=7.4, fontweight="bold", color="#4A148C",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#F3E5F5", edgecolor="#7B1FA2", lw=1.4),
+    )
+
+    # Bottom-Right: C++ const FADT* fadt Pointer Semantics
+    ax_ptr = fig.add_subplot(gs[1, 1])
+    ax_ptr.set_xlim(0, 10)
+    ax_ptr.set_ylim(0, 10)
+    ax_ptr.axis("off")
+    ax_ptr.set_title("3. `extern const FADT* fadt;` の `const` 修飾と型安全性", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    ptr_cards = [
+        (6.75, 2.80, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "[MikanOS 採用] `const FADT* fadt;` (Pointer to const FADT)",
+         "• ポインタ自体 `fadt` は書換可 → `Initialize()` で `fadt = &entry` 代入 OK!\n"
+         "• 指し先 `*fadt` は読み取り専用 → ファームウェア領域の誤破壊をコンパイル拒否!"),
+        (3.55, 2.80, "#FFEBEE", "#C62828", "#B71C1C",
+         "[NG 例 1] `FADT* const fadt;` (Const pointer to mutable FADT)",
+         "• ポインタ `fadt` 自体が定数になるため `Initialize()` で代入できずコンパイル不可!\n"
+         "• 指し先 `*fadt` の書き換えも防げない。"),
+        (0.35, 2.80, "#FFF3E0", "#EF6C00", "#BF360C",
+         "[NG 例 2] `const FADT* const fadt;` (Const pointer to const FADT)",
+         "• 両方定数。グローバル変数初期化時に値が必要になり、\n"
+         "  実行時の XSDT 探索結果を後から格納できなくなる!"),
+    ]
+    for y0, h0, fc, ec, tc, title, body in ptr_cards:
+        ax_ptr.add_patch(FancyBboxPatch((0.2, y0), 9.6, h0, boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_ptr.text(0.45, y0 + h0 - 0.50, title, fontsize=8.2, fontweight="bold", color=tc)
+        ax_ptr.text(0.45, y0 + 0.95, body, fontsize=7.4, color="#212121", va="center", linespacing=1.40)
+
+    plt.suptitle(
+        "第12章 12.1 276 バイト `FADT` 構造体・`flags` Bit 8 (`TMR_VAL_EXT`)・`const FADT*` 型設計",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_03_xsdt_scan_trace_and_day12a_faults(
+    output_path: str | Path = "12/result/fig12_03_xsdt_scan_trace_and_day12a_faults.png",
+) -> Path:
+    """Generate Fig 12.3: Variable-length checksum trace, 6 fault injections, and day12a screen/log sim (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 9.0))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.08], height_ratios=[1.0, 1.05], hspace=0.42, wspace=0.22)
+
+    arena_ok = AcpiTableArenaSim(pm_tmr_blk=0x0608, pm_timer_32bit=False)
+    xsdt_tr = DescriptionHeaderSim.cumulative_mod256_trace(arena_ok.xsdt.raw)
+    fadt_ok_raw = bytearray(arena_ok.tables[arena_ok.addrs["FACP"]])
+    fadt_bad_raw = bytearray(fadt_ok_raw)
+    fadt_bad_raw[76] ^= 0x04  # Corrupt pm_tmr_blk!
+
+    fadt_tr_ok = DescriptionHeaderSim.cumulative_mod256_trace(fadt_ok_raw)
+    fadt_tr_bad = DescriptionHeaderSim.cumulative_mod256_trace(fadt_bad_raw)
+
+    # Top-Left: Variable-length checksum trace (XSDT 68B vs FADT 276B)
+    ax_tr = fig.add_subplot(gs[0, 0])
+    ax_tr.plot(np.arange(len(fadt_tr_ok)), fadt_tr_ok, lw=1.9, color="#1565C0", label="正常 FADT (276B): byte 275 で sum == 0 (mod 256)")
+    ax_tr.plot(np.arange(len(fadt_tr_bad)), fadt_tr_bad, lw=1.7, ls="--", color="#C62828", label="破損 FADT (`pm_tmr_blk` 1bit反転): byte 275 で sum == 4 (!=0)")
+    ax_tr.plot(np.arange(len(xsdt_tr)), xsdt_tr, lw=1.8, ls=":", color="#2E7D32", label="正常 XSDT (68B): byte 67 で sum == 0 (mod 256)")
+    ax_tr.scatter([67, 275], [0, 0], s=85, color="#2E7D32", zorder=6)
+    ax_tr.scatter([275], [int(fadt_tr_bad[-1])], s=95, marker="X", color="#C62828", zorder=7)
+    ax_tr.axvline(67, color="#2E7D32", ls=":", lw=1.2)
+    ax_tr.axvline(275, color="#1565C0", ls=":", lw=1.2)
+    ax_tr.annotate(
+        "byte 67 (XSDT終端)\nsum == 0",
+        xy=(67, 0), xytext=(82, 55),
+        fontsize=7.35, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+    ax_tr.annotate(
+        f"byte 275 (FADT終端)\nsum == {int(fadt_tr_bad[-1])} で検出!",
+        xy=(275, int(fadt_tr_bad[-1])), xytext=(180, 95),
+        fontsize=7.35, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"),
+    )
+    ax_tr.set_xlim(-3, 282)
+    ax_tr.set_ylim(-15, 345)
+    ax_tr.set_xlabel("テーブル先頭からのバイトオフセット (可変長 `this->length` 全体)", fontsize=8.5, fontweight="bold")
+    ax_tr.set_ylabel("累積バイト和 mod 256", fontsize=8.6, fontweight="bold")
+    ax_tr.set_title("1. 可変長 `DescriptionHeader::IsValid()` 累積チェックサム軌跡", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_tr.legend(loc="upper left", fontsize=7.0, framealpha=0.95)
+
+    # Bottom-Left: 6 Fault Injections Matrix
+    ax_mat = fig.add_subplot(gs[1, 0])
+    ax_mat.axis("off")
+    ax_mat.set_title("2. `acpi::Initialize()` 探索 & Fault Injection マトリクス (全6ケース)", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    scenarios: list[tuple[str, AcpiTableArenaSim]] = []
+
+    a0 = AcpiTableArenaSim()
+    scenarios.append(("1. 正常ブート (FACP idx=2)", a0))
+
+    a1 = AcpiTableArenaSim()
+    a1.rsdp.raw[25] ^= 0x10
+    scenarios.append(("2. RSDP チェックサム破損", a1))
+
+    a2 = AcpiTableArenaSim()
+    a2.tables[a2.addrs["XSDT"]][0:4] = b"RSDT"
+    # fix checksum so signature check isolates failure
+    s2 = int(np.sum(np.frombuffer(a2.tables[a2.addrs["XSDT"]], dtype=np.uint8))) & 0xFF
+    a2.tables[a2.addrs["XSDT"]][9] = (a2.tables[a2.addrs["XSDT"]][9] - s2) & 0xFF
+    scenarios.append(("3. XSDT シグネチャ不正", a2))
+
+    a3 = AcpiTableArenaSim()
+    a3.tables[a3.addrs["XSDT"]][40] ^= 0x01
+    scenarios.append(("4. XSDT チェックサム破損", a3))
+
+    a4 = AcpiTableArenaSim(fadt_signature=b"FADT")
+    scenarios.append(("5. 誤って 'FADT' で検索", a4))
+
+    a5 = AcpiTableArenaSim()
+    a5.tables[a5.addrs["FACP"]][76] ^= 0x04
+    scenarios.append(("6. 'FACP' チェックサム破損", a5))
+
+    col_labels = ["テストシナリオ", "RSDP", "XSDT", "走査数", "結果 (`fadt`)"]
+    rows = []
+    cell_cols = []
+    for label, ar in scenarios:
+        res = MikanOSDay12aSim(ar).run()
+        r_ok = "OK" if res["halted_at"] != "RSDP_INVALID" else "NG"
+        x_ok = "-" if r_ok == "NG" else ("OK" if res["halted_at"] != "XSDT_INVALID" else "NG")
+        scanned = str(len(res["scan_trace"]))
+        outcome = f"0x{res['pm_tmr_blk']:04x}" if res["boot_ok"] else res["error_log"]
+        rows.append([label, r_ok, x_ok, scanned, outcome])
+
+        rc = ["#ECEFF1"]
+        rc.append("#E8F5E9" if r_ok == "OK" else "#FFCDD2")
+        rc.append("#F5F5F5" if x_ok == "-" else ("#E8F5E9" if x_ok == "OK" else "#FFCDD2"))
+        rc.append("#E3F2FD")
+        rc.append("#C8E6C9" if res["boot_ok"] else "#FFCDD2")
+        cell_cols.append(rc)
+
+    tbl = ax_mat.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellColours=cell_cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.34, 0.11, 0.11, 0.12, 0.32],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.45)
+    tbl.scale(1.0, 1.85)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c in (0, 4):
+            cell.get_text().set_fontweight("bold")
+
+    # Right panel: MikanOS day12a Boot FrameBuffer + Log behavior
+    ax_fb = fig.add_subplot(gs[:, 1])
+    rep_ok = MikanOSDay12aSim(AcpiTableArenaSim()).run()
+    d_rep = MikanOSDay11dSim().run(total_ticks=720)
+
+    w, h = 640, 400
+    fb = FrameBufferSimulator(width=w, height=h)
+    fb.fill_rectangle(0, 0, w, h - 50, (45, 118, 237))
+    fb.fill_rectangle(0, h - 50, w, 50, (1, 8, 17))
+    fb.fill_rectangle(0, h - 50, w // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, h - 40, 30, 30, (160, 160, 160))
+
+    for row_idx, line in enumerate(d_rep["console_lines"][:10]):
+        _draw_mikan_text(fb.buffer, 0, row_idx * 16, line, (255, 255, 255))
+
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            if ch == "@":
+                col = (0, 0, 0)
+            elif ch == "$":
+                col = (132, 132, 132)
+            elif ch == ":":
+                col = (198, 198, 198)
+            else:
+                col = (255, 255, 255)
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, d_rep["displayed_str"], (0, 0, 0))
+
+    mx, my = 200, 220
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("3. MikanOS `osbook_day12a` 実行画面 & `kDebug`/`kError` ログ出力挙動", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        f"[正常発見: fadt @ 0x{rep_ok['fadt_addr']:08X}]\n"
+        f"pm_tmr_blk=0x{rep_ok['pm_tmr_blk']:04X}, {rep_ok['pm_timer_bits']}bitモード取得完了\n"
+        "SetLogLevel(kWarn) のため無言でタイマ処理へ!",
+        xy=(405, 98), xytext=(255, 42),
+        fontsize=7.5, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+    ax_fb.text(
+        310, 285,
+        "[SetLogLevel(kDebug) 時のコンソールログ例]\n"
+        "  invalid signature: APIC   (i=0: skip)\n"
+        "  invalid signature: MCFG   (i=1: skip)\n"
+        "  (i=2: 'FACP' IsValid == true -> break!)\n"
+        "[異常時 (kError)]: `XSDT is not valid` /\n"
+        "  `FADT is not found` -> `exit(1)` で停止",
+        fontsize=7.4, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.4),
+        va="center",
+    )
+
+    plt.suptitle(
+        "第12章 12.1 可変長テーブル検証・Fault Injection・MikanOS `osbook_day12a` 実行シミュレーション",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_01_acpi_pointer_chain_and_xsdt_layout = generate_ch12_01_acpi_pointer_chain_and_xsdt_layout
+plot_fig12_02_fadt_276byte_layout_and_flags = generate_ch12_02_fadt_276byte_layout_and_flags
+plot_fig12_03_xsdt_scan_trace_and_day12a_faults = generate_ch12_03_xsdt_scan_trace_and_day12a_faults

@@ -296,6 +296,10 @@ add_test(NAME test_ch11_acpi_rsdp COMMAND ch11_acpi_rsdp)
 add_executable(ch11_os_chapter11_exercises src/ch11/os_chapter11_exercises.cpp)
 add_test(NAME test_ch11_os_chapter11_exercises COMMAND ch11_os_chapter11_exercises --test)
 
+# Chapter 12
+add_executable(ch12_locating_acpi_fadt src/ch12/os_chapter12_fadt.cpp)
+add_test(NAME test_ch12_locating_acpi_fadt COMMAND ch12_locating_acpi_fadt)
+
 
 
 

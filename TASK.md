@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第11章 演習問題 (`11/11_Exercises.ipynb`) (Issue #94)
+- **直前完了タスク**: 第12章 12.1 FADTを探す (`osbook_day12a`) (`12/12.1_Locating_ACPI_FADT.ipynb`) (Issue #95)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -32,7 +32,7 @@
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `new`演算子とヒープ、`Layer`と`LayerManager`、TSC時間計測と差分描画最適化 | あり | 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、ダブルバッファリング（`ShadowBuffer`）によるチラつき解消、ドラッグ移動 | あり | 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
-| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス | あり | 未着手 (0/7) |
+| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス | あり | 進行中 (1/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **93 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **94 / 228 ユニット完了** |
 
 ---
 
@@ -267,8 +267,8 @@
   - 第11章全5節＋コラム11.1総合演習：13段階初期化DAG・`deque(32)`罠・`Mouse` `shared_ptr`寿命、LVT Timer `0x00020041`/DCR `0b1011`・EOI忘れデッドロック、256倍細粒度化・`sti;hlt` Interrupt Shadow・`volatile` LICM防止、Min-Heap反転 `operator<`・番兵 `ULONG_MAX`・24B `Message`・ゼロドリフト再登録、3.579545MHz ACPI PM・UEFI GUID探索・36B `RSDP` 20B/36Bチェックサム、C++20/ASan/UBSan検証・10問自己採点テスト・5軸レーダーチャート
 
 ### 第12章 キー入力 (`12/`)
-- [ ] **12.1 FADTを探す (`osbook_day12a`)** (`12/12.1_Locating_ACPI_FADT.ipynb`)
-  - XSDT からのシグネチャ `"FACP"`（FADT）探索と PM タイマ I/O ポートアドレス取得
+- [x] **12.1 FADTを探す (`osbook_day12a`)** (`12/12.1_Locating_ACPI_FADT.ipynb`) (Issue #95)
+  - `osbook_day11e` → `osbook_day12a` 差分（`kernel/acpi.hpp` +38 / `kernel/acpi.cpp` +47）、36B `DescriptionHeader` (`strncmp(..., 4)`・`%.4s`・可変長 `SumBytes`)、`XSDT` 走査 (`Count()=(length-36)/8`、`&header+1` +36B 非整列オフセット `36%8==4` と UBSan 回避 `std::memcpy`)、276B `FADT`（歴史的署名 `"FACP"`・`pm_tmr_blk` @ +76・`flags` @ +112 `TMR_VAL_EXT` Bit 8・`extern const FADT* fadt`）、6大 Fault Injection を C++20/ASan/UBSan・Python・300 DPI 図版 3 枚で検証完了
 - [ ] **12.2 ACPI PMタイマを使う (`osbook_day12b`)** (`12/12.2_Calibrating_LAPIC_Timer_with_ACPI_PM.ipynb`)
   - 3.579545MHz 固定周波数の ACPI PM タイマ（24bit/32bit）を用いた Local APIC タイマ周波数の実測較正
 - [ ] **12.3 USBキーボードドライバ (`osbook_day12c`)** (`12/12.3_USB_HID_Keyboard_Driver.ipynb`)

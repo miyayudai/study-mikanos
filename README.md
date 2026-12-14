@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-741%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-40.8%25%20(93%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-750%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-41.2%25%20(94%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -99,7 +99,7 @@ cmake --build build
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `sbrk`と`new`、`LayerManager`、差分再描画・スクロール高速化 | [`9_Exercises.ipynb`](9/9_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス | `12_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
+| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス | `12_Exercises.ipynb` | `[-]` 進行中 (1/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
@@ -276,6 +276,12 @@ cmake --build build
 | [`11.4_Priority_Queue_TimerManager.ipynb`](11/11.4_Priority_Queue_TimerManager.ipynb) | 11.4 複数のタイマとタイムアウト通知（`osbook_day11d`・`Timer`クラスと反転 `operator<` Min-Heap数理・番兵 `ULONG_MAX` による空チェック排除・`Message::kTimerTimeout` 24Bタグ付き共用体・`while(true)` 同刻全消化と Use-After-Pop 防止・再入/動的確保保護・`timeout+100` ゼロドリフト周期再登録・C++20/Python検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.4_Priority_Queue_TimerManager.ipynb) |
 | [`11.5_ACPI_Tables_and_RSDP_Validation.ipynb`](11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb) | 11.5 ACPI PMタイマとRSDP（`osbook_day11e`・LAPIC周波数環境差と 3.579545 MHz ACPI PMタイマの必然性・UEFI `ConfigurationTable` での `gEfiAcpiTableGuid` 探索と `RDX` ABI橋渡し・36Bパック済み `RSDP` と40B末尾パディング罠・`SumBytes<T>`/`SumBytes<uint8_t>` 特殊化と20B/36B二重チェックサム・Fault Injection・C++20/ASan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11.5_ACPI_Tables_and_RSDP_Validation.ipynb) |
 | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | 第11章 演習問題（タイマとACPI総合演習・13段階DAGと`deque(32)`罠・LVT/DCR/EOIデッドロック・`sti;hlt`と`volatile`・Min-Heap番兵とゼロドリフト・3.579545MHz ACPI PMと36B `RSDP`チェックサム・C++20/ASan単体検証・10問自己採点テスト・5軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/11/11_Exercises.ipynb) |
+
+### 第12章 キー入力 (`12/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`12.1_Locating_ACPI_FADT.ipynb`](12/12.1_Locating_ACPI_FADT.ipynb) | 12.1 FADTを探す（`osbook_day12a`・`RSDP→XSDT→FADT` 3段ポインタ連鎖・36B `DescriptionHeader` と `strncmp(...,4)`/`%.4s`/可変長チェックサム・`XSDT::Count()=(length-36)/8` と `&header+1` +36B 非整列(`36%8==4`)/UBSan対策 `std::memcpy`・歴史的署名 `"FACP"` 由来・276B `FADT` (`pm_tmr_blk` @ +76, `flags` Bit 8 `TMR_VAL_EXT` 24bit vs 32bit, `const FADT*`)・6大 Fault Injection・C++20/ASan/UBSan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.1_Locating_ACPI_FADT.ipynb) |
 
 
 
