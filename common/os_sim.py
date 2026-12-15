@@ -49529,3 +49529,831 @@ def generate_ch12_09_day12c_typing_console_framebuffer_sim(
 plot_fig12_07_usb_hid_boot_report_and_diff_detection = generate_ch12_07_usb_hid_boot_report_and_diff_detection
 plot_fig12_08_hid_usage_table_and_message_layout = generate_ch12_08_hid_usage_table_and_message_layout
 plot_fig12_09_day12c_typing_console_framebuffer_sim = generate_ch12_09_day12c_typing_console_framebuffer_sim
+
+
+# =============================================================================
+# Chapter 12.4: Modifier Keys (`osbook_day12d`)
+# =============================================================================
+
+
+class Chapter12_4DiffCatalog:
+    """Exact diff telemetry between `osbook_day12c` and `osbook_day12d`."""
+
+    FROM_TAG = "osbook_day12c"
+    TO_TAG = "osbook_day12d"
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/keyboard.cpp",
+            "added": 37,
+            "deleted": 2,
+            "tag_added": 4,
+            "category": "keyboard_impl",
+            "summary": "`keycode_map_shifted[256]` と `kLControlBitMask`〜`kRGUIBitMask` 追加、`default_observer(modifier, keycode)` 拡張",
+        },
+        {
+            "file": "kernel/message.hpp",
+            "added": 1,
+            "deleted": 0,
+            "tag_added": 0,
+            "category": "message_ipc",
+            "summary": "`Message::arg.keyboard` 先頭に `uint8_t modifier;` を追加（24B サイズ不変）",
+        },
+        {
+            "file": "kernel/usb/classdriver/keyboard.cpp",
+            "added": 9,
+            "deleted": 5,
+            "tag_added": 4,
+            "category": "usb_driver_impl",
+            "summary": "`prev_buf.begin() + 2` へ修正、`NotifyKeyPush(Buffer()[0], key)` 化、`SubscribeKeyPush(ObserverType)` 統一",
+        },
+        {
+            "file": "kernel/usb/classdriver/keyboard.hpp",
+            "added": 4,
+            "deleted": 2,
+            "tag_added": 2,
+            "category": "usb_driver_api",
+            "summary": "`ObserverType` と `NotifyKeyPush` を `(uint8_t modifier, uint8_t keycode)` 引数へ拡張",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return exact file count and added/deleted/net line totals for `day12c -> day12d`."""
+        total_added = sum(d["added"] for d in cls.FILE_DELTAS)
+        total_deleted = sum(d["deleted"] for d in cls.FILE_DELTAS)
+        tag_added = sum(d["tag_added"] for d in cls.FILE_DELTAS)
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+            "net_delta": total_added - total_deleted,
+            "tag_added": tag_added,
+            "functional_added": total_added - tag_added,
+        }
+
+
+def _build_day12d_keycode_map_shifted() -> tuple[int, ...]:
+    """Construct exact 256-entry `keycode_map_shifted` from `osbook_day12d:kernel/keyboard.cpp`."""
+    table = [0] * 256
+    explicit_prefix: list[int] = [
+        0, 0, 0, 0, ord("A"), ord("B"), ord("C"), ord("D"),                    # 0..7
+        ord("E"), ord("F"), ord("G"), ord("H"), ord("I"), ord("J"), ord("K"), ord("L"),  # 8..15
+        ord("M"), ord("N"), ord("O"), ord("P"), ord("Q"), ord("R"), ord("S"), ord("T"),  # 16..23
+        ord("U"), ord("V"), ord("W"), ord("X"), ord("Y"), ord("Z"), ord("!"), ord("@"),  # 24..31
+        ord("#"), ord("$"), ord("%"), ord("^"), ord("&"), ord("*"), ord("("), ord(")"),  # 32..39
+        ord("\n"), ord("\b"), 0x08, ord("\t"), ord(" "), ord("_"), ord("+"), ord("{"),   # 40..47
+        ord("}"), ord("|"), ord("~"), ord(":"), ord('"'), ord("~"), ord("<"), ord(">"),  # 48..55
+        ord("?"), 0, 0, 0, 0, 0, 0, 0,                                         # 56..63
+        0, 0, 0, 0, 0, 0, 0, 0,                                                # 64..71
+        0, 0, 0, 0, 0, 0, 0, 0,                                                # 72..79
+        0, 0, 0, 0, ord("/"), ord("*"), ord("-"), ord("+"),                    # 80..87
+        ord("\n"), ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6"), ord("7"), # 88..95
+        ord("8"), ord("9"), ord("0"), ord("."), ord("\\"), 0, 0, ord("="),     # 96..103
+    ]
+    for idx, val in enumerate(explicit_prefix):
+        table[idx] = val
+    return tuple(table)
+
+
+KEYCODE_MAP_SHIFTED_DAY12D: tuple[int, ...] = _build_day12d_keycode_map_shifted()
+
+
+class ModifierBitMaskCatalog:
+    """USB HID Boot Byte 0 modifier bitmask constants from `osbook_day12d:kernel/keyboard.cpp`."""
+
+    K_LCONTROL: ClassVar[int] = 0b00000001
+    K_LSHIFT: ClassVar[int] = 0b00000010
+    K_LALT: ClassVar[int] = 0b00000100
+    K_LGUI: ClassVar[int] = 0b00001000
+    K_RCONTROL: ClassVar[int] = 0b00010000
+    K_RSHIFT: ClassVar[int] = 0b00100000
+    K_RALT: ClassVar[int] = 0b01000000
+    K_RGUI: ClassVar[int] = 0b10000000
+
+    SHIFT_MASK: ClassVar[int] = K_LSHIFT | K_RSHIFT
+    CTRL_MASK: ClassVar[int] = K_LCONTROL | K_RCONTROL
+    ALT_MASK: ClassVar[int] = K_LALT | K_RALT
+    GUI_MASK: ClassVar[int] = K_LGUI | K_RGUI
+
+    BIT_SPECS: ClassVar[tuple[dict[str, Any], ...]] = (
+        {"bit": 0, "mask": K_LCONTROL, "cpp_name": "kLControlBitMask", "short": "LCtrl", "usage_id": 0xE0},
+        {"bit": 1, "mask": K_LSHIFT,   "cpp_name": "kLShiftBitMask",   "short": "LShift", "usage_id": 0xE1},
+        {"bit": 2, "mask": K_LALT,     "cpp_name": "kLAltBitMask",     "short": "LAlt", "usage_id": 0xE2},
+        {"bit": 3, "mask": K_LGUI,     "cpp_name": "kLGUIBitMask",     "short": "LGUI", "usage_id": 0xE3},
+        {"bit": 4, "mask": K_RCONTROL, "cpp_name": "kRControlBitMask", "short": "RCtrl", "usage_id": 0xE4},
+        {"bit": 5, "mask": K_RSHIFT,   "cpp_name": "kRShiftBitMask",   "short": "RShift", "usage_id": 0xE5},
+        {"bit": 6, "mask": K_RALT,     "cpp_name": "kRAltBitMask",     "short": "RAlt", "usage_id": 0xE6},
+        {"bit": 7, "mask": K_RGUI,     "cpp_name": "kRGUIBitMask",     "short": "RGUI", "usage_id": 0xE7},
+    )
+
+    @classmethod
+    def _validate(cls, modifier: int) -> None:
+        if not (0 <= modifier <= 0xFF):
+            raise ValueError(f"modifier must be 0..255, got {modifier}")
+
+    @classmethod
+    def is_shift(cls, modifier: int) -> bool:
+        """Return True if Left Shift or Right Shift bit is set (`(modifier & 0x22) != 0`)."""
+        cls._validate(modifier)
+        return (modifier & cls.SHIFT_MASK) != 0
+
+    @classmethod
+    def is_ctrl(cls, modifier: int) -> bool:
+        """Return True if Left Control or Right Control bit is set (`(modifier & 0x11) != 0`)."""
+        cls._validate(modifier)
+        return (modifier & cls.CTRL_MASK) != 0
+
+    @classmethod
+    def is_alt(cls, modifier: int) -> bool:
+        """Return True if Left Alt or Right Alt bit is set (`(modifier & 0x44) != 0`)."""
+        cls._validate(modifier)
+        return (modifier & cls.ALT_MASK) != 0
+
+    @classmethod
+    def is_gui(cls, modifier: int) -> bool:
+        """Return True if Left GUI or Right GUI bit is set (`(modifier & 0x88) != 0`)."""
+        cls._validate(modifier)
+        return (modifier & cls.GUI_MASK) != 0
+
+    @classmethod
+    def decode_flags(cls, modifier: int) -> dict[str, Any]:
+        """Decode all individual and paired modifier flags for an 8-bit Byte 0 value."""
+        cls._validate(modifier)
+        active = [spec["short"] for spec in cls.BIT_SPECS if modifier & spec["mask"]]
+        return {
+            "modifier": modifier,
+            "binary": f"0b{modifier:08b}",
+            "active": active,
+            "shift": cls.is_shift(modifier),
+            "ctrl": cls.is_ctrl(modifier),
+            "alt": cls.is_alt(modifier),
+            "gui": cls.is_gui(modifier),
+        }
+
+    @classmethod
+    def colliding_usage_id(cls, modifier: int) -> dict[str, Any] | None:
+        """Return mapped key metadata if `modifier` numerically equals a valid HID Usage ID."""
+        cls._validate(modifier)
+        if KEYCODE_MAP_SHIFTED_DAY12D[modifier] == 0:
+            return None
+        return {
+            "modifier": modifier,
+            "usage_name": HidKeycodeMapper.HID_USAGE_NAMES.get(modifier, f"HID_0x{modifier:02X}"),
+            "unshifted_char": chr(KEYCODE_MAP_DAY12C[modifier]),
+            "shifted_char": chr(KEYCODE_MAP_SHIFTED_DAY12D[modifier]),
+        }
+
+
+class ShiftedKeycodeMapper:
+    """Shift-aware HID Usage ID -> ASCII mapper matching `osbook_day12d`."""
+
+    @classmethod
+    def translate(cls, modifier: int, keycode: int) -> dict[str, Any]:
+        """Translate `(modifier, keycode)` exactly like `InitializeKeyboard` in `day12d`."""
+        ModifierBitMaskCatalog._validate(modifier)
+        if not (0 <= keycode <= 0xFF):
+            raise ValueError(f"keycode must be 0..255, got {keycode}")
+
+        shift = ModifierBitMaskCatalog.is_shift(modifier)
+        unshifted_ascii = KEYCODE_MAP_DAY12C[keycode]
+        shifted_ascii = KEYCODE_MAP_SHIFTED_DAY12D[keycode]
+        ascii_val = shifted_ascii if shift else unshifted_ascii
+
+        # Conceptual upper-layer Ctrl translation (e.g., Ctrl+A=0x01 .. Ctrl+Z=0x1A)
+        ctrl = ModifierBitMaskCatalog.is_ctrl(modifier)
+        ctrl_code = (keycode - 0x03) if (ctrl and 0x04 <= keycode <= 0x1D) else 0
+
+        return {
+            "modifier": modifier,
+            "keycode": keycode,
+            "usage_name": HidKeycodeMapper.HID_USAGE_NAMES.get(keycode, f"HID_0x{keycode:02X}"),
+            "shift": shift,
+            "ctrl": ctrl,
+            "unshifted_ascii": unshifted_ascii,
+            "shifted_ascii": shifted_ascii,
+            "ascii_code": ascii_val,
+            "char": chr(ascii_val) if ascii_val != 0 else "",
+            "ctrl_code": ctrl_code,
+        }
+
+    @classmethod
+    def diff_summary(cls) -> dict[str, Any]:
+        """Compare `keycode_map[256]` and `keycode_map_shifted[256]` across all 256 indices."""
+        changed = [i for i in range(256) if KEYCODE_MAP_DAY12C[i] != KEYCODE_MAP_SHIFTED_DAY12D[i]]
+        invariant_nonzero = [
+            i for i in range(256)
+            if KEYCODE_MAP_DAY12C[i] != 0 and KEYCODE_MAP_DAY12C[i] == KEYCODE_MAP_SHIFTED_DAY12D[i]
+        ]
+        return {
+            "mapped_unshifted": sum(1 for v in KEYCODE_MAP_DAY12C if v != 0),
+            "mapped_shifted": sum(1 for v in KEYCODE_MAP_SHIFTED_DAY12D if v != 0),
+            "changed_count": len(changed),
+            "changed_letters": sum(1 for i in changed if 0x04 <= i <= 0x1D),
+            "changed_digits": sum(1 for i in changed if 0x1E <= i <= 0x27),
+            "changed_symbols": sum(1 for i in changed if 0x2D <= i <= 0x38),
+            "invariant_nonzero_count": len(invariant_nonzero),
+            "invariant_main_ctrl": sum(1 for i in invariant_nonzero if 0x28 <= i <= 0x2C),
+            "invariant_keypad_and_nonus": sum(1 for i in invariant_nonzero if i >= 0x54),
+        }
+
+
+class ModifierMessageLayoutAnalyzer:
+    """Analyze `struct Message` with `arg.keyboard.modifier` (`osbook_day12d`)."""
+
+    SIZEOF_MESSAGE = KeyMessageLayoutAnalyzer.SIZEOF_MESSAGE
+    ALIGNOF_MESSAGE = KeyMessageLayoutAnalyzer.ALIGNOF_MESSAGE
+
+    @classmethod
+    def layout_summary(cls) -> dict[str, Any]:
+        """Return exact x86-64 LP64 layout for `Message::kKeyPush` in `osbook_day12d`."""
+        base = KeyMessageLayoutAnalyzer.layout_summary()
+        return {
+            "sizeof": cls.SIZEOF_MESSAGE,
+            "alignof": cls.ALIGNOF_MESSAGE,
+            "enum_values": base["enum_values"],
+            "keyboard_struct_size": 3,
+            "keyboard_useful_bytes": 4 + 3,
+            "union_size_bytes": base["union_size_bytes"],
+            "keyboard_fields": [
+                {"name": "type (enum Type)", "offset": 0, "size": 4, "kind": "tag"},
+                {"name": "padding (align 8)", "offset": 4, "size": 4, "kind": "pad"},
+                {"name": "arg.keyboard.modifier (uint8_t)", "offset": 8, "size": 1, "kind": "payload"},
+                {"name": "arg.keyboard.keycode (uint8_t)", "offset": 9, "size": 1, "kind": "payload"},
+                {"name": "arg.keyboard.ascii (char)", "offset": 10, "size": 1, "kind": "payload"},
+                {"name": "union slack / tail padding", "offset": 11, "size": 13, "kind": "pad"},
+            ],
+        }
+
+
+class HIDKeyboardDriverDay12dSim(HIDKeyboardDriverSim):
+    """Simulator for `usb::HIDKeyboardDriver` in `osbook_day12d` (`(modifier, keycode)` + `begin() + 2`)."""
+
+    def __init__(self, interface_index: int = 0, ep_in_addr: int = 0x81) -> None:
+        super().__init__(interface_index=interface_index, ep_in_addr=ep_in_addr)
+        self._pair_observers: list[Callable[[int, int], None]] = []
+
+    def subscribe_key_push(self, observer: Callable[[int, int], None]) -> None:  # type: ignore[override]
+        """Register `(modifier, keycode)` observer callback (max 4 observers)."""
+        if len(self._pair_observers) >= self.MAX_OBSERVERS:
+            raise OverflowError("HIDKeyboardDriver supports at most 4 observers")
+        self._pair_observers.append(observer)
+
+    def observer_count(self) -> int:
+        """Return registered observer count."""
+        return len(self._pair_observers)
+
+    def on_interrupt_completed(
+        self,
+        report: HidBootKeyboardReport,
+        *,
+        bug_scan_from_byte0: bool = False,
+    ) -> dict[str, Any]:
+        """Process 8B report; uses `prev_buf.begin() + 2` by default (`day12d`) and notifies `(modifier, key)`."""
+        res = super().on_interrupt_completed(report, bug_scan_from_byte0=bug_scan_from_byte0)
+        events = [(report.modifier, key) for key in res["notified_keycodes"]]
+        for mod, key in events:
+            for obs in self._pair_observers:
+                obs(mod, key)
+        res["modifier"] = report.modifier
+        res["notified_events"] = events
+        res["observers_invoked"] = len(events) * len(self._pair_observers)
+        return res
+
+
+class MikanOSDay12dSim(MikanOSDay12cSim):
+    """End-to-end boot and Shift/modifier-aware keyboard echo simulator for `osbook_day12d`."""
+
+    def __init__(
+        self,
+        *,
+        init_order_bug: bool = False,
+        fix_begin_plus_2: bool = True,
+        start_tick: int = 210,
+    ) -> None:
+        super().__init__(
+            init_order_bug=init_order_bug,
+            bug_scan_from_byte0=not fix_begin_plus_2,
+            start_tick=start_tick,
+        )
+        self.fix_begin_plus_2 = fix_begin_plus_2
+        self.driver: HIDKeyboardDriverDay12dSim = HIDKeyboardDriverDay12dSim()
+
+    def _initialize_keyboard(self) -> None:
+        """Mirror `InitializeKeyboard(*main_queue)` in `osbook_day12d:kernel/keyboard.cpp`."""
+        def _observer(modifier: int, keycode: int) -> None:
+            info = ShiftedKeycodeMapper.translate(modifier, keycode)
+            self.main_queue.append(
+                {
+                    "type": "kKeyPush",
+                    "modifier": modifier,
+                    "keycode": keycode,
+                    "ascii": info["ascii_code"],
+                    "shift": info["shift"],
+                }
+            )
+
+        self.default_observer = _observer  # type: ignore[assignment]
+
+    def run_reports(self, reports: list[HidBootKeyboardReport]) -> dict[str, Any]:
+        """Run reports and collect console output plus exact delivered `Message::kKeyPush` payloads."""
+        res = super().run_reports(reports)
+        res["observer_count"] = self.driver.observer_count()
+        delivered = [
+            msg
+            for tr in res["trace"]
+            for msg in tr["messages_processed"]
+        ]
+        res["delivered_messages"] = delivered
+        return res
+
+
+def generate_ch12_10_modifier_bitmask_and_begin_plus2_fix(
+    output_path: str | Path = "12/result/fig12_10_modifier_bitmask_and_begin_plus2_fix.png",
+) -> Path:
+    """Generate Fig 12.10: day12d pipeline, Byte 0 modifier bitmasks, and begin()+2 collision fix (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.00, 1.12], height_ratios=[0.95, 1.15], hspace=0.38, wspace=0.20)
+
+    # Top panel: Pipeline + Diff summary
+    ax_top = fig.add_subplot(gs[0, :])
+    ax_top.set_xlim(0, 22)
+    ax_top.set_ylim(0, 10)
+    ax_top.axis("off")
+    ax_top.set_title(
+        "1. `osbook_day12c` → `osbook_day12d` `(modifier, keycode)` 伝搬パイプラインと全 4 ファイル差分",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    stages = [
+        (0.2, 4.1, "#FFEBEE", "#C62828", "#B71C1C",
+         "① 8B Boot レポート",
+         "Byte 0: modifier (8bit)\nByte 1: Reserved (0x00)\nBytes 2..7: Key[0..5]"),
+        (4.7, 4.7, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "② HIDKeyboardDriver",
+         "std::find(prev_buf.begin()+2,\n  prev_buf.end(), key) へ修正!\nNotifyKeyPush(Buffer()[0], key)"),
+        (9.8, 4.3, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "③ ObserverType 拡張",
+         "void(uint8_t modifier,\n     uint8_t keycode)\nSubscribeKeyPush(ObserverType)"),
+        (14.5, 4.1, "#E3F2FD", "#1565C0", "#0D47A1",
+         "④ InitializeKeyboard()",
+         "shift = (mod & (L|RShift)) != 0\nascii = shift ?\n  keycode_map_shifted[k] : ..."),
+        (19.0, 2.8, "#E0F7FA", "#00695C", "#004D40",
+         "⑤ Message",
+         "kKeyPush:\nmodifier + keycode\n+ ascii (24B不変!)"),
+    ]
+    for x0, w0, fc, ec, tc, title, body in stages:
+        ax_top.add_patch(FancyBboxPatch((x0, 4.15), w0, 5.1, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_top.text(x0 + w0 / 2.0, 8.45, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        ax_top.text(x0 + w0 / 2.0, 6.00, body, ha="center", va="center", fontsize=7.05, color="#212121", linespacing=1.40)
+
+    for xa, xb in [(4.35, 4.65), (9.45, 9.75), (14.15, 14.45), (18.65, 18.95)]:
+        ax_top.annotate("", xy=(xb, 6.7), xytext=(xa, 6.7), arrowprops=dict(arrowstyle="->", lw=2.0, color="#37474F"))
+
+    diff_sum = Chapter12_4DiffCatalog.summary()
+    ax_top.add_patch(FancyBboxPatch((0.2, 0.35), 21.6, 3.15, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_top.text(
+        11.0, 1.92,
+        f"`osbook_day12c` → `osbook_day12d` 差分 ({diff_sum['files_changed']} files: +{diff_sum['total_added']} / -{diff_sum['total_deleted']} 行, net +{diff_sum['net_delta']})\n"
+        "• `kernel/usb/classdriver/keyboard.hpp` (+4/-2) & `.cpp` (+9/-5): `ObserverType` に `modifier` 追加 + `prev_buf.begin() + 2` 修正\n"
+        "• `kernel/message.hpp` (+1/0): `arg.keyboard.modifier` 追加 | `kernel/keyboard.cpp` (+37/-2): `keycode_map_shifted[256]` + 8種ビットマスク",
+        ha="center", va="center", fontsize=7.45, fontweight="bold", color="#37474F", linespacing=1.45,
+    )
+
+    # Bottom-Left: Byte 0 Modifier Bitmasks + Bitwise Logic
+    ax_mod = fig.add_subplot(gs[1, 0])
+    ax_mod.set_xlim(0, 10)
+    ax_mod.set_ylim(0, 10)
+    ax_mod.axis("off")
+    ax_mod.set_title("2. Byte 0 モディファイアビットマスク定義 (`kLControlBitMask`〜`kRGUIBitMask`)", fontsize=9.9, fontweight="bold", color="#1A237E")
+
+    specs = list(reversed(ModifierBitMaskCatalog.BIT_SPECS))  # Bit 7 -> Bit 0
+    for idx, sp in enumerate(specs):
+        bx = 0.25 + idx * 1.19
+        is_shift = sp["bit"] in (1, 5)
+        fc = "#C8E6C9" if is_shift else "#ECEFF1"
+        ec = "#2E7D32" if is_shift else "#546E7A"
+        ax_mod.add_patch(FancyBboxPatch((bx, 6.95), 1.13, 2.35, boxstyle="round,pad=0.04", facecolor=fc, edgecolor=ec, lw=1.5))
+        ax_mod.text(
+            bx + 0.565, 8.12,
+            f"Bit {sp['bit']}\n{sp['short']}\n0x{sp['mask']:02X}\n({sp['usage_id']:02X})",
+            ha="center", va="center", fontsize=6.7, fontweight="bold", color="#1B5E20" if is_shift else "#263238", linespacing=1.32,
+        )
+
+    ax_mod.add_patch(FancyBboxPatch((0.25, 3.65), 9.5, 2.75, boxstyle="round,pad=0.07", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_mod.text(
+        0.48, 5.02,
+        "[Shift 判定のビット演算 (`keyboard.cpp`)]\n"
+        "• `kLShiftBitMask | kRShiftBitMask` = `0b00000010 | 0b00100000` = `0b00100010` (`0x22`)\n"
+        "• `const bool shift = (modifier & (kLShiftBitMask | kRShiftBitMask)) != 0;`\n"
+        "  → 左Shift単体 (`0x02`), 右Shift単体 (`0x20`), 両Shift同時 (`0x22`), Shift+Ctrl (`0x03`) 全網羅！",
+        fontsize=7.25, fontweight="bold", color="#1B5E20", va="center", linespacing=1.42,
+    )
+
+    ax_mod.add_patch(FancyBboxPatch((0.25, 0.35), 9.5, 2.85, boxstyle="round,pad=0.07", facecolor="#E8EAF6", edgecolor="#3F51B5", lw=1.5))
+    ax_mod.text(
+        0.48, 1.78,
+        "[なぜ `Ctrl` / `Alt` / `GUI` マスクも同時に定義し `Message` へ運ぶのか？]\n"
+        "• 修飾キー単体押下（`Buffer()[2..7]` が全 0）では `OnDataReceived()` はイベントを発火しない。\n"
+        "• `modifier` 生値を `msg.arg.keyboard.modifier` に保存することで、将来の `Ctrl+D (EOF)` や\n"
+        "  `Shift+F2` / `F4` ショートカット（第 24・26 章）を USB ドライバ再修正なしで実装可能！",
+        fontsize=7.20, fontweight="bold", color="#1A237E", va="center", linespacing=1.42,
+    )
+
+    # Bottom-Right: prev_buf.begin() vs prev_buf.begin() + 2 Collision Matrix
+    ax_fix = fig.add_subplot(gs[1, 1])
+    ax_fix.axis("off")
+    ax_fix.set_title("3. `prev_buf.begin() + 2` 修正による Byte 0 バイナリ衝突バグ根治の実証", fontsize=9.9, fontweight="bold", color="#1A237E")
+
+    scenarios = [
+        ("Hold LShift (0x02) のみ", HidBootKeyboardReport.from_keys(modifier=0x02), "修飾のみ(無音)"),
+        ("LShift + 'a'(0x04) → 'A'", HidBootKeyboardReport.from_keys(0x04, modifier=0x02), "正常: 'A'"),
+        ("Hold LAlt (0x04) → + 'a'(0x04)", HidBootKeyboardReport.from_keys(0x04, modifier=0x04), "day12c消失!"),
+        ("Hold LGUI (0x08) → + 'e'(0x08)", HidBootKeyboardReport.from_keys(0x08, modifier=0x08), "day12c消失!"),
+        ("Hold RCtrl (0x10) → + 'm'(0x10)", HidBootKeyboardReport.from_keys(0x10, modifier=0x10), "day12c消失!"),
+        ("Hold RShift (0x20) → + '3'(0x20)", HidBootKeyboardReport.from_keys(0x20, modifier=0x20), "day12c '#'消失!"),
+        ("LShift|RShift(0x22) → + '5'(0x22)", HidBootKeyboardReport.from_keys(0x22, modifier=0x22), "day12c '%'消失!"),
+    ]
+
+    drv_bug = HIDKeyboardDriverDay12dSim()
+    drv_fix = HIDKeyboardDriverDay12dSim()
+    rows = []
+    cols = []
+    for idx, (label, rep, note) in enumerate(scenarios):
+        # For collision cases (idx >= 2), prime previous frame with modifier-only hold
+        if idx >= 2:
+            prime = HidBootKeyboardReport.from_keys(modifier=rep.modifier)
+            drv_bug.on_interrupt_completed(prime, bug_scan_from_byte0=True)
+            drv_fix.on_interrupt_completed(prime, bug_scan_from_byte0=False)
+
+        r_bug = drv_bug.on_interrupt_completed(rep, bug_scan_from_byte0=True)
+        r_fix = drv_fix.on_interrupt_completed(rep, bug_scan_from_byte0=False)
+
+        bug_out = (
+            "DROPPED (0件)"
+            if r_bug["suppressed_by_byte01_bug"]
+            else (",".join(f"(0x{m:02X},0x{k:02X})" for m, k in r_bug["notified_events"]) or "(0件)")
+        )
+        fix_out_list = []
+        for m, k in r_fix["notified_events"]:
+            ch = ShiftedKeycodeMapper.translate(m, k)["char"]
+            fix_out_list.append(f"0x{k:02X}→'{ch}'")
+        fix_out = ",".join(fix_out_list) or "(0件)"
+
+        rows.append([label, f"0x{rep.modifier:02X}", bug_out, fix_out, note])
+        if r_bug["suppressed_by_byte01_bug"]:
+            cols.append(["#FFEBEE", "#FFCDD2", "#FFCDD2", "#C8E6C9", "#FFEBEE"])
+        elif r_fix["notified_events"]:
+            cols.append(["#E8F5E9", "#FFFFFF", "#C8E6C9", "#C8E6C9", "#E8F5E9"])
+        else:
+            cols.append(["#ECEFF1", "#FFFFFF", "#ECEFF1", "#ECEFF1", "#ECEFF1"])
+
+        # Reset between independent tests so previous slots don't carry over
+        drv_bug.on_interrupt_completed(HidBootKeyboardReport.from_keys(), bug_scan_from_byte0=True)
+        drv_fix.on_interrupt_completed(HidBootKeyboardReport.from_keys(), bug_scan_from_byte0=False)
+
+    tbl = ax_fix.table(
+        cellText=rows,
+        colLabels=["入力シーケンス", "Byte0", "day12c (begin+0)", "day12d (begin+2)", "診断"],
+        cellColours=cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.31, 0.09, 0.22, 0.20, 0.18],
+        bbox=[0.0, 0.03, 1.0, 0.94],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.85)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 2, 3):
+            cell.get_text().set_fontweight("bold")
+
+    plt.suptitle(
+        "第12章 12.4 モディファイアキー (`osbook_day12d`) ビットマスク設計と `prev_buf.begin() + 2` 修正",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_11_keycode_map_shifted_and_message_24b(
+    output_path: str | Path = "12/result/fig12_11_keycode_map_shifted_and_message_24b.png",
+) -> Path:
+    """Generate Fig 12.11: keycode_map_shifted[256] heatmap, 24B Message layout, and US ANSI Shift diffs (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.18, 0.96], height_ratios=[1.25, 0.85], hspace=0.38, wspace=0.22)
+
+    # Top-Left: 16x16 keycode_map_shifted[256] Matrix (0x00..0xFF)
+    ax_map = fig.add_subplot(gs[0, 0])
+    grid_cat = np.zeros((16, 16), dtype=int)
+    for kc, av in enumerate(KEYCODE_MAP_SHIFTED_DAY12D):
+        r, c = divmod(kc, 16)
+        if 0x04 <= kc <= 0x1D:
+            grid_cat[r, c] = 1  # Uppercase A-Z (26)
+        elif 0x1E <= kc <= 0x27:
+            grid_cat[r, c] = 2  # Shifted digits !@#$%^&*() (10)
+        elif 0x28 <= kc <= 0x2C:
+            grid_cat[r, c] = 5  # Shift-invariant control/space (5)
+        elif 0x2D <= kc <= 0x38:
+            grid_cat[r, c] = 3  # Shifted punctuation _+{}|~:"~<>? (12)
+        elif av != 0:
+            grid_cat[r, c] = 4  # Shift-invariant keypad & Non-US \ (18)
+
+    cmap = ListedColormap(["#ECEFF1", "#BBDEFB", "#C8E6C9", "#FFE0B2", "#E1BEE7", "#FFCDD2"])
+    ax_map.imshow(grid_cat, cmap=cmap, vmin=0, vmax=5, aspect="auto")
+
+    for kc in range(256):
+        r, c = divmod(kc, 16)
+        av = KEYCODE_MAP_SHIFTED_DAY12D[kc]
+        if av == 0:
+            txt = f"{kc:02X}\n·"
+            col = "#90A4AE"
+        elif av == ord("\n"):
+            txt = f"{kc:02X}\n\\n"
+            col = "#B71C1C"
+        elif av == 0x08:
+            txt = f"{kc:02X}\n08"
+            col = "#B71C1C"
+        elif av == ord("\t"):
+            txt = f"{kc:02X}\n\\t"
+            col = "#B71C1C"
+        elif av == ord(" "):
+            txt = f"{kc:02X}\nSP"
+            col = "#B71C1C"
+        else:
+            txt = f"{kc:02X}\n{chr(av)}"
+            col = "#1A237E"
+        ax_map.text(c, r, txt, ha="center", va="center", fontsize=5.8, fontweight="bold", color=col)
+
+    diff_meta = ShiftedKeycodeMapper.diff_summary()
+    ax_map.set_xticks(range(16))
+    ax_map.set_xticklabels([f"+{i:X}" for i in range(16)], fontsize=7.5, fontweight="bold")
+    ax_map.set_yticks(range(16))
+    ax_map.set_yticklabels([f"0x{r:X}_" for r in range(16)], fontsize=7.5, fontweight="bold")
+    ax_map.set_title(
+        f"1. `keycode_map_shifted[256]` 全256要素 (変化 {diff_meta['changed_count']} キー / 不変 {diff_meta['invariant_nonzero_count']} キー)",
+        fontsize=9.5, fontweight="bold", color="#1A237E",
+    )
+    ax_map.grid(False)
+    for x in np.arange(-0.5, 16, 1):
+        ax_map.axvline(x, color="#CFD8DC", lw=0.6)
+        ax_map.axhline(x, color="#CFD8DC", lw=0.6)
+
+    # Top-Right: struct Message 24B Union Layout in day12d
+    ax_msg = fig.add_subplot(gs[0, 1])
+    ax_msg.set_xlim(0, 10)
+    ax_msg.set_ylim(0, 10)
+    ax_msg.axis("off")
+    ax_msg.set_title("2. `struct Message` (24B不変) の `arg.keyboard.modifier` 追加レイアウト", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    ax_msg.text(0.25, 9.35, "共通先頭 8B: `type` (4B) + align-8 パディング (4B)", fontsize=8.1, fontweight="bold", color="#0D47A1")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 7.90), 4.5, 1.10, boxstyle="round,pad=0.04", facecolor="#BBDEFB", edgecolor="#1565C0", lw=1.5))
+    ax_msg.text(2.50, 8.45, "+0..+3 (4B): enum Type type\n0=kInterruptXHCI, 1=kTimerTimeout, 2=kKeyPush", ha="center", va="center", fontsize=6.95, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((4.85, 7.90), 4.9, 1.10, boxstyle="round,pad=0.04", facecolor="#ECEFF1", edgecolor="#78909C", lw=1.4))
+    ax_msg.text(7.30, 8.45, "+4..+7 (4B): Alignment Padding\n(union が alignof=8 要求のため)", ha="center", va="center", fontsize=6.95, fontweight="bold", color="#455A64")
+
+    ax_msg.text(0.25, 7.28, "`day12c` 時点の `arg.keyboard` (2B + 14B 剰余)", fontsize=7.9, fontweight="bold", color="#546E7A")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 5.85), 2.1, 1.08, boxstyle="round,pad=0.04", facecolor="#ECEFF1", edgecolor="#78909C", lw=1.3))
+    ax_msg.text(1.30, 6.39, "+8 (1B)\nkeycode", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#455A64")
+    ax_msg.add_patch(FancyBboxPatch((2.45, 5.85), 2.1, 1.08, boxstyle="round,pad=0.04", facecolor="#ECEFF1", edgecolor="#78909C", lw=1.3))
+    ax_msg.text(3.50, 6.39, "+9 (1B)\nascii", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#455A64")
+    ax_msg.add_patch(FancyBboxPatch((4.65, 5.85), 5.1, 1.08, boxstyle="round,pad=0.04", facecolor="#FAFAFA", edgecolor="#B0BEC5", lw=1.2, linestyle="--"))
+    ax_msg.text(7.20, 6.39, "+10..+23 (14B): union 剰余領域", ha="center", va="center", fontsize=6.9, color="#607D8B")
+
+    ax_msg.text(0.25, 5.22, "`day12d` 拡張後 `arg.keyboard` (3B + 13B 剰余 → サイズ増加 0B!)", fontsize=7.95, fontweight="bold", color="#1B5E20")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 3.72), 1.95, 1.12, boxstyle="round,pad=0.04", facecolor="#FFCDD2", edgecolor="#C62828", lw=1.7))
+    ax_msg.text(1.225, 4.28, "+8 (1B) NEW\nmodifier", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#B71C1C")
+    ax_msg.add_patch(FancyBboxPatch((2.30, 3.72), 1.95, 1.12, boxstyle="round,pad=0.04", facecolor="#C8E6C9", edgecolor="#2E7D32", lw=1.5))
+    ax_msg.text(3.275, 4.28, "+9 (1B)\nkeycode", ha="center", va="center", fontsize=7.0, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((4.35, 3.72), 1.95, 1.12, boxstyle="round,pad=0.04", facecolor="#A5D6A7", edgecolor="#2E7D32", lw=1.5))
+    ax_msg.text(5.325, 4.28, "+10 (1B)\nascii", ha="center", va="center", fontsize=7.0, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((6.40, 3.72), 3.35, 1.12, boxstyle="round,pad=0.04", facecolor="#F1F8E9", edgecolor="#81C784", lw=1.3, linestyle="--"))
+    ax_msg.text(8.075, 4.28, "+11..+23 (13B)\nunion 剰余", ha="center", va="center", fontsize=6.9, color="#2E7D32", fontweight="bold")
+
+    ax_msg.add_patch(FancyBboxPatch((0.25, 0.35), 9.5, 2.90, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.4))
+    ax_msg.text(
+        0.48, 1.80,
+        "[レイアウト・設計解説]\n"
+        "• `uint8_t modifier` を先頭（`+8`）に配置しても、`alignof=1` のため内部パディングは 0B。\n"
+        "• `sizeof(arg.keyboard) == 3 <= 16 == sizeof(arg.timer)` より、`sizeof(Message) == 24` 不変。\n"
+        "• `kernel/main.cpp` は `msg.arg.keyboard.ascii` を参照するだけなので、1 行も修正不要！\n"
+        "• `main.cpp` の修正がゼロのまま Shift 大文字・記号入力が動き出す（疎結合の勝利）。",
+        fontsize=7.15, color="#37474F", va="center", linespacing=1.42, fontweight="bold",
+    )
+
+    # Bottom panel: 48 Shifted Transformations + 23 Shift-Invariant Keys Breakdown
+    ax_diff = fig.add_subplot(gs[1, :])
+    ax_diff.set_xlim(0, 22)
+    ax_diff.set_ylim(0, 10)
+    ax_diff.axis("off")
+    ax_diff.set_title("3. `keycode_map[256]` vs `keycode_map_shifted[256]` 変換規則の完全分類（変化 48 キー / 不変 23 キー）", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    cards = [
+        (0.2, 5.1, "#E3F2FD", "#1565C0", "#0D47A1",
+         "① 英字 26 キー (0x04..0x1D)",
+         "'a'..'z' (0x61..0x7A)\n  → 'A'..'Z' (0x41..0x5A)\n規則: ASCII - 0x20 (Bit 5 クリア)\nCapsLock は day12d では未実装"),
+        (5.6, 5.3, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "② 上段数字 10 キー (0x1E..0x27)",
+         "1 2 3 4 5 6 7 8 9 0\n↓ (US ANSI 配列)\n! @ # $ % ^ & * ( )\n※ JIS 配列と異なり Shift+2='@'"),
+        (11.2, 5.5, "#FFF3E0", "#E65100", "#BF360C",
+         "③ 記号 12 キー (0x2D..0x38)",
+         "-_=+ [{ ]} \\| #~ ;: '\" `~ ,< .> /?\n注意: 0x32 (Non-US '#') と\n0x35 (US '`') の両方が '~' へ変換\n(ISO/ANSI 両キーボード互換)"),
+        (17.0, 4.8, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "④ Shift 不変 23 キー",
+         "• 主制御 5 種: \\n, \\b, 0x08, \\t, SP\n• テンキー 17 種 (0x54..0x63, 0x67):\n  NumLock 状態に依らず常に数値/演算子\n• Non-US '\\' (0x64): '\\' のまま"),
+    ]
+    for cx, cw, fc, ec, tc, ctitle, cbody in cards:
+        ax_diff.add_patch(FancyBboxPatch((cx, 0.55), cw, 8.75, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.5))
+        ax_diff.text(cx + cw / 2.0, 8.25, ctitle, ha="center", va="center", fontsize=8.1, fontweight="bold", color=tc)
+        ax_diff.text(cx + cw / 2.0, 4.15, cbody, ha="center", va="center", fontsize=7.25, fontweight="bold", color="#212121", linespacing=1.48)
+
+    plt.suptitle(
+        "第12章 12.4 `keycode_map_shifted[256]` 変換構造と `struct Message` 24B レイアウト不変性",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_12_day12d_shifted_typing_framebuffer_sim(
+    output_path: str | Path = "12/result/fig12_12_day12d_shifted_typing_framebuffer_sim.png",
+) -> Path:
+    """Generate Fig 12.12: Mixed-case/symbol typing trace + day12c vs day12d comparison + GOP render (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.10, 1.02], height_ratios=[1.25, 0.90], hspace=0.35, wspace=0.20)
+
+    clean_seq: list[tuple[str, HidBootKeyboardReport]] = [
+        ("Hold LShift (0x02)", HidBootKeyboardReport.from_keys(modifier=0x02)),
+        ("LShift + 'h' → 'H'", HidBootKeyboardReport.from_keys(0x0B, modifier=0x02)),
+        ("'e', 'l'", HidBootKeyboardReport.from_keys(0x08, 0x0F)),
+        ("Release all", HidBootKeyboardReport.from_keys()),
+        ("'l', 'o', ',', ' '", HidBootKeyboardReport.from_keys(0x0F, 0x12, 0x36, 0x2C)),
+        ("RShift + 'm' → 'M'", HidBootKeyboardReport.from_keys(0x10, modifier=0x20)),
+        ("'i', 'k', 'a', 'n'", HidBootKeyboardReport.from_keys(0x0C, 0x0E, 0x04, 0x11)),
+        ("LShift + 'o', 's', '1'", HidBootKeyboardReport.from_keys(0x12, 0x16, 0x1E, modifier=0x02)),
+        ("Space", HidBootKeyboardReport.from_keys(0x2C)),
+        ("Hold RShift (0x20)", HidBootKeyboardReport.from_keys(modifier=0x20)),
+        ("RShift + '3' → '#'", HidBootKeyboardReport.from_keys(0x20, modifier=0x20)),
+        ("'1', Enter ('\\n')", HidBootKeyboardReport.from_keys(0x1E, 0x28)),
+        ("'['", HidBootKeyboardReport.from_keys(0x2F)),
+        ("LShift + 'c', '='", HidBootKeyboardReport.from_keys(0x06, 0x2E, modifier=0x02)),
+        ("Hold LShift (re-arm)", HidBootKeyboardReport.from_keys(modifier=0x02)),
+        ("LShift + '=' → '+'", HidBootKeyboardReport.from_keys(0x2E, modifier=0x02)),
+        ("'2', '0', ']', ' '", HidBootKeyboardReport.from_keys(0x1F, 0x27, 0x30, 0x2C)),
+        ("Hold LShift (release)", HidBootKeyboardReport.from_keys(modifier=0x02)),
+        ("LShift + '2' → '@'", HidBootKeyboardReport.from_keys(0x1F, modifier=0x02)),
+        ("LShift + KP1 → '1'", HidBootKeyboardReport.from_keys(0x59, modifier=0x02)),
+        ("LCtrl + 'a' (mod=0x01)", HidBootKeyboardReport.from_keys(0x04, modifier=0x01)),
+    ]
+
+    sim_12d = MikanOSDay12dSim(init_order_bug=False, fix_begin_plus_2=True, start_tick=168)
+    res_12d = sim_12d.run_reports([r for _, r in clean_seq])
+
+    sim_12c = MikanOSDay12cSim(init_order_bug=False, bug_scan_from_byte0=True, start_tick=168)
+    res_12c = sim_12c.run_reports([r for _, r in clean_seq])
+
+    # Top-Left: Compact Event Trace Table (key steps)
+    ax_tbl = fig.add_subplot(gs[0, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("1. モディファイア付きキー入力トレース (`Hello, MikanOS! #1\\n[C++20] @1a`)", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    interesting_indices = [0, 1, 2, 4, 5, 7, 9, 10, 11, 13, 15, 18, 19, 20]
+    rows = []
+    cols = []
+    for idx in interesting_indices:
+        desc, _ = clean_seq[idx]
+        tr = res_12d["trace"][idx]
+        rep = tr["report"]
+        mod_hex = f"0x{rep.modifier:02X}"
+        shift_str = "Y" if ModifierBitMaskCatalog.is_shift(rep.modifier) else "N"
+        if tr["messages_processed"]:
+            out_chars = "".join(
+                "\\n" if m["ascii"] == 10 else chr(m["ascii"])
+                for m in tr["messages_processed"]
+                if m["ascii"] != 0
+            )
+            kcs = ",".join(f"{m['keycode']:02X}" for m in tr["messages_processed"])
+        else:
+            out_chars = "(無音)"
+            kcs = "-"
+        r_c, c_c = tr["cursor"]
+        rows.append([desc, mod_hex, shift_str, kcs, out_chars, f"({r_c},{c_c})"])
+        if idx == 10:  # RShift + '3' -> '#'
+            cols.append(["#FFF8E1", "#FFE0B2", "#FFE0B2", "#FFE0B2", "#C8E6C9", "#FFF8E1"])
+        elif idx == 19:  # LCtrl + 'a'
+            cols.append(["#E3F2FD", "#BBDEFB", "#ECEFF1", "#BBDEFB", "#E3F2FD", "#E3F2FD"])
+        elif tr["messages_processed"]:
+            cols.append(["#E8F5E9", "#FFFFFF", "#FFFFFF", "#E3F2FD", "#C8E6C9", "#E8F5E9"])
+        else:
+            cols.append(["#ECEFF1", "#FFFFFF", "#FFFFFF", "#ECEFF1", "#ECEFF1", "#ECEFF1"])
+
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["操作", "Mod", "Shf", "Key", "出力", "位置"],
+        cellColours=cols,
+        colColours=["#1A237E"] * 6,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.32, 0.11, 0.07, 0.21, 0.17, 0.12],
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.65)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 4):
+            cell.get_text().set_fontweight("bold")
+
+    # Bottom-Left: Comparison (day12c vs day12d) + Next steps (12.5/12.6)
+    ax_cmp = fig.add_subplot(gs[1, 0])
+    ax_cmp.set_xlim(0, 10)
+    ax_cmp.set_ylim(0, 10)
+    ax_cmp.axis("off")
+    ax_cmp.set_title("2. `day12c` vs `day12d` 出力比較 & 次節 (`12.5`/`12.6`) への課題", fontsize=9.8, fontweight="bold", color="#1A237E", pad=6)
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 5.20), 9.6, 4.30, boxstyle="round,pad=0.07", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_cmp.text(
+        0.45, 7.35,
+        f"[`osbook_day12d` (Shift対応 + `begin()+2` 修正済み)]\n"
+        f"• 画面出力: {res_12d['console_lines']}\n"
+        f"• `RShift + '3'` → `'#'` が正しく出力！ `LShift + KP1` → `'1'` 不変！\n"
+        f"• `LCtrl + 'a'` → `modifier=0x01, keycode=0x04, ascii='a'` を `Message` で配送完了",
+        fontsize=7.25, fontweight="bold", color="#1B5E20", va="center", linespacing=1.42,
+    )
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 4.35, boxstyle="round,pad=0.07", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.5))
+    ax_cmp.text(
+        0.45, 2.52,
+        f"[同一入力を `day12c` で処理した場合 (Shift未対応 + `begin()+0` バグ)]\n"
+        f"• 画面出力: {res_12c['console_lines']}\n"
+        f"• 大文字・記号全滅 + `RShift+'3'` が `prev_buf[0]==0x20` 衝突で完全消失！\n"
+        "• 残る課題 → `12.5` テキストボックス描画 / `12.6` 0.5秒周期点滅カーソル",
+        fontsize=7.25, fontweight="bold", color="#B71C1C", va="center", linespacing=1.42,
+    )
+
+    # Right panel: MikanOS day12d GOP FrameBuffer Render
+    ax_fb = fig.add_subplot(gs[:, 1])
+    fb = _render_day12_desktop_framebuffer(
+        console_lines=res_12d["console_lines"],
+        displayed_counter=res_12d["displayed_str"],
+    )
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title(
+        f"3. MikanOS `osbook_day12d` 起動画面再現 (`t = {res_12d['tick']/100:.2f}s`, `tick = {res_12d['displayed_str']}`)",
+        fontsize=10.0, fontweight="bold", color="#1A237E",
+    )
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "Shift による大文字 & 記号\n"
+        "(\"Hello, MikanOS! #1\" / \"[C++20] @1a\")\n"
+        "RShift+'3'→'#' も欠落せず描画！",
+        xy=(144, 40), xytext=(32, 134),
+        fontsize=7.4, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#2E7D32"),
+    )
+    ax_fb.annotate(
+        "Hello Window 10桁カウンタ:\n"
+        f"`{res_12d['displayed_str']}` (`main.cpp` 無変更で継続!)",
+        xy=(410, 125), xytext=(302, 224),
+        fontsize=7.35, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+
+    plt.suptitle(
+        "第12章 12.4 MikanOS `osbook_day12d` 大文字・記号タイピング & GOP フレームバッファ実行再現",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_10_modifier_bitmask_and_begin_plus2_fix = generate_ch12_10_modifier_bitmask_and_begin_plus2_fix
+plot_fig12_11_keycode_map_shifted_and_message_24b = generate_ch12_11_keycode_map_shifted_and_message_24b
+plot_fig12_12_day12d_shifted_typing_framebuffer_sim = generate_ch12_12_day12d_shifted_typing_framebuffer_sim

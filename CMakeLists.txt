@@ -306,6 +306,9 @@ add_test(NAME test_ch12_calibrating_lapic_timer COMMAND ch12_calibrating_lapic_t
 add_executable(ch12_usb_keyboard_driver src/ch12/os_chapter12_keyboard_driver.cpp)
 add_test(NAME test_ch12_usb_keyboard_driver COMMAND ch12_usb_keyboard_driver)
 
+add_executable(ch12_modifier_keys src/ch12/os_chapter12_modifier_keys.cpp)
+add_test(NAME test_ch12_modifier_keys COMMAND ch12_modifier_keys)
+
 
 
 
