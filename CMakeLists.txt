@@ -303,6 +303,9 @@ add_test(NAME test_ch12_locating_acpi_fadt COMMAND ch12_locating_acpi_fadt)
 add_executable(ch12_calibrating_lapic_timer src/ch12/os_chapter12_pm_timer.cpp)
 add_test(NAME test_ch12_calibrating_lapic_timer COMMAND ch12_calibrating_lapic_timer)
 
+add_executable(ch12_usb_keyboard_driver src/ch12/os_chapter12_keyboard_driver.cpp)
+add_test(NAME test_ch12_usb_keyboard_driver COMMAND ch12_usb_keyboard_driver)
+
 
 
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 import struct
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, Union
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.patches import Rectangle, FancyBboxPatch, ArrowStyle
@@ -48475,3 +48475,1057 @@ def generate_ch12_06_day12b_wallclock_boot_and_console_sim(
 plot_fig12_04_pm_timer_architecture_and_24bit_wrap = generate_ch12_04_pm_timer_architecture_and_24bit_wrap
 plot_fig12_05_lapic_calibration_and_freq_normalization = generate_ch12_05_lapic_calibration_and_freq_normalization
 plot_fig12_06_day12b_wallclock_boot_and_console_sim = generate_ch12_06_day12b_wallclock_boot_and_console_sim
+
+
+# =============================================================================
+# Chapter 12.3: USB HID Keyboard Driver (`osbook_day12c`)
+# =============================================================================
+
+
+class Chapter12_3DiffCatalog:
+    """Exact diff telemetry between `osbook_day12b` and `osbook_day12c`."""
+
+    FROM_TAG = "osbook_day12b"
+    TO_TAG = "osbook_day12c"
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/Makefile",
+            "added": 1,
+            "deleted": 1,
+            "category": "build_link",
+            "summary": "`OBJS` に `keyboard.o` を追加（`usb/classdriver/hid.o`, `keyboard.o` とリンク）",
+        },
+        {
+            "file": "kernel/keyboard.hpp",
+            "added": 12,
+            "deleted": 0,
+            "category": "keyboard_api",
+            "summary": "新規作成: `InitializeKeyboard(std::deque<Message>& msg_queue)` 宣言",
+        },
+        {
+            "file": "kernel/keyboard.cpp",
+            "added": 38,
+            "deleted": 0,
+            "category": "keyboard_impl",
+            "summary": "新規作成: 256要素 `keycode_map[256]` と `HIDKeyboardDriver::default_observer` 登録",
+        },
+        {
+            "file": "kernel/message.hpp",
+            "added": 6,
+            "deleted": 0,
+            "category": "message_ipc",
+            "summary": "`Message::kKeyPush` と `arg.keyboard { uint8_t keycode; char ascii; }` 追加",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 10,
+            "deleted": 7,
+            "category": "event_loop",
+            "summary": "サンプルタイマ削除、`InitializeKeyboard(*main_queue)` 呼び出し、`kKeyPush` 処理追加",
+        },
+        {
+            "file": "kernel/acpi.hpp",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `// #@@range_begin/end(pmtimer_freq)` 削除（機能変更なし）",
+        },
+        {
+            "file": "kernel/acpi.cpp",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `// #@@range_begin/end(wait_ms)` 削除（機能変更なし）",
+        },
+        {
+            "file": "kernel/timer.hpp",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `// #@@range_begin/end(lapic_freq)` 削除（機能変更なし）",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `// #@@range_begin/end(init_timer)` 削除（機能変更なし）",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return exact file count and added/deleted/net line totals for `day12b -> day12c`."""
+        total_added = sum(d["added"] for d in cls.FILE_DELTAS)
+        total_deleted = sum(d["deleted"] for d in cls.FILE_DELTAS)
+        functional = [d for d in cls.FILE_DELTAS if d["category"] != "tag_cleanup"]
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "functional_files_changed": len(functional),
+            "tag_cleanup_files": len(cls.FILE_DELTAS) - len(functional),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+            "net_delta": total_added - total_deleted,
+        }
+
+
+def _build_day12c_keycode_map() -> tuple[int, ...]:
+    """Construct exact 256-entry `keycode_map` from `osbook_day12c:kernel/keyboard.cpp`."""
+    table = [0] * 256
+    explicit_prefix: list[int] = [
+        0, 0, 0, 0, ord("a"), ord("b"), ord("c"), ord("d"),                    # 0..7
+        ord("e"), ord("f"), ord("g"), ord("h"), ord("i"), ord("j"), ord("k"), ord("l"),  # 8..15
+        ord("m"), ord("n"), ord("o"), ord("p"), ord("q"), ord("r"), ord("s"), ord("t"),  # 16..23
+        ord("u"), ord("v"), ord("w"), ord("x"), ord("y"), ord("z"), ord("1"), ord("2"),  # 24..31
+        ord("3"), ord("4"), ord("5"), ord("6"), ord("7"), ord("8"), ord("9"), ord("0"),  # 32..39
+        ord("\n"), ord("\b"), 0x08, ord("\t"), ord(" "), ord("-"), ord("="), ord("["),   # 40..47
+        ord("]"), ord("\\"), ord("#"), ord(";"), ord("'"), ord("`"), ord(","), ord("."), # 48..55
+        ord("/"), 0, 0, 0, 0, 0, 0, 0,                                         # 56..63
+        0, 0, 0, 0, 0, 0, 0, 0,                                                # 64..71
+        0, 0, 0, 0, 0, 0, 0, 0,                                                # 72..79
+        0, 0, 0, 0, ord("/"), ord("*"), ord("-"), ord("+"),                    # 80..87
+        ord("\n"), ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6"), ord("7"), # 88..95
+        ord("8"), ord("9"), ord("0"), ord("."), ord("\\"), 0, 0, ord("="),     # 96..103
+    ]
+    for idx, val in enumerate(explicit_prefix):
+        table[idx] = val
+    return tuple(table)
+
+
+KEYCODE_MAP_DAY12C: tuple[int, ...] = _build_day12c_keycode_map()
+
+
+@dataclass(frozen=True)
+class HidBootKeyboardReport:
+    """8-byte USB HID Boot Protocol Keyboard Input Report (`bInterfaceProtocol == 1`).
+
+    Byte 0: Modifier keys bitmask (`LCtrl..RGUI`)
+    Byte 1: Reserved (`0x00`)
+    Bytes 2..7: 6-Key Rollover (6KRO) USB HID Usage IDs (Usage Page `0x07`).
+    """
+
+    MODIFIER_BIT_NAMES: ClassVar[tuple[tuple[int, str], ...]] = (
+        (0, "LCtrl"),
+        (1, "LShift"),
+        (2, "LAlt"),
+        (3, "LGUI"),
+        (4, "RCtrl"),
+        (5, "RShift"),
+        (6, "RAlt"),
+        (7, "RGUI"),
+    )
+    PACKET_SIZE: ClassVar[int] = 8
+    ERROR_ROLL_OVER: ClassVar[int] = 0x01
+    POST_FAIL: ClassVar[int] = 0x02
+    ERROR_UNDEFINED: ClassVar[int] = 0x03
+
+    modifier: int = 0
+    reserved: int = 0
+    keycodes: tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.modifier <= 0xFF):
+            raise ValueError("modifier must fit in uint8_t (0..255)")
+        if not (0 <= self.reserved <= 0xFF):
+            raise ValueError("reserved must fit in uint8_t (0..255)")
+        if len(self.keycodes) != 6 or any(not (0 <= k <= 0xFF) for k in self.keycodes):
+            raise ValueError("keycodes must be exactly 6 uint8_t entries")
+
+    @classmethod
+    def from_keys(
+        cls,
+        *keys: int,
+        modifier: int = 0,
+        reserved: int = 0,
+    ) -> HidBootKeyboardReport:
+        """Create an 8-byte boot report from up to 6 keycodes (padded with 0)."""
+        if len(keys) > 6:
+            # Exceeding 6KRO triggers USB HID ErrorRollOver (0x01) in all 6 slots
+            return cls(modifier=modifier, reserved=reserved, keycodes=(1, 1, 1, 1, 1, 1))
+        padded = list(keys) + [0] * (6 - len(keys))
+        return cls(
+            modifier=modifier,
+            reserved=reserved,
+            keycodes=(padded[0], padded[1], padded[2], padded[3], padded[4], padded[5]),
+        )
+
+    @classmethod
+    def from_bytes(cls, raw: bytes) -> HidBootKeyboardReport:
+        """Decode raw 8-byte USB Interrupt IN packet into `HidBootKeyboardReport`."""
+        if len(raw) != cls.PACKET_SIZE:
+            raise ValueError(f"Boot keyboard report must be 8 bytes, got {len(raw)}")
+        return cls(
+            modifier=raw[0],
+            reserved=raw[1],
+            keycodes=(raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]),
+        )
+
+    def to_bytes(self) -> bytes:
+        """Encode report as exact 8-byte wire buffer."""
+        return bytes([self.modifier, self.reserved, *self.keycodes])
+
+    def active_modifiers(self) -> list[str]:
+        """Return list of active modifier key names in bit order."""
+        return [name for bit, name in self.MODIFIER_BIT_NAMES if (self.modifier >> bit) & 1]
+
+    def has_rollover_error(self) -> bool:
+        """Return True if keyboard reported `ErrorRollOver` (0x01, phantom state)."""
+        return any(k == self.ERROR_ROLL_OVER for k in self.keycodes)
+
+
+class HidKeycodeMapper:
+    """USB HID Usage Page 0x07 (Keyboard/Keypad) decoder matching `osbook_day12c`."""
+
+    HID_USAGE_NAMES: ClassVar[dict[int, str]] = {
+        0x00: "NoEvent",
+        0x01: "ErrorRollOver",
+        0x02: "POSTFail",
+        0x03: "ErrorUndefined",
+        **{0x04 + i: chr(ord("a") + i).upper() for i in range(26)},
+        **{0x1E + i: str(i + 1) for i in range(9)},
+        0x27: "0",
+        0x28: "Enter",
+        0x29: "Escape",
+        0x2A: "Backspace",
+        0x2B: "Tab",
+        0x2C: "Space",
+        0x2D: "-",
+        0x2E: "=",
+        0x2F: "[",
+        0x30: "]",
+        0x31: "\\",
+        0x32: "NonUS#",
+        0x33: ";",
+        0x34: "'",
+        0x35: "`",
+        0x36: ",",
+        0x37: ".",
+        0x38: "/",
+        0x39: "CapsLock",
+        0x3A: "F1",
+        0x3B: "F2",
+        0x3C: "F3",
+        0x3D: "F4",
+        0x4F: "RightArrow",
+        0x50: "LeftArrow",
+        0x51: "DownArrow",
+        0x52: "UpArrow",
+        0x54: "KP/",
+        0x55: "KP*",
+        0x56: "KP-",
+        0x57: "KP+",
+        0x58: "KPEnter",
+        **{0x59 + i: f"KP{i + 1}" for i in range(9)},
+        0x62: "KP0",
+        0x63: "KP.",
+        0x64: "NonUS\\",
+        0x67: "KP=",
+        0xE0: "LCtrl",
+        0xE1: "LShift",
+        0xE2: "LAlt",
+        0xE3: "LGUI",
+        0xE4: "RCtrl",
+        0xE5: "RShift",
+        0xE6: "RAlt",
+        0xE7: "RGUI",
+    }
+
+    CHAR_TO_HID: ClassVar[dict[str, int]] = {
+        **{chr(ord("a") + i): 0x04 + i for i in range(26)},
+        **{str(i): 0x1E + (i - 1) for i in range(1, 10)},
+        "0": 0x27,
+        "\n": 0x28,
+        "\b": 0x2A,
+        "\t": 0x2B,
+        " ": 0x2C,
+        "-": 0x2D,
+        "=": 0x2E,
+        "[": 0x2F,
+        "]": 0x30,
+        "\\": 0x31,
+        "#": 0x32,
+        ";": 0x33,
+        "'": 0x34,
+        "`": 0x35,
+        ",": 0x36,
+        ".": 0x37,
+        "/": 0x38,
+    }
+
+    @classmethod
+    def lookup(cls, keycode: int) -> dict[str, Any]:
+        """Map an 8-bit USB HID Usage ID to `keycode_map[keycode]` and metadata."""
+        if not (0 <= keycode <= 0xFF):
+            raise ValueError(f"keycode must be 0..255, got {keycode}")
+        ascii_val = KEYCODE_MAP_DAY12C[keycode]
+        usage_name = cls.HID_USAGE_NAMES.get(keycode, f"HID_0x{keycode:02X}")
+        if ascii_val == 0:
+            disp = "0 (ignored)"
+        elif ascii_val == ord("\n"):
+            disp = "'\\n' (0x0A)"
+        elif ascii_val == 0x08:
+            disp = "'\\b' (0x08)"
+        elif ascii_val == ord("\t"):
+            disp = "'\\t' (0x09)"
+        else:
+            disp = repr(chr(ascii_val))
+        return {
+            "keycode": keycode,
+            "usage_name": usage_name,
+            "ascii_code": ascii_val,
+            "char": chr(ascii_val) if ascii_val != 0 else "",
+            "display": disp,
+            "printable_in_day12c": ascii_val != 0,
+        }
+
+    @classmethod
+    def mapped_count(cls) -> int:
+        """Count non-zero entries in `keycode_map[256]`."""
+        return sum(1 for v in KEYCODE_MAP_DAY12C if v != 0)
+
+
+class KeyMessageLayoutAnalyzer:
+    """Analyze `struct Message` with `Message::kKeyPush` (`osbook_day12c`)."""
+
+    SIZEOF_MESSAGE = MessageLayoutAnalyzer.SIZEOF_MESSAGE
+    ALIGNOF_MESSAGE = MessageLayoutAnalyzer.ALIGNOF_MESSAGE
+
+    @classmethod
+    def layout_summary(cls) -> dict[str, Any]:
+        """Return exact x86-64 LP64 byte layout for `Message::kKeyPush`."""
+        base = MessageLayoutAnalyzer.struct_layout_summary()
+        return {
+            "sizeof": cls.SIZEOF_MESSAGE,
+            "alignof": cls.ALIGNOF_MESSAGE,
+            "enum_values": {
+                "kInterruptXHCI": 0,
+                "kTimerTimeout": 1,
+                "kKeyPush": 2,
+            },
+            "keyboard_fields": [
+                {"name": "type (enum Type)", "offset": 0, "size": 4, "kind": "tag"},
+                {"name": "padding (align 8)", "offset": 4, "size": 4, "kind": "pad"},
+                {"name": "arg.keyboard.keycode (uint8_t)", "offset": 8, "size": 1, "kind": "payload"},
+                {"name": "arg.keyboard.ascii (char)", "offset": 9, "size": 1, "kind": "payload"},
+                {"name": "union slack / tail padding", "offset": 10, "size": 14, "kind": "pad"},
+            ],
+            "timer_fields": base["fields"],
+            "keyboard_useful_bytes": 4 + 1 + 1,
+            "union_size_bytes": 16,
+        }
+
+
+class HIDKeyboardDriverSim:
+    """Faithful simulator of `usb::HIDBaseDriver` + `usb::HIDKeyboardDriver` (`osbook_day12c`)."""
+
+    K_BUFFER_SIZE: ClassVar[int] = 1024
+    MAX_OBSERVERS: ClassVar[int] = 4
+    INTERFACE_CLASS_HID: ClassVar[int] = 3
+    INTERFACE_SUBCLASS_BOOT: ClassVar[int] = 1
+    INTERFACE_PROTOCOL_KEYBOARD: ClassVar[int] = 1
+
+    def __init__(self, interface_index: int = 0, ep_in_addr: int = 0x81) -> None:
+        self.interface_index: int = interface_index
+        self.ep_in_addr: int = ep_in_addr
+        self.in_packet_size: int = 8
+        self.initialize_phase: int = 0
+        self.buf: bytearray = bytearray(self.K_BUFFER_SIZE)
+        self.previous_buf: bytearray = bytearray(self.K_BUFFER_SIZE)
+        self.observers: list[Callable[[int], None]] = []
+        self.setup_packets_issued: list[dict[str, int]] = []
+        self.interrupt_in_requests: int = 0
+
+    def subscribe_key_push(self, observer: Callable[[int], None]) -> None:
+        """Register observer callback (matching `std::array<std::function<ObserverType>, 4>`)."""
+        if len(self.observers) >= self.MAX_OBSERVERS:
+            raise OverflowError("HIDKeyboardDriver supports at most 4 observers")
+        self.observers.append(observer)
+
+    def on_endpoints_configured(self) -> dict[str, int]:
+        """Issue `HID SET_PROTOCOL(0=Boot)` control transfer (`initialize_phase_ = 1`)."""
+        setup = {
+            "bmRequestType": 0x21,  # Out | Class | Interface
+            "bRequest": 0x0B,       # SET_PROTOCOL
+            "wValue": 0,            # 0 = Boot Protocol
+            "wIndex": self.interface_index,
+            "wLength": 0,
+        }
+        self.initialize_phase = 1
+        self.setup_packets_issued.append(setup)
+        return setup
+
+    def on_control_completed(self) -> bool:
+        """Advance to `initialize_phase_ = 2` and queue first 8B `InterruptIn`."""
+        if self.initialize_phase == 1:
+            self.initialize_phase = 2
+            self.interrupt_in_requests += 1
+            return True
+        return False
+
+    def on_interrupt_completed(
+        self,
+        report: HidBootKeyboardReport,
+        *,
+        bug_scan_from_byte0: bool = True,
+    ) -> dict[str, Any]:
+        """Process an incoming 8-byte boot report and re-arm Interrupt IN transfer.
+
+        Args:
+            report: Incoming 8-byte USB HID Boot Keyboard Input Report.
+            bug_scan_from_byte0: When True (default), faithfully reproduces `osbook_day12c`
+                where `std::find(prev_buf.begin(), prev_buf.end(), key)` scans bytes 0..1 as well.
+                When False, models `prev_buf.begin() + 2` (fixed in `day12d`).
+        """
+        raw = report.to_bytes()
+        self.buf[: len(raw)] = raw
+
+        scan_start = 0 if bug_scan_from_byte0 else 2
+        prev_window = self.previous_buf[scan_start : len(raw)]
+        prev_slots = self.previous_buf[2 : len(raw)]
+
+        notified: list[int] = []
+        skipped_zero = 0
+        skipped_held: list[int] = []
+        suppressed_by_byte01_bug: list[int] = []
+
+        for idx in range(2, 8):
+            key = self.buf[idx]
+            if key == 0:
+                skipped_zero += 1
+                continue
+            if key in prev_window:
+                if key not in prev_slots and bug_scan_from_byte0:
+                    suppressed_by_byte01_bug.append(key)
+                else:
+                    skipped_held.append(key)
+                continue
+            notified.append(key)
+            for obs in self.observers:
+                obs(key)
+
+        # HIDBaseDriver::OnInterruptCompleted copies buf_ -> previous_buf_ and re-submits InterruptIn
+        self.previous_buf[: len(raw)] = self.buf[: len(raw)]
+        self.interrupt_in_requests += 1
+
+        return {
+            "report_bytes": raw,
+            "notified_keycodes": notified,
+            "skipped_held": skipped_held,
+            "skipped_zero": skipped_zero,
+            "suppressed_by_byte01_bug": suppressed_by_byte01_bug,
+            "observers_invoked": len(notified) * len(self.observers),
+        }
+
+
+class MikanOSDay12cSim:
+    """End-to-end boot and USB HID keyboard echo simulator for `osbook_day12c`."""
+
+    CONSOLE_ROWS: ClassVar[int] = 25
+    CONSOLE_COLS: ClassVar[int] = 80
+
+    def __init__(
+        self,
+        *,
+        init_order_bug: bool = False,
+        bug_scan_from_byte0: bool = True,
+        start_tick: int = 185,
+    ) -> None:
+        self.init_order_bug = init_order_bug
+        self.bug_scan_from_byte0 = bug_scan_from_byte0
+        self.tick = start_tick
+        self.main_queue: deque[dict[str, Any]] = deque()
+        self.default_observer: Callable[[int], None] | None = None
+        self.driver = HIDKeyboardDriverSim()
+        self.console_buffer: list[list[str]] = [["\0"] * self.CONSOLE_COLS for _ in range(self.CONSOLE_ROWS)]
+        self.cursor_row = 0
+        self.cursor_col = 0
+        self.boot_initialized = False
+
+    def _put_char(self, ch: str) -> None:
+        """Exact mirror of `Console::PutString` character-by-character behavior."""
+        if ch == "\n":
+            self.cursor_col = 0
+            if self.cursor_row < self.CONSOLE_ROWS - 1:
+                self.cursor_row += 1
+            else:
+                self.console_buffer.pop(0)
+                self.console_buffer.append(["\0"] * self.CONSOLE_COLS)
+        elif self.cursor_col < self.CONSOLE_COLS - 1:
+            self.console_buffer[self.cursor_row][self.cursor_col] = ch
+            self.cursor_col += 1
+
+    def put_string(self, s: str) -> None:
+        """Append string `s` to console buffer."""
+        for ch in s:
+            self._put_char(ch)
+
+    def _initialize_keyboard(self) -> None:
+        """Mirror `InitializeKeyboard(*main_queue)` in `kernel/keyboard.cpp`."""
+        def _observer(keycode: int) -> None:
+            self.main_queue.append(
+                {
+                    "type": "kKeyPush",
+                    "keycode": keycode,
+                    "ascii": KEYCODE_MAP_DAY12C[keycode],
+                }
+            )
+
+        self.default_observer = _observer
+
+    def _new_class_driver_enumerate(self) -> None:
+        """Mirror `NewClassDriver()` + `HIDBaseDriver` setup inside `ProcessEvents()`."""
+        if self.default_observer is not None:
+            self.driver.subscribe_key_push(self.default_observer)
+        self.driver.on_endpoints_configured()
+        self.driver.on_control_completed()
+
+    def boot(self) -> None:
+        """Execute `KernelMainNewStack` boot sequence up to event loop."""
+        self.put_string("Welcome to MikanOS!\n")
+        if self.init_order_bug:
+            # Bug: ProcessEvents enumerates HIDKeyboardDriver BEFORE InitializeKeyboard()!
+            self._new_class_driver_enumerate()
+            self._initialize_keyboard()
+        else:
+            # Safe order in day12c: usb::xhci::Initialize() -> InitializeKeyboard() -> ProcessEvents()
+            self._initialize_keyboard()
+            self._new_class_driver_enumerate()
+        self.boot_initialized = True
+
+    def run_reports(self, reports: list[HidBootKeyboardReport]) -> dict[str, Any]:
+        """Boot and process a sequence of USB HID 8-byte keyboard reports."""
+        if not self.boot_initialized:
+            self.boot()
+
+        trace: list[dict[str, Any]] = []
+        suppressed_total: list[int] = []
+        ignored_unmapped: list[int] = []
+        printed_chars: list[str] = []
+
+        for step_idx, rep in enumerate(reports):
+            self.tick += 2
+            # 1. MSI kInterruptXHCI -> ProcessEvents() -> HIDKeyboardDriver::OnDataReceived()
+            drv_res = self.driver.on_interrupt_completed(
+                rep, bug_scan_from_byte0=self.bug_scan_from_byte0
+            )
+            suppressed_total.extend(drv_res["suppressed_by_byte01_bug"])
+
+            # 2. Drain main_queue in KernelMainNewStack loop (`case Message::kKeyPush:`)
+            step_msgs: list[dict[str, Any]] = []
+            while self.main_queue:
+                msg = self.main_queue.popleft()
+                if msg["type"] == "kKeyPush":
+                    ascii_val = msg["ascii"]
+                    if ascii_val != 0:
+                        ch = chr(ascii_val)
+                        self.put_string(ch)
+                        printed_chars.append(ch)
+                    else:
+                        ignored_unmapped.append(msg["keycode"])
+                    step_msgs.append(msg)
+
+            trace.append(
+                {
+                    "step": step_idx,
+                    "tick": self.tick,
+                    "report": rep,
+                    "notified_keycodes": drv_res["notified_keycodes"],
+                    "skipped_held": drv_res["skipped_held"],
+                    "suppressed_by_byte01_bug": drv_res["suppressed_by_byte01_bug"],
+                    "messages_processed": step_msgs,
+                    "cursor": (self.cursor_row, self.cursor_col),
+                }
+            )
+
+        console_lines: list[str] = []
+        for row in self.console_buffer[: self.cursor_row + 1]:
+            s = "".join(c for c in row if c != "\0")
+            console_lines.append(s)
+
+        return {
+            "displayed_str": f"{self.tick:010d}",
+            "tick": self.tick,
+            "observer_count": len(self.driver.observers),
+            "console_lines": console_lines,
+            "printed_chars": printed_chars,
+            "suppressed_by_byte01_bug": suppressed_total,
+            "ignored_unmapped": ignored_unmapped,
+            "trace": trace,
+        }
+
+
+def generate_ch12_07_usb_hid_boot_report_and_diff_detection(
+    output_path: str | Path = "12/result/fig12_07_usb_hid_boot_report_and_diff_detection.png",
+) -> Path:
+    """Generate Fig 12.7: USB HID 8-byte boot report anatomy, pipeline, and edge-detection faults (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.4, 9.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.02, 1.05], height_ratios=[0.96, 1.14], hspace=0.38, wspace=0.22)
+
+    # Top panel: End-to-End Keyboard Interrupt -> Message -> Console Pipeline + Diff Banner
+    ax_pipe = fig.add_subplot(gs[0, :])
+    ax_pipe.set_xlim(0, 22)
+    ax_pipe.set_ylim(0, 10)
+    ax_pipe.axis("off")
+    ax_pipe.set_title(
+        "1. USB HID キーボード入力パイプライン (`Interrupt IN` → `HIDKeyboardDriver` → `Message::kKeyPush` → `Console`)",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    stages = [
+        (0.2, 3.8, "#E3F2FD", "#1565C0", "#0D47A1",
+         "① USB キーボード & xHC",
+         "Interface (3, 1, 1)\nSET_PROTOCOL(0=Boot)\n8B Interrupt IN TRB"),
+        (4.4, 4.1, "#FFF3E0", "#E65100", "#BF360C",
+         "② Top Half (MSI 0x40)",
+         "IntHandlerXHCI()\nmain_queue->push_back(\n  Message::kInterruptXHCI)"),
+        (8.9, 4.4, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "③ HIDKeyboardDriver",
+         "ProcessEvents() 内で\nOnDataReceived() 実行\nBuffer()[2..7] 差分検出"),
+        (13.7, 4.0, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "④ default_observer",
+         "InitializeKeyboard() 登録\nkeycode_map[keycode]\nMessage::kKeyPush 生成"),
+        (18.1, 3.7, "#E0F7FA", "#00695C", "#004D40",
+         "⑤ Main Loop 表示",
+         "if (ascii != 0)\n  printk(\"%c\", ascii)\nConsole::PutString()"),
+    ]
+    for x0, w0, fc, ec, tc, title, body in stages:
+        ax_pipe.add_patch(FancyBboxPatch((x0, 4.15), w0, 5.1, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_pipe.text(x0 + w0 / 2.0, 8.45, title, ha="center", va="center", fontsize=8.2, fontweight="bold", color=tc)
+        ax_pipe.text(x0 + w0 / 2.0, 6.00, body, ha="center", va="center", fontsize=7.25, color="#212121", linespacing=1.42)
+
+    for xa, xb in [(4.05, 4.35), (8.55, 8.85), (13.35, 13.65), (17.75, 18.05)]:
+        ax_pipe.annotate("", xy=(xb, 6.7), xytext=(xa, 6.7), arrowprops=dict(arrowstyle="->", lw=2.0, color="#37474F"))
+
+    diff_sum = Chapter12_3DiffCatalog.summary()
+    ax_pipe.add_patch(FancyBboxPatch((0.2, 0.4), 21.6, 3.05, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_pipe.text(
+        11.0, 1.92,
+        f"`osbook_day12b` → `osbook_day12c` 差分 ({diff_sum['files_changed']} files: +{diff_sum['total_added']} / -{diff_sum['total_deleted']} 行, 内タグ整理 4 files -8 行)\n"
+        "• 新規: `kernel/keyboard.hpp` (+12), `kernel/keyboard.cpp` (+38: `keycode_map[256]` + `InitializeKeyboard`)\n"
+        "• 拡張: `kernel/message.hpp` (+6: `kKeyPush` / `arg.keyboard`), `kernel/main.cpp` (+10/-7), `kernel/Makefile` (`keyboard.o`)",
+        ha="center", va="center", fontsize=7.55, fontweight="bold", color="#37474F", linespacing=1.45,
+    )
+
+    # Bottom-Left: 8-byte Boot Report Byte Layout + Modifier Bits + Mouse Comparison
+    ax_rep = fig.add_subplot(gs[1, 0])
+    ax_rep.set_xlim(0, 10)
+    ax_rep.set_ylim(0, 10)
+    ax_rep.axis("off")
+    ax_rep.set_title("2. USB HID Boot Protocol 8バイト入力レポート構造 (6KRO)", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    ax_rep.text(0.2, 9.35, "Keyboard Boot Input Report (`in_packet_size_ = 8` bytes, Protocol=1)", fontsize=8.4, fontweight="bold", color="#0D47A1")
+    byte_boxes = [
+        (0.2, 1.25, "Byte 0\nModifier\nBitmask", "#FFCDD2", "#C62828"),
+        (1.48, 1.10, "Byte 1\nReserved\n(0x00)", "#ECEFF1", "#546E7A"),
+        (2.61, 1.18, "Byte 2\nKey[0]\n(0x04='a')", "#C8E6C9", "#2E7D32"),
+        (3.82, 1.18, "Byte 3\nKey[1]\n(0x05='b')", "#C8E6C9", "#2E7D32"),
+        (5.03, 1.18, "Byte 4\nKey[2]", "#E8F5E9", "#388E3C"),
+        (6.24, 1.18, "Byte 5\nKey[3]", "#E8F5E9", "#388E3C"),
+        (7.45, 1.18, "Byte 6\nKey[4]", "#E8F5E9", "#388E3C"),
+        (8.66, 1.18, "Byte 7\nKey[5]", "#E8F5E9", "#388E3C"),
+    ]
+    for bx, bw, lbl, fc, ec in byte_boxes:
+        ax_rep.add_patch(FancyBboxPatch((bx, 7.25), bw, 1.75, boxstyle="round,pad=0.04", facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_rep.text(bx + bw / 2.0, 8.12, lbl, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#212121")
+
+    # Byte 0 bitfields
+    ax_rep.text(0.2, 6.65, "Byte 0 (Modifier Bitmask) — ※`day12c` では未使用 (`day12d` で参照)", fontsize=8.0, fontweight="bold", color="#B71C1C")
+    mod_bits = ["7\nRGUI", "6\nRAlt", "5\nRShf", "4\nRCtl", "3\nLGUI", "2\nLAlt", "1\nLShf", "0\nLCtl"]
+    for idx, mb in enumerate(mod_bits):
+        mx = 0.2 + idx * 1.20
+        col_fc = "#FFEBEE" if idx < 4 else "#FFF3E0"
+        ax_rep.add_patch(FancyBboxPatch((mx, 5.15), 1.14, 1.20, boxstyle="round,pad=0.03", facecolor=col_fc, edgecolor="#D84315", lw=1.2))
+        ax_rep.text(mx + 0.57, 5.75, mb, ha="center", va="center", fontsize=7.0, fontweight="bold", color="#212121")
+
+    # Mouse vs Keyboard comparison + 6KRO Phantom state note
+    ax_rep.add_patch(FancyBboxPatch((0.2, 0.45), 9.6, 4.25, boxstyle="round,pad=0.08", facecolor="#E8EAF6", edgecolor="#3F51B5", lw=1.4))
+    ax_rep.text(
+        0.45, 2.58,
+        "[Mouse vs Keyboard (`HIDBaseDriver` 共通基盤)]\n"
+        "• Mouse (`Protocol=2`): `in_packet_size_ = 3` ([Buttons, dx, dy]) — 相対変位\n"
+        "• Keyboard (`Protocol=1`): `in_packet_size_ = 8` ([Mod, 0, K0..K5]) — 押下中一覧\n"
+        "• なぜ差分検出が必須か: キーを押したままにすると 10ms ごとに同じ K0 が届くため、\n"
+        "  `PreviousBuffer()` と比較しないと 100 文字/秒 で連打暴走する！\n"
+        "• 7 キー以上同時押下 (6KRO 超過): 全 6 スロットが `0x01 (ErrorRollOver)` に変化",
+        fontsize=7.35, color="#1A237E", va="center", linespacing=1.45, fontweight="bold",
+    )
+
+    # Bottom-Right: Multi-step Polling Trace + Slot Shift + prev_buf[0] Bug Fault Injection
+    ax_tr = fig.add_subplot(gs[1, 1])
+    ax_tr.axis("off")
+    ax_tr.set_title("3. `OnDataReceived()` ポーリング差分検出と `prev_buf.begin()` 罠検証", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    demo_reports = [
+        ("t1: Press 'a'", HidBootKeyboardReport.from_keys(0x04)),
+        ("t2: Hold 'a'+'b'", HidBootKeyboardReport.from_keys(0x04, 0x05)),
+        ("t3: Release 'a' (slot shift!)", HidBootKeyboardReport.from_keys(0x05)),
+        ("t4: Hold LAlt (mod=0x04)", HidBootKeyboardReport.from_keys(modifier=0x04)),
+        ("t5: LAlt + Press 'a'(0x04)", HidBootKeyboardReport.from_keys(0x04, modifier=0x04)),
+        ("t6: Hold LGUI (mod=0x08)", HidBootKeyboardReport.from_keys(modifier=0x08)),
+        ("t7: LGUI + Press 'e'(0x08)", HidBootKeyboardReport.from_keys(0x08, modifier=0x08)),
+    ]
+    drv_bug = HIDKeyboardDriverSim()
+    drv_fix = HIDKeyboardDriverSim()
+
+    tbl_rows = []
+    tbl_cols = []
+    for label, rep in demo_reports:
+        r_bug = drv_bug.on_interrupt_completed(rep, bug_scan_from_byte0=True)
+        r_fix = drv_fix.on_interrupt_completed(rep, bug_scan_from_byte0=False)
+        mod_hex = f"0x{rep.modifier:02X}"
+        slots_str = "[" + ",".join(f"{k:02X}" for k in rep.keycodes[:3]) + "]"
+        bug_str = (
+            "DROPPED! (prev[0]一致)"
+            if r_bug["suppressed_by_byte01_bug"]
+            else (",".join(f"0x{k:02X}" for k in r_bug["notified_keycodes"]) or "(なし)")
+        )
+        fix_str = ",".join(f"0x{k:02X}" for k in r_fix["notified_keycodes"]) or "(なし)"
+        tbl_rows.append([label, mod_hex, slots_str, bug_str, fix_str])
+        if r_bug["suppressed_by_byte01_bug"]:
+            tbl_cols.append(["#FFEBEE", "#FFCDD2", "#FFEBEE", "#FFCDD2", "#C8E6C9"])
+        elif r_bug["notified_keycodes"]:
+            tbl_cols.append(["#E8F5E9", "#FFFFFF", "#FFFFFF", "#C8E6C9", "#C8E6C9"])
+        else:
+            tbl_cols.append(["#ECEFF1", "#FFFFFF", "#FFFFFF", "#ECEFF1", "#ECEFF1"])
+
+    tbl = ax_tr.table(
+        cellText=tbl_rows,
+        colLabels=["ステップ", "Byte0", "Key[0..2]", "day12c (begin+0)", "修正版 (begin+2)"],
+        cellColours=tbl_cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.27, 0.11, 0.21, 0.23, 0.18],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.05)
+    tbl.scale(1.0, 2.15)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 3, 4):
+            cell.get_text().set_fontweight("bold")
+
+    plt.suptitle(
+        "第12章 12.3 USB HID Boot Protocol キーボードレポート構造・差分検出・`prev_buf[0]` 落とし穴",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_08_hid_usage_table_and_message_layout(
+    output_path: str | Path = "12/result/fig12_08_hid_usage_table_and_message_layout.png",
+) -> Path:
+    """Generate Fig 12.8: keycode_map[256] heatmap, Message 24B kKeyPush layout, and init-order timeline (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.4, 9.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.18, 0.96], height_ratios=[1.25, 0.85], hspace=0.38, wspace=0.22)
+
+    # Top-Left: 16x16 keycode_map[256] Matrix (0x00..0xFF)
+    ax_map = fig.add_subplot(gs[0, 0])
+    grid_cat = np.zeros((16, 16), dtype=int)
+    for kc, av in enumerate(KEYCODE_MAP_DAY12C):
+        r, c = divmod(kc, 16)
+        if 0x04 <= kc <= 0x1D:
+            grid_cat[r, c] = 1  # Letters a-z
+        elif 0x1E <= kc <= 0x27:
+            grid_cat[r, c] = 2  # Digits 1-0
+        elif kc in (0x29, 0x2A):
+            grid_cat[r, c] = 5  # Esc/BS -> 0x08 quirk
+        elif 0x28 <= kc <= 0x38:
+            grid_cat[r, c] = 3  # Control & Punctuation
+        elif av != 0:
+            grid_cat[r, c] = 4  # Keypad & Non-US
+
+    cmap = ListedColormap(["#ECEFF1", "#BBDEFB", "#C8E6C9", "#FFE0B2", "#E1BEE7", "#FFCDD2"])
+    ax_map.imshow(grid_cat, cmap=cmap, vmin=0, vmax=5, aspect="auto")
+
+    for kc in range(256):
+        r, c = divmod(kc, 16)
+        av = KEYCODE_MAP_DAY12C[kc]
+        if av == 0:
+            txt = f"{kc:02X}\n·"
+            col = "#90A4AE"
+        elif av == ord("\n"):
+            txt = f"{kc:02X}\n\\n"
+            col = "#BF360C"
+        elif av == 0x08:
+            txt = f"{kc:02X}\n08"
+            col = "#B71C1C"
+        elif av == ord("\t"):
+            txt = f"{kc:02X}\n\\t"
+            col = "#BF360C"
+        elif av == ord(" "):
+            txt = f"{kc:02X}\nSP"
+            col = "#BF360C"
+        else:
+            txt = f"{kc:02X}\n{chr(av)}"
+            col = "#1A237E"
+        ax_map.text(c, r, txt, ha="center", va="center", fontsize=5.8, fontweight="bold", color=col)
+
+    ax_map.set_xticks(range(16))
+    ax_map.set_xticklabels([f"+{i:X}" for i in range(16)], fontsize=7.5, fontweight="bold")
+    ax_map.set_yticks(range(16))
+    ax_map.set_yticklabels([f"0x{r:X}_" for r in range(16)], fontsize=7.5, fontweight="bold")
+    ax_map.set_title(
+        f"1. `keycode_map[256]` 全256エントリ写像 (有効 {HidKeycodeMapper.mapped_count()} キー / 青:a-z 緑:0-9 橙:記号 紫:テンキー 赤:0x08)",
+        fontsize=9.4, fontweight="bold", color="#1A237E",
+    )
+    ax_map.grid(False)
+    for x in np.arange(-0.5, 16, 1):
+        ax_map.axvline(x, color="#CFD8DC", lw=0.6)
+        ax_map.axhline(x, color="#CFD8DC", lw=0.6)
+
+    # Top-Right: struct Message 24B Union Layout (kTimerTimeout vs kKeyPush)
+    ax_msg = fig.add_subplot(gs[0, 1])
+    ax_msg.set_xlim(0, 10)
+    ax_msg.set_ylim(0, 10)
+    ax_msg.axis("off")
+    ax_msg.set_title("2. `struct Message` (24B / align 8) の `kKeyPush` 共用体レイアウト", fontsize=10.0, fontweight="bold", color="#1A237E")
+
+    # Common Header (0..7)
+    ax_msg.text(0.25, 9.35, "全メッセージ共通先頭 8 バイト (`sizeof(Message) == 24` 不変!)", fontsize=8.3, fontweight="bold", color="#0D47A1")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 7.85), 4.5, 1.15, boxstyle="round,pad=0.04", facecolor="#BBDEFB", edgecolor="#1565C0", lw=1.5))
+    ax_msg.text(2.50, 8.42, "+0..+3 (4B): enum Type type\n0=kInterruptXHCI, 1=kTimerTimeout, 2=kKeyPush", ha="center", va="center", fontsize=7.1, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((4.85, 7.85), 4.9, 1.15, boxstyle="round,pad=0.04", facecolor="#ECEFF1", edgecolor="#78909C", lw=1.4))
+    ax_msg.text(7.30, 8.42, "+4..+7 (4B): Alignment Padding\n(union が alignof=8 要求のため)", ha="center", va="center", fontsize=7.1, fontweight="bold", color="#455A64")
+
+    # Union Variant A: arg.timer (16B)
+    ax_msg.text(0.25, 7.25, "Variant A: `arg.timer` (16B 利用 → Message 全体サイズを決定)", fontsize=8.0, fontweight="bold", color="#4A148C")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 5.75), 5.2, 1.15, boxstyle="round,pad=0.04", facecolor="#E1BEE7", edgecolor="#6A1B9A", lw=1.5))
+    ax_msg.text(2.85, 6.32, "+8..+15 (8B): unsigned long timeout", ha="center", va="center", fontsize=7.2, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((5.55, 5.75), 2.3, 1.15, boxstyle="round,pad=0.04", facecolor="#F3E5F5", edgecolor="#6A1B9A", lw=1.5))
+    ax_msg.text(6.70, 6.32, "+16..+19 (4B)\nint value", ha="center", va="center", fontsize=7.0, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((7.95, 5.75), 1.8, 1.15, boxstyle="round,pad=0.04", facecolor="#ECEFF1", edgecolor="#78909C", lw=1.3))
+    ax_msg.text(8.85, 6.32, "+20..+23\n4B pad", ha="center", va="center", fontsize=6.9, color="#455A64")
+
+    # Union Variant B: arg.keyboard (2B + 14B slack)
+    ax_msg.text(0.25, 5.15, "Variant B (`day12c` 追加): `arg.keyboard` (わずか 2B! サイズ増加 0B)", fontsize=8.0, fontweight="bold", color="#1B5E20")
+    ax_msg.add_patch(FancyBboxPatch((0.25, 3.65), 2.1, 1.15, boxstyle="round,pad=0.04", facecolor="#C8E6C9", edgecolor="#2E7D32", lw=1.6))
+    ax_msg.text(1.30, 4.22, "+8 (1B)\nuint8_t keycode", ha="center", va="center", fontsize=7.1, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((2.45, 3.65), 2.1, 1.15, boxstyle="round,pad=0.04", facecolor="#A5D6A7", edgecolor="#2E7D32", lw=1.6))
+    ax_msg.text(3.50, 4.22, "+9 (1B)\nchar ascii", ha="center", va="center", fontsize=7.1, fontweight="bold")
+    ax_msg.add_patch(FancyBboxPatch((4.65, 3.65), 5.1, 1.15, boxstyle="round,pad=0.04", facecolor="#F1F8E9", edgecolor="#81C784", lw=1.3, linestyle="--"))
+    ax_msg.text(7.20, 4.22, "+10..+23 (14B): union 剰余領域\n(`day12d` で +8 modifier が追加されても 24B のまま!)", ha="center", va="center", fontsize=7.0, color="#2E7D32", fontweight="bold")
+
+    ax_msg.add_patch(FancyBboxPatch((0.25, 0.35), 9.5, 2.8, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.4))
+    ax_msg.text(
+        0.48, 1.75,
+        "[設計上の重要ポイント]\n"
+        "• `std::deque<Message>` へ値コピーで積まれるため、24B と小さく動的確保不要。\n"
+        "• `keycode` (物理位置) と `ascii` (文字コード) の両方を積む設計により、\n"
+        "  `ascii == 0` の矢印キーや F1..F12 も将来の拡張で同じ型から参照可能。\n"
+        "• `day12c` の `0x29 (Esc) -> '\\b'` & `0x2A (BS) -> 0x08`: `Console` が `\\n` のみ\n"
+        "  特殊処理するため、`0x08` は `hankaku.txt` の `±` グリフとして描画される！",
+        fontsize=7.2, color="#37474F", va="center", linespacing=1.42, fontweight="bold",
+    )
+
+    # Bottom panel: Initialization Ordering Timeline (Safe vs Bug)
+    ax_init = fig.add_subplot(gs[1, :])
+    ax_init.set_xlim(0, 22)
+    ax_init.set_ylim(0, 10)
+    ax_init.axis("off")
+    ax_init.set_title("3. `InitializeKeyboard(*main_queue)` 初期化順序不変条件（なぜ `usb::xhci::Initialize()` の後でも動くのか？）", fontsize=10.3, fontweight="bold", color="#1A237E")
+
+    # Safe timeline
+    ax_init.add_patch(FancyBboxPatch((0.2, 5.25), 21.6, 4.15, boxstyle="round,pad=0.06", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_init.text(0.45, 8.85, "[OK] 正常系 (`osbook_day12c` `main.cpp` の実行順序): `default_observer` 登録が `NewClassDriver()` より必ず先行！", fontsize=8.5, fontweight="bold", color="#1B5E20")
+    safe_steps = [
+        (0.45, 4.4, "1. usb::xhci::Initialize()\nCommand Ring へ非同期要求\n(まだクラスドライバ未生成!)"),
+        (5.25, 4.6, "2. InitializeLAPICTimer()\n3. InitializeKeyboard(*main_queue)\ndefault_observer 静的変数を設定"),
+        (10.25, 5.4, "4. while(true) イベントループ突入\nMessage::kInterruptXHCI 受信\nProcessEvents() -> NewClassDriver()"),
+        (16.05, 5.5, "5. HIDKeyboardDriver 生成!\nSubscribeKeyPush(default_observer)\nnum_observers_ == 1 → 入力OK!"),
+    ]
+    for sx, sw, stxt in safe_steps:
+        ax_init.add_patch(FancyBboxPatch((sx, 5.55), sw, 2.75, boxstyle="round,pad=0.05", facecolor="#FFFFFF", edgecolor="#43A047", lw=1.3))
+        ax_init.text(sx + sw / 2.0, 6.92, stxt, ha="center", va="center", fontsize=7.25, fontweight="bold", color="#212121", linespacing=1.35)
+    for xa, xb in [(4.9, 5.2), (9.9, 10.2), (15.7, 16.0)]:
+        ax_init.annotate("", xy=(xb, 6.92), xytext=(xa, 6.92), arrowprops=dict(arrowstyle="->", lw=1.8, color="#1B5E20"))
+
+    # Fault timeline
+    ax_init.add_patch(FancyBboxPatch((0.2, 0.55), 21.6, 4.05, boxstyle="round,pad=0.06", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.5))
+    ax_init.text(0.45, 4.05, "[NG] 順序逆転バグ (もし `InitializeKeyboard()` より前に `ProcessEvents()` を呼んでしまった場合)", fontsize=8.5, fontweight="bold", color="#B71C1C")
+    ax_init.text(
+        0.55, 2.15,
+        "  • `NewClassDriver()` 実行時点で `usb::HIDKeyboardDriver::default_observer` が空 (`nullptr`) のため、`SubscribeKeyPush()` がスキップされる。\n"
+        "  • `InitializeKeyboard(*main_queue)` を後から呼んでも、生成済みの `HIDKeyboardDriver` インスタンスには遡って登録されない！\n"
+        "  • 結果: 割り込みも `OnDataReceived()` も動いているのに `num_observers_ == 0` のまま全キー入力が無音ドロップ（ホットプラグ時のみ復旧）。",
+        fontsize=7.55, fontweight="bold", color="#212121", va="center", linespacing=1.50,
+    )
+
+    plt.suptitle(
+        "第12章 12.3 `keycode_map[256]` 完全写像・`Message::kKeyPush` 24B 構造・初期化順序不変条件",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_09_day12c_typing_console_framebuffer_sim(
+    output_path: str | Path = "12/result/fig12_09_day12c_typing_console_framebuffer_sim.png",
+) -> Path:
+    """Generate Fig 12.9: End-to-end typing trace + MikanOS osbook_day12c GOP Framebuffer render (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.4, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.08, 1.02], height_ratios=[1.22, 0.92], hspace=0.34, wspace=0.20)
+
+    # Sequence of reports typed into MikanOS day12c
+    demo_sequence: list[tuple[str, HidBootKeyboardReport]] = [
+        ("Press 'm'", HidBootKeyboardReport.from_keys(0x10)),
+        ("Press 'i'", HidBootKeyboardReport.from_keys(0x0C)),
+        ("Press 'k'", HidBootKeyboardReport.from_keys(0x0E)),
+        ("Press 'a'", HidBootKeyboardReport.from_keys(0x04)),
+        ("Press 'n'", HidBootKeyboardReport.from_keys(0x11)),
+        ("Space", HidBootKeyboardReport.from_keys(0x2C)),
+        ("Press '1','2','3'", HidBootKeyboardReport.from_keys(0x1E, 0x1F, 0x20)),
+        ("Hold '3' (ignore)", HidBootKeyboardReport.from_keys(0x20)),
+        ("F1 (ascii==0)", HidBootKeyboardReport.from_keys(0x3A)),
+        ("Enter ('\\n')", HidBootKeyboardReport.from_keys(0x28)),
+        ("Press 'a','b','c'", HidBootKeyboardReport.from_keys(0x04, 0x05, 0x06)),
+        ("Release all", HidBootKeyboardReport.from_keys()),
+    ]
+    sim_ok = MikanOSDay12cSim(init_order_bug=False, bug_scan_from_byte0=True, start_tick=161)
+    res_ok = sim_ok.run_reports([r for _, r in demo_sequence])
+
+    sim_bug = MikanOSDay12cSim(init_order_bug=True, bug_scan_from_byte0=True, start_tick=161)
+    res_bug = sim_bug.run_reports([r for _, r in demo_sequence])
+
+    # Top-Left: Event Trace Table
+    ax_tbl = fig.add_subplot(gs[0, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("1. USB キー入力イベント処理トレース (`mikan 123\\nabc` + 連打抑止 + F1無視)", fontsize=9.9, fontweight="bold", color="#1A237E")
+
+    rows = []
+    cols = []
+    for (desc, _), tr in zip(demo_sequence, res_ok["trace"]):
+        rep = tr["report"]
+        slots = " ".join(f"{k:02X}" for k in rep.keycodes[:3])
+        if tr["messages_processed"]:
+            kcs = ",".join(f"0x{m['keycode']:02X}" for m in tr["messages_processed"])
+            asciis = ",".join(
+                ("\\n" if m["ascii"] == 10 else ("0(無視)" if m["ascii"] == 0 else repr(chr(m["ascii"]))))
+                for m in tr["messages_processed"]
+            )
+        else:
+            kcs = "-"
+            asciis = "(変化なし)"
+        r_c, c_c = tr["cursor"]
+        rows.append([desc, slots, kcs, asciis, f"({r_c},{c_c})"])
+        if desc.startswith("F1"):
+            cols.append(["#FFF3E0", "#FFFFFF", "#FFE0B2", "#FFE0B2", "#ECEFF1"])
+        elif tr["messages_processed"]:
+            cols.append(["#E8F5E9", "#FFFFFF", "#E3F2FD", "#C8E6C9", "#E8F5E9"])
+        else:
+            cols.append(["#ECEFF1", "#FFFFFF", "#ECEFF1", "#ECEFF1", "#ECEFF1"])
+
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["操作", "Key[0..2]", "kKeyPush", "ascii", "カーソル"],
+        cellColours=cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.28, 0.17, 0.21, 0.20, 0.14],
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.95)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 3):
+            cell.get_text().set_fontweight("bold")
+
+    # Bottom-Left: Comparison Summary Box (Safe day12c vs Init Order Bug vs 12.3->12.4 Next)
+    ax_cmp = fig.add_subplot(gs[1, 0])
+    ax_cmp.set_xlim(0, 10)
+    ax_cmp.set_ylim(0, 10)
+    ax_cmp.axis("off")
+    ax_cmp.set_title("2. 正常動作 vs 初期化順序バグ比較 & `day12c` の制限事項", fontsize=10.0, fontweight="bold", color="#1A237E", pad=6)
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 5.25), 9.6, 4.25, boxstyle="round,pad=0.07", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_cmp.text(
+        0.45, 7.38,
+        f"[正常起動 `osbook_day12c` (`observers_ = {res_ok['observer_count']}`)]\n"
+        f"• 画面出力行: {res_ok['console_lines']}\n"
+        f"• 出力文字数: {len(res_ok['printed_chars'])} 文字 / 未定義キー無視 (`F1`): {len(res_ok['ignored_unmapped'])} 件\n"
+        "• サンプル `Timer(200, 2)` 出力が消え、ユーザのタイピングがコンソールを専有！",
+        fontsize=7.45, fontweight="bold", color="#1B5E20", va="center", linespacing=1.45,
+    )
+
+    ax_cmp.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 4.40, boxstyle="round,pad=0.07", facecolor="#FFF3E0", edgecolor="#E65100", lw=1.5))
+    ax_cmp.text(
+        0.45, 2.55,
+        f"[初期化順序バグ (`observers_ = {res_bug['observer_count']}`) & 残る課題]\n"
+        f"• 順序逆転時の画面行: {res_bug['console_lines']} (全キー入力喪失!)\n"
+        "• `day12c` 時点の残課題 (次節 12.4〜12.6 で順次解決):\n"
+        "  ① Shift/Ctrl 等モディファイア未反映 (`day12d` で `ObserverType` 拡張)\n"
+        "  ② `prev_buf.begin()` バグ (`day12d` で `begin() + 2` へ修正)\n"
+        "  ③ コンソールではなく GUI テキストボックスへ入力 (`day12e`/`12f`)",
+        fontsize=7.35, fontweight="bold", color="#BF360C", va="center", linespacing=1.42,
+    )
+
+    # Right panel: MikanOS day12c GOP FrameBuffer Simulation
+    ax_fb = fig.add_subplot(gs[:, 1])
+    fb = _render_day12_desktop_framebuffer(
+        console_lines=res_ok["console_lines"],
+        displayed_counter=res_ok["displayed_str"],
+    )
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title(
+        f"3. MikanOS `osbook_day12c` 起動画面再現 (`t = {res_ok['tick']/100:.2f}s`, `tick = {res_ok['displayed_str']}`)",
+        fontsize=10.1, fontweight="bold", color="#1A237E",
+    )
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "USB キーボードから入力された文字が\n"
+        "`Message::kKeyPush` → `printk(\"%c\")` で\n"
+        "コンソールへリアルタイム描画！\n"
+        "(\"mikan 123\" + Enter + \"abc\")",
+        xy=(80, 44), xytext=(36, 128),
+        fontsize=7.45, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#2E7D32"),
+    )
+    ax_fb.annotate(
+        "Hello Window 10桁カウンタ:\n"
+        "`0000000185` (100 Hz 継続中!)",
+        xy=(410, 125), xytext=(318, 222),
+        fontsize=7.45, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+
+    plt.suptitle(
+        "第12章 12.3 MikanOS `osbook_day12c` USB キーボードエコー & GOP フレームバッファ実行再現",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_07_usb_hid_boot_report_and_diff_detection = generate_ch12_07_usb_hid_boot_report_and_diff_detection
+plot_fig12_08_hid_usage_table_and_message_layout = generate_ch12_08_hid_usage_table_and_message_layout
+plot_fig12_09_day12c_typing_console_framebuffer_sim = generate_ch12_09_day12c_typing_console_framebuffer_sim
