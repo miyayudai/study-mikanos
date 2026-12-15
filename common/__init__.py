@@ -686,6 +686,17 @@ from common.os_sim import (
     plot_fig12_02_fadt_276byte_layout_and_flags,
     generate_ch12_03_xsdt_scan_trace_and_day12a_faults,
     plot_fig12_03_xsdt_scan_trace_and_day12a_faults,
+    Chapter12_2DiffCatalog,
+    PMTimerHardwareSim,
+    WaitMillisecondsSim,
+    LAPICCalibratorSim,
+    MikanOSDay12bSim,
+    generate_ch12_04_pm_timer_architecture_and_24bit_wrap,
+    plot_fig12_04_pm_timer_architecture_and_24bit_wrap,
+    generate_ch12_05_lapic_calibration_and_freq_normalization,
+    plot_fig12_05_lapic_calibration_and_freq_normalization,
+    generate_ch12_06_day12b_wallclock_boot_and_console_sim,
+    plot_fig12_06_day12b_wallclock_boot_and_console_sim,
 )
 
 __all__ = [
@@ -1374,4 +1385,15 @@ __all__ = [
     "plot_fig12_02_fadt_276byte_layout_and_flags",
     "generate_ch12_03_xsdt_scan_trace_and_day12a_faults",
     "plot_fig12_03_xsdt_scan_trace_and_day12a_faults",
+    "Chapter12_2DiffCatalog",
+    "PMTimerHardwareSim",
+    "WaitMillisecondsSim",
+    "LAPICCalibratorSim",
+    "MikanOSDay12bSim",
+    "generate_ch12_04_pm_timer_architecture_and_24bit_wrap",
+    "plot_fig12_04_pm_timer_architecture_and_24bit_wrap",
+    "generate_ch12_05_lapic_calibration_and_freq_normalization",
+    "plot_fig12_05_lapic_calibration_and_freq_normalization",
+    "generate_ch12_06_day12b_wallclock_boot_and_console_sim",
+    "plot_fig12_06_day12b_wallclock_boot_and_console_sim",
 ]

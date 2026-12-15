@@ -300,6 +300,9 @@ add_test(NAME test_ch11_os_chapter11_exercises COMMAND ch11_os_chapter11_exercis
 add_executable(ch12_locating_acpi_fadt src/ch12/os_chapter12_fadt.cpp)
 add_test(NAME test_ch12_locating_acpi_fadt COMMAND ch12_locating_acpi_fadt)
 
+add_executable(ch12_calibrating_lapic_timer src/ch12/os_chapter12_pm_timer.cpp)
+add_test(NAME test_ch12_calibrating_lapic_timer COMMAND ch12_calibrating_lapic_timer)
+
 
 
 

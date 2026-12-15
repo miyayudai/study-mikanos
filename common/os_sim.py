@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 import struct
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.patches import Rectangle, FancyBboxPatch, ArrowStyle
@@ -47533,3 +47533,945 @@ def generate_ch12_03_xsdt_scan_trace_and_day12a_faults(
 plot_fig12_01_acpi_pointer_chain_and_xsdt_layout = generate_ch12_01_acpi_pointer_chain_and_xsdt_layout
 plot_fig12_02_fadt_276byte_layout_and_flags = generate_ch12_02_fadt_276byte_layout_and_flags
 plot_fig12_03_xsdt_scan_trace_and_day12a_faults = generate_ch12_03_xsdt_scan_trace_and_day12a_faults
+
+
+
+# =============================================================================
+# Chapter 12.2: Calibrating LAPIC Timer with ACPI PM Timer (`osbook_day12b`)
+# =============================================================================
+
+
+class Chapter12_2DiffCatalog:
+    """Exact diff telemetry between `osbook_day12a` and `osbook_day12b`."""
+
+    FROM_TAG = "osbook_day12a"
+    TO_TAG = "osbook_day12b"
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "MikanLoaderPkg/Loader.inf",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `#@range_begin/end(acpi_guid)` 削除（機能変更なし）",
+        },
+        {
+            "file": "MikanLoaderPkg/Main.c",
+            "added": 0,
+            "deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `// #@@range_begin/end(get_acpitable)` 削除（機能変更なし）",
+        },
+        {
+            "file": "kernel/acpi.hpp",
+            "added": 4,
+            "deleted": 4,
+            "category": "pm_timer_api",
+            "summary": "`kPMTimerFreq = 3579545` 定数と `WaitMilliseconds(unsigned long msec)` 宣言追加（+タグ整理）",
+        },
+        {
+            "file": "kernel/acpi.cpp",
+            "added": 17,
+            "deleted": 10,
+            "category": "pm_timer_impl",
+            "summary": "`#include \"asmfunc.h\"` と `WaitMilliseconds()`（`IoIn32(fadt->pm_tmr_blk)` + 24/32bitラップ処理）実装",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 0,
+            "deleted": 4,
+            "category": "tag_cleanup",
+            "summary": "書籍用タグ `receive_rsdp` / `call_init_acpi` 削除（機能変更なし）",
+        },
+        {
+            "file": "kernel/timer.hpp",
+            "added": 4,
+            "deleted": 0,
+            "category": "lapic_freq_api",
+            "summary": "`extern unsigned long lapic_timer_freq;` と `const int kTimerFreq = 100;` 追加",
+        },
+        {
+            "file": "kernel/timer.cpp",
+            "added": 15,
+            "deleted": 1,
+            "category": "lapic_calibration",
+            "summary": "100ms ワンショット計測による `lapic_timer_freq = elapsed * 10` と `initial_count = lapic_timer_freq / kTimerFreq` 実装",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return exact file count and added/deleted/net line totals for `day12a -> day12b`."""
+        total_added = sum(d["added"] for d in cls.FILE_DELTAS)
+        total_deleted = sum(d["deleted"] for d in cls.FILE_DELTAS)
+        kernel_files = [d for d in cls.FILE_DELTAS if d["file"].startswith("kernel/")]
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "kernel_files_changed": len(kernel_files),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+            "net_delta": total_added - total_deleted,
+        }
+
+
+@dataclass
+class PMTimerHardwareSim:
+    """Hardware-faithful simulator of the 3.579545 MHz ACPI Power Management Timer.
+
+    Models `kPMTimerFreq = 3579545` Hz (NTSC color subcarrier `315 / 88` MHz =
+    `14.31818 MHz / 4`) with either 24-bit (`TMR_VAL_EXT = 0`) or 32-bit
+    (`TMR_VAL_EXT = 1`) rollover and optional PMIO polling latency.
+    """
+
+    ACPI_PM_FREQ_HZ: ClassVar[int] = 3_579_545
+    NTSC_NUMERATOR_HZ: ClassVar[int] = 315_000_000
+    NTSC_DENOMINATOR: ClassVar[int] = 88
+
+    pm_timer_32bit: bool = False
+    pm_tmr_blk: int = 0x0608
+    initial_counter: int = 0
+    io_poll_step_ticks: int = 1
+
+    def __post_init__(self) -> None:
+        if self.io_poll_step_ticks <= 0:
+            raise ValueError("io_poll_step_ticks must be positive")
+        self.counter_raw: int = self.initial_counter & self.counter_mask
+        self.total_elapsed_ticks: int = 0
+        self.io_read_count: int = 0
+
+    @property
+    def bit_width(self) -> int:
+        """Return 32 when `TMR_VAL_EXT` is set, else 24."""
+        return 32 if self.pm_timer_32bit else 24
+
+    @property
+    def counter_mask(self) -> int:
+        """Return counter bitmask (`0xFFFFFFFF` or `0x00FFFFFF`)."""
+        return 0xFFFF_FFFF if self.pm_timer_32bit else 0x00FF_FFFF
+
+    @property
+    def wrap_modulus(self) -> int:
+        """Return `2^bit_width` roll-over modulus."""
+        return 1 << self.bit_width
+
+    def wrap_period_seconds(self) -> float:
+        """Return counter wrap-around period in seconds."""
+        return float(self.wrap_modulus) / float(self.ACPI_PM_FREQ_HZ)
+
+    def read_pm_timer(self, advance: bool = False) -> int:
+        """Simulate `IoIn32(fadt->pm_tmr_blk)` (PMIO 32-bit read)."""
+        if advance:
+            self.advance_ticks(self.io_poll_step_ticks)
+        self.io_read_count += 1
+        return self.counter_raw & self.counter_mask
+
+    def advance_ticks(self, ticks: int) -> int:
+        """Advance hardware counter by `ticks` PM ticks modulo `2^bit_width`."""
+        if ticks < 0:
+            raise ValueError("ticks must be non-negative")
+        self.counter_raw = (self.counter_raw + ticks) & self.counter_mask
+        self.total_elapsed_ticks += ticks
+        return self.counter_raw
+
+    @classmethod
+    def quantization_metrics(cls, msec: int) -> dict[str, float | int]:
+        """Compute exact integer truncation quantization error for `kPMTimerFreq * msec / 1000`."""
+        if msec < 0:
+            raise ValueError("msec must be non-negative")
+        exact_ticks = (cls.ACPI_PM_FREQ_HZ * msec) / 1000.0
+        int_ticks = (cls.ACPI_PM_FREQ_HZ * msec) // 1000
+        actual_ms = (int_ticks / cls.ACPI_PM_FREQ_HZ) * 1000.0
+        error_us = (actual_ms - msec) * 1000.0
+        rel_ppm = ((actual_ms - msec) / msec * 1e6) if msec > 0 else 0.0
+        return {
+            "target_msec": msec,
+            "exact_ticks": exact_ticks,
+            "int_ticks": int_ticks,
+            "actual_msec": actual_ms,
+            "error_us": error_us,
+            "relative_error_ppm": rel_ppm,
+        }
+
+
+class WaitMillisecondsSim:
+    """Faithful model of `acpi::WaitMilliseconds(unsigned long msec)` and its edge/fault modes."""
+
+    DEFAULT_MAX_POLLS = 20_000_000
+
+    @classmethod
+    def run(
+        cls,
+        hw: PMTimerHardwareSim,
+        msec: int,
+        simulate_bug_no_24bit_mask: bool = False,
+        simulate_bug_no_wrap_guard: bool = False,
+        max_polls: int = DEFAULT_MAX_POLLS,
+    ) -> dict[str, Any]:
+        """Execute MikanOS `WaitMilliseconds(msec)` against `hw` with full trace."""
+        if msec < 0:
+            raise ValueError("msec must be non-negative")
+
+        ticks_before = hw.total_elapsed_ticks
+        pm_timer_32 = hw.pm_timer_32bit
+        start = hw.read_pm_timer(advance=False)
+
+        delta_ticks = (hw.ACPI_PM_FREQ_HZ * msec) // 1000
+        raw_end = (start + delta_ticks) & 0xFFFF_FFFF
+        if not pm_timer_32 and not simulate_bug_no_24bit_mask:
+            end = raw_end & 0x00FF_FFFF
+        else:
+            end = raw_end
+
+        wrapped = end < start
+        phase_a_polls = 0
+        phase_b_polls = 0
+        fault_mode = "OK"
+
+        # Phase A: Wait until counter rolls over to < start when end < start
+        if wrapped and not simulate_bug_no_wrap_guard:
+            while True:
+                phase_a_polls += 1
+                if hw.read_pm_timer(advance=True) < start:
+                    break
+                if phase_a_polls >= max_polls:
+                    fault_mode = "TIMEOUT_PHASE_A"
+                    break
+
+        # Phase B: Wait until counter reaches end
+        if fault_mode == "OK":
+            while True:
+                phase_b_polls += 1
+                if hw.read_pm_timer(advance=True) >= end:
+                    break
+                if phase_b_polls >= max_polls:
+                    fault_mode = (
+                        "HANG_MISSING_24BIT_MASK"
+                        if (simulate_bug_no_24bit_mask and not pm_timer_32 and end > 0x00FF_FFFF)
+                        else "TIMEOUT_PHASE_B"
+                    )
+                    break
+
+        elapsed_pm_ticks = hw.total_elapsed_ticks - ticks_before
+        if fault_mode == "OK" and delta_ticks >= hw.wrap_modulus:
+            fault_mode = "EXCEEDED_MAX_PERIOD"
+        elif fault_mode == "OK" and simulate_bug_no_wrap_guard and wrapped:
+            fault_mode = "ZERO_WAIT_MISSING_WRAP_GUARD"
+
+        actual_wait_ms = (elapsed_pm_ticks / hw.ACPI_PM_FREQ_HZ) * 1000.0
+        error_us = (actual_wait_ms - msec) * 1000.0
+        return {
+            "pm_timer_bits": hw.bit_width,
+            "pm_tmr_blk": hw.pm_tmr_blk,
+            "target_wait_ms": float(msec),
+            "delta_ticks_expected": delta_ticks,
+            "start": start,
+            "raw_end": raw_end,
+            "end": end,
+            "wrapped": wrapped,
+            "phase_a_polls": phase_a_polls,
+            "phase_b_polls": phase_b_polls,
+            "elapsed_pm_ticks": elapsed_pm_ticks,
+            "actual_wait_ms": actual_wait_ms,
+            "error_us": error_us,
+            "fault_mode": fault_mode,
+        }
+
+
+class LAPICCalibratorSim:
+    """Faithful simulator of `InitializeLAPICTimer` calibration (`osbook_day12b`)."""
+
+    COUNT_MAX = 0xFFFF_FFFF
+    K_TIMER_FREQ = 100
+    CALIBRATION_WINDOW_MS = 100
+    DAY12A_FIXED_INITIAL_COUNT = 0x0100_0000  # 16,777,216
+
+    @classmethod
+    def calibrate(
+        cls,
+        bus_freq_hz: int,
+        pm_timer_32bit: bool = False,
+        initial_pm_counter: int = 0x0010_0000,
+        io_poll_step_ticks: int = 1,
+        calibration_window_ms: int = CALIBRATION_WINDOW_MS,
+        simulate_bug_no_24bit_mask: bool = False,
+        simulate_bug_no_wrap_guard: bool = False,
+        simulate_32bit_mul_overflow: bool = False,
+    ) -> dict[str, Any]:
+        """Simulate full 4-phase LAPIC Timer calibration using ACPI PM Timer."""
+        if bus_freq_hz <= 0:
+            raise ValueError("bus_freq_hz must be positive")
+        if calibration_window_ms <= 0:
+            raise ValueError("calibration_window_ms must be positive")
+
+        hw = PMTimerHardwareSim(
+            pm_timer_32bit=pm_timer_32bit,
+            initial_counter=initial_pm_counter,
+            io_poll_step_ticks=io_poll_step_ticks,
+        )
+
+        # Phase 1: divide 1:1, masked one-shot
+        divide_config = 0b1011
+        lvt_phase1 = 0b001 << 16  # 0x00010000: mode=00 (one-shot), masked=1
+
+        # Phase 2: StartLAPICTimer() -> WaitMilliseconds(100) -> LAPICTimerElapsed() -> StopLAPICTimer()
+        wait_res = WaitMillisecondsSim.run(
+            hw=hw,
+            msec=calibration_window_ms,
+            simulate_bug_no_24bit_mask=simulate_bug_no_24bit_mask,
+            simulate_bug_no_wrap_guard=simulate_bug_no_wrap_guard,
+            max_polls=500_000,
+        )
+
+        if wait_res["fault_mode"] == "HANG_MISSING_24BIT_MASK":
+            return {
+                "bus_freq_hz": bus_freq_hz,
+                "calibration_ok": False,
+                "fault_mode": "HANG_MISSING_24BIT_MASK",
+                "wait_result": wait_res,
+                "lvt_phase1": lvt_phase1,
+                "lvt_phase4": None,
+                "divide_config": divide_config,
+                "elapsed_lapic_counts": None,
+                "lapic_timer_freq": None,
+                "initial_count_day12b": None,
+                "tick_period_ms_day12b": None,
+                "tick_freq_hz_day12b": None,
+            }
+
+        actual_wait_sec = wait_res["elapsed_pm_ticks"] / hw.ACPI_PM_FREQ_HZ
+        elapsed_exact = bus_freq_hz * actual_wait_sec
+        elapsed_u32 = int(round(elapsed_exact)) & 0xFFFF_FFFF
+
+        scale = 1000 // calibration_window_ms
+        if simulate_32bit_mul_overflow:
+            lapic_timer_freq = (elapsed_u32 * scale) & 0xFFFF_FFFF
+        else:
+            lapic_timer_freq = elapsed_u32 * scale
+
+        # Phase 4: divide 1:1, unmasked periodic, vector 0x41
+        lvt_phase4 = (0b010 << 16) | 0x41  # 0x00020041
+        initial_count_day12b = lapic_timer_freq // cls.K_TIMER_FREQ
+        if initial_count_day12b > 0:
+            tick_period_ms = (initial_count_day12b / bus_freq_hz) * 1000.0
+            tick_freq_hz = bus_freq_hz / initial_count_day12b
+        else:
+            tick_period_ms = float("inf")
+            tick_freq_hz = 0.0
+
+        day12a_tick_period_ms = (cls.DAY12A_FIXED_INITIAL_COUNT / bus_freq_hz) * 1000.0
+        freq_error_pct = ((lapic_timer_freq - bus_freq_hz) / bus_freq_hz) * 100.0
+
+        return {
+            "bus_freq_hz": bus_freq_hz,
+            "calibration_ok": wait_res["fault_mode"] == "OK" and initial_count_day12b > 0,
+            "fault_mode": wait_res["fault_mode"],
+            "wait_result": wait_res,
+            "lvt_phase1": lvt_phase1,
+            "lvt_phase4": lvt_phase4,
+            "divide_config": divide_config,
+            "elapsed_lapic_counts": elapsed_u32,
+            "lapic_timer_freq": lapic_timer_freq,
+            "freq_error_pct": freq_error_pct,
+            "initial_count_day12b": initial_count_day12b,
+            "tick_period_ms_day12b": tick_period_ms,
+            "tick_freq_hz_day12b": tick_freq_hz,
+            "day12a_tick_period_ms": day12a_tick_period_ms,
+            "day12a_timer200_wall_s": 200.0 * day12a_tick_period_ms / 1000.0,
+            "day12b_timer200_wall_s": 200.0 * tick_period_ms / 1000.0 if initial_count_day12b > 0 else float("inf"),
+            "day12a_timer600_wall_s": 600.0 * day12a_tick_period_ms / 1000.0,
+            "day12b_timer600_wall_s": 600.0 * tick_period_ms / 1000.0 if initial_count_day12b > 0 else float("inf"),
+        }
+
+
+class MikanOSDay12bSim:
+    """End-to-end wall-clock synchronized boot simulator for `osbook_day12b`."""
+
+    ENVIRONMENT_PROFILES: tuple[tuple[str, int], ...] = (
+        ("Modern Core Crystal (24 MHz)", 24_000_000),
+        ("Legacy FSB / Bochs (100 MHz)", 100_000_000),
+        ("Server / Workstation (250 MHz)", 250_000_000),
+        ("QEMU / Modern x86 (1.0 GHz)", 1_000_000_000),
+    )
+
+    def __init__(
+        self,
+        bus_freq_hz: int = 1_000_000_000,
+        pm_timer_32bit: bool = False,
+        pm_tmr_blk: int = 0x0608,
+        initial_pm_counter: int = 0x00FF_0000,
+    ) -> None:
+        self.bus_freq_hz = bus_freq_hz
+        self.pm_timer_32bit = pm_timer_32bit
+        self.pm_tmr_blk = pm_tmr_blk
+        self.initial_pm_counter = initial_pm_counter
+
+    def run(self, total_ticks: int = 620) -> dict[str, Any]:
+        """Run ACPI FADT discovery -> PM-timer LAPIC calibration -> `day12b` event loop."""
+        arena = AcpiTableArenaSim(pm_tmr_blk=self.pm_tmr_blk, pm_timer_32bit=self.pm_timer_32bit)
+        day12a_res = MikanOSDay12aSim(arena).run()
+        cal = LAPICCalibratorSim.calibrate(
+            bus_freq_hz=self.bus_freq_hz,
+            pm_timer_32bit=self.pm_timer_32bit,
+            initial_pm_counter=self.initial_pm_counter,
+        )
+        loop_res = MikanOSDay11dSim().run(total_ticks=total_ticks)
+
+        tick_sec = cal["tick_period_ms_day12b"] / 1000.0
+        events_with_wallclock = []
+        for ev in loop_res["events"]:
+            events_with_wallclock.append(
+                {
+                    **ev,
+                    "wall_seconds": ev["observed_tick"] * tick_sec,
+                    "expected_wall_seconds": ev["msg_timeout"] / float(LAPICCalibratorSim.K_TIMER_FREQ),
+                }
+            )
+
+        return {
+            "acpi_ok": day12a_res["boot_ok"],
+            "fadt_addr": day12a_res["fadt_addr"],
+            "pm_tmr_blk": day12a_res["pm_tmr_blk"],
+            "pm_timer_bits": day12a_res["pm_timer_bits"],
+            "calibration": cal,
+            "total_ticks": total_ticks,
+            "total_wall_seconds": total_ticks * tick_sec,
+            "displayed_str": loop_res["displayed_str"],
+            "console_lines": loop_res["console_lines"],
+            "events": events_with_wallclock,
+        }
+
+    @classmethod
+    def compare_environments(cls) -> list[dict[str, Any]]:
+        """Compare `day12a` (fixed 0x1000000) vs `day12b` (ACPI calibrated) across 4 CPUs."""
+        rows = []
+        for label, freq in cls.ENVIRONMENT_PROFILES:
+            cal = LAPICCalibratorSim.calibrate(bus_freq_hz=freq, initial_pm_counter=0x00FF_0000)
+            rows.append(
+                {
+                    "label": label,
+                    "bus_freq_hz": freq,
+                    "day12a_tick_ms": cal["day12a_tick_period_ms"],
+                    "day12b_tick_ms": cal["tick_period_ms_day12b"],
+                    "day12a_timer200_s": cal["day12a_timer200_wall_s"],
+                    "day12b_timer200_s": cal["day12b_timer200_wall_s"],
+                    "day12a_timer600_s": cal["day12a_timer600_wall_s"],
+                    "day12b_timer600_s": cal["day12b_timer600_wall_s"],
+                    "initial_count_day12b": cal["initial_count_day12b"],
+                    "lapic_timer_freq": cal["lapic_timer_freq"],
+                }
+            )
+        return rows
+
+
+def _render_day12_desktop_framebuffer(
+    console_lines: list[str],
+    displayed_counter: str,
+    width: int = 640,
+    height: int = 400,
+    mouse_xy: tuple[int, int] = (200, 220),
+) -> FrameBufferSimulator:
+    """Render standard MikanOS Chapter 11/12 desktop, console, Hello Window, and cursor."""
+    fb = FrameBufferSimulator(width=width, height=height)
+    fb.fill_rectangle(0, 0, width, height - 50, (45, 118, 237))
+    fb.fill_rectangle(0, height - 50, width, 50, (1, 8, 17))
+    fb.fill_rectangle(0, height - 50, width // 5, 50, (80, 80, 80))
+    fb.draw_rectangle(10, height - 40, 30, 30, (160, 160, 160))
+
+    for row_idx, line in enumerate(console_lines[:10]):
+        _draw_mikan_text(fb.buffer, 0, row_idx * 16, line, (255, 255, 255))
+
+    wx, wy, ww, wh = 300, 100, 160, 52
+    fb.fill_rectangle(wx, wy, ww, 1, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, (255, 255, 255))
+    fb.fill_rectangle(wx, wy, 1, wh, (198, 198, 198))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, (255, 255, 255))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, (132, 132, 132))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, (0, 0, 0))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, (198, 198, 198))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, (0, 0, 132))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, (132, 132, 132))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, (0, 0, 0))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, "Hello Window", (255, 255, 255))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    palette = {"@": (0, 0, 0), "$": (132, 132, 132), ":": (198, 198, 198)}
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            col = palette.get(ch, (255, 255, 255))
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 28, displayed_counter, (0, 0, 0))
+
+    mx, my = mouse_xy
+    for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+        for dx, ch in enumerate(line):
+            if ch == "@":
+                fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+            elif ch == ".":
+                fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+    return fb
+
+
+def generate_ch12_04_pm_timer_architecture_and_24bit_wrap(
+    output_path: str | Path = "12/result/fig12_04_pm_timer_architecture_and_24bit_wrap.png",
+) -> Path:
+    """Generate Fig 12.4: ACPI PM Timer hardware, 24/32-bit wrap geometry, and fault matrix (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 9.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.08, 1.0], height_ratios=[1.05, 1.08], hspace=0.40, wspace=0.22)
+
+    # Top panel: PM Timer Hardware Pipeline + 3.579545 MHz Crystal Origin + Diff Summary
+    ax_pipe = fig.add_subplot(gs[0, :])
+    ax_pipe.set_xlim(0, 22)
+    ax_pipe.set_ylim(0, 10)
+    ax_pipe.axis("off")
+    ax_pipe.set_title(
+        "1. ACPI PM タイマ (`3.579545 MHz`) ハードウェア読み出し経路と `WaitMilliseconds()` 制御フロー",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    pipe_boxes = [
+        (0.3, 4.4, "#E3F2FD", "#1565C0", "#0D47A1",
+         "NTSC 基準水晶発振子",
+         "14.31818 MHz ÷ 4\n= 3,579,545 Hz (kPMTimerFreq)\n1 tick ≈ 279.365 ns"),
+        (5.4, 4.7, "#FFF3E0", "#E65100", "#BF360C",
+         "FADT & PM1_TMR (PMIO)",
+         "fadt->pm_tmr_blk (例: 0x0608)\nflags Bit 8 (TMR_VAL_EXT):\n  0=24bit (0..0xFFFFFF)"),
+        (10.8, 4.9, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "IoIn32() x86 アセンブリ",
+         "mov dx, di  ; addr=pm_tmr_blk\nin eax, dx  ; 32bit I/O読出\nret         ; EAXでカウンタ返却"),
+        (16.4, 5.3, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "acpi::WaitMilliseconds(100)",
+         "Δ = 3579545 × 100 / 1000 = 357,954\n24bit時: end &= 0x00ffffffu\nif (end < start) 二段階ラップ待機"),
+    ]
+    for x0, w0, fc, ec, tc, title, body in pipe_boxes:
+        ax_pipe.add_patch(FancyBboxPatch((x0, 4.2), w0, 5.1, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax_pipe.text(x0 + w0 / 2.0, 8.45, title, ha="center", va="center", fontsize=8.4, fontweight="bold", color=tc)
+        ax_pipe.text(x0 + w0 / 2.0, 6.05, body, ha="center", va="center", fontsize=7.45, color="#212121", linespacing=1.45)
+
+    for xa, xb in [(4.75, 5.35), (10.15, 10.75), (15.75, 16.35)]:
+        ax_pipe.annotate("", xy=(xb, 6.75), xytext=(xa, 6.75), arrowprops=dict(arrowstyle="->", lw=2.2, color="#37474F"))
+
+    # Bottom banner inside Top panel: osbook_day12a -> day12b Diff Summary
+    diff_sum = Chapter12_2DiffCatalog.summary()
+    ax_pipe.add_patch(FancyBboxPatch((0.3, 0.45), 21.4, 3.05, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_pipe.text(
+        11.0, 1.98,
+        f"`osbook_day12a` → `osbook_day12b` 差分 ({diff_sum['files_changed']} files: +{diff_sum['total_added']} / -{diff_sum['total_deleted']} 行, 内タグ整理 -18行)\n"
+        "• `acpi.hpp/cpp`: `kPMTimerFreq = 3579545` + `WaitMilliseconds()` (`#include \"asmfunc.h\"` / `IoIn32`)\n"
+        "• `timer.hpp/cpp`: `lapic_timer_freq`, `kTimerFreq = 100`, `InitializeLAPICTimer()` 100ms較正 & `lapic_timer_freq / kTimerFreq`",
+        ha="center", va="center", fontsize=7.65, fontweight="bold", color="#37474F", linespacing=1.45,
+    )
+
+    # Bottom-Left: 24-bit Wrap-Around Counter Sawtooth & 2-Phase Wait
+    ax_wrap = fig.add_subplot(gs[1, 0])
+    start_val = 0x00FF_0000
+    delta_100ms = 357_954
+    wrap_mod = 1 << 24  # 16,777,216
+    end_val = (start_val + delta_100ms) & 0x00FF_FFFF  # 0x047642 (292,418)
+    ticks_before_wrap = wrap_mod - start_val  # 65,536
+
+    t_ticks = np.linspace(0, delta_100ms + 40_000, 500)
+    counter_vals = (start_val + t_ticks) % wrap_mod
+    t_ms = (t_ticks / 3_579_545.0) * 1000.0
+    wrap_t_ms = (ticks_before_wrap / 3_579_545.0) * 1000.0
+    end_t_ms = (delta_100ms / 3_579_545.0) * 1000.0
+
+    # Split at discontinuity so vertical drop line isn't falsely drawn as a continuous slope
+    mask_a = t_ticks < ticks_before_wrap
+    mask_b = t_ticks >= ticks_before_wrap
+    ax_wrap.plot(t_ms[mask_a], counter_vals[mask_a] / 1e6, color="#E65100", lw=2.3, label="Phase A: `while (IoIn32 >= start)` (ロールオーバ待機)")
+    ax_wrap.plot(t_ms[mask_b], counter_vals[mask_b] / 1e6, color="#1565C0", lw=2.3, label="Phase B: `while (IoIn32 < end)` (目標値到達待機)")
+    ax_wrap.axvline(wrap_t_ms, color="#C62828", ls="--", lw=1.4)
+    ax_wrap.axvline(end_t_ms, color="#2E7D32", ls="-.", lw=1.6)
+    ax_wrap.axhline(start_val / 1e6, color="#E65100", ls=":", lw=1.1, alpha=0.8)
+    ax_wrap.axhline(end_val / 1e6, color="#1565C0", ls=":", lw=1.1, alpha=0.8)
+
+    ax_wrap.scatter([0.0], [start_val / 1e6], s=75, color="#E65100", zorder=6)
+    ax_wrap.scatter([end_t_ms], [end_val / 1e6], s=85, color="#2E7D32", zorder=6)
+    ax_wrap.annotate(
+        f"start = 0x{start_val:06X}\n({start_val:,})",
+        xy=(0.0, start_val / 1e6), xytext=(15.0, 14.3),
+        fontsize=7.3, fontweight="bold", color="#BF360C",
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFF3E0", edgecolor="#E65100"),
+        arrowprops=dict(arrowstyle="->", lw=1.2, color="#E65100"),
+    )
+    ax_wrap.annotate(
+        f"24bit ラップ! (t={wrap_t_ms:.1f}ms)\n0xFFFFFF → 0x000000",
+        xy=(wrap_t_ms, 0.2), xytext=(30.0, 5.2),
+        fontsize=7.3, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.2, color="#C62828"),
+    )
+    ax_wrap.annotate(
+        f"end = 0x{end_val:06X} ({end_val:,})\nt={end_t_ms:.3f}ms で待機完了!",
+        xy=(end_t_ms, end_val / 1e6), xytext=(55.0, 2.5),
+        fontsize=7.3, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.2, color="#2E7D32"),
+    )
+    ax_wrap.set_xlim(-3, 115)
+    ax_wrap.set_ylim(-0.8, 18.2)
+    ax_wrap.set_xlabel("経過物理時間 [ms] (`WaitMilliseconds(100)`)", fontsize=8.6, fontweight="bold")
+    ax_wrap.set_ylabel("PM タイマカウンタ値 [×10^6 ticks]", fontsize=8.6, fontweight="bold")
+    ax_wrap.set_title("2. 24-bit ラップアラウンド境界 (`start=0xFF0000`) での2段階待機トレース", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_wrap.legend(loc="center right", fontsize=7.0, framealpha=0.95)
+
+    # Bottom-Right: Fault Injection & Edge Case Matrix
+    ax_flt = fig.add_subplot(gs[1, 1])
+    ax_flt.axis("off")
+    ax_flt.set_title("3. `WaitMilliseconds()` 正常系・バグ注入 (Fault Injection) 検証表", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    cases = [
+        ("1. 24b 通常 (ラップなし)", PMTimerHardwareSim(pm_timer_32bit=False, initial_counter=0x0010_0000), 100, False, False),
+        ("2. 24b ラップ (`0xFF0000`)", PMTimerHardwareSim(pm_timer_32bit=False, initial_counter=0x00FF_0000), 100, False, False),
+        ("3. 32b ラップ (`0xFFFF0000`)", PMTimerHardwareSim(pm_timer_32bit=True, initial_counter=0xFFFF_0000), 100, False, False),
+        ("4. バグ: `&= 0x00ffffff` 欠落", PMTimerHardwareSim(pm_timer_32bit=False, initial_counter=0x00FF_0000), 100, True, False),
+        ("5. バグ: `if (end<start)` 欠落", PMTimerHardwareSim(pm_timer_32bit=False, initial_counter=0x00FF_0000), 100, False, True),
+        ("6. 制約超過: 24b で 5000ms", PMTimerHardwareSim(pm_timer_32bit=False, initial_counter=0x0010_0000), 5000, False, False),
+    ]
+
+    col_labels = ["テストシナリオ", "幅", "wrap?", "実測待機時間", "挙動 / 判定"]
+    rows = []
+    cell_cols = []
+    for label, hw_sim, ms, bug_mask, bug_wrap in cases:
+        res = WaitMillisecondsSim.run(
+            hw_sim,
+            msec=ms,
+            simulate_bug_no_24bit_mask=bug_mask,
+            simulate_bug_no_wrap_guard=bug_wrap,
+            max_polls=2_000_000 if ms > 4000 else 450_000,
+        )
+        bits_str = f"{res['pm_timer_bits']}b"
+        wrap_str = "YES" if res["wrapped"] else "NO"
+        if res["fault_mode"] == "HANG_MISSING_24BIT_MASK":
+            wait_str = "∞ (無限ループ)"
+            stat_str = "NG: Boot Hang"
+            ok = False
+        elif res["fault_mode"] == "ZERO_WAIT_MISSING_WRAP_GUARD":
+            wait_str = "0.000 ms"
+            stat_str = "NG: 待機0ms崩壊"
+            ok = False
+        elif res["fault_mode"] == "EXCEEDED_MAX_PERIOD":
+            wait_str = f"{res['actual_wait_ms']:.1f} ms"
+            stat_str = "NG: 4.687s上限超過"
+            ok = False
+        else:
+            wait_str = f"{res['actual_wait_ms']:.3f} ms"
+            stat_str = "OK (厳密待機)"
+            ok = True
+
+        rows.append([label, bits_str, wrap_str, wait_str, stat_str])
+        cell_cols.append([
+            "#ECEFF1",
+            "#E3F2FD",
+            "#FFF3E0" if wrap_str == "YES" else "#F5F5F5",
+            "#E8F5E9" if ok else "#FFCDD2",
+            "#C8E6C9" if ok else "#FFCDD2",
+        ])
+
+    tbl = ax_flt.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellColours=cell_cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.35, 0.08, 0.10, 0.22, 0.25],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.35)
+    tbl.scale(1.0, 1.92)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c in (0, 4):
+            cell.get_text().set_fontweight("bold")
+
+    plt.suptitle(
+        "第12章 12.2 ACPI PM タイマ (`WaitMilliseconds`) ハードウェア構造・24bit ラップアラウンド・Fault Injection",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_05_lapic_calibration_and_freq_normalization(
+    output_path: str | Path = "12/result/fig12_05_lapic_calibration_and_freq_normalization.png",
+) -> Path:
+    """Generate Fig 12.5: 2-stage LAPIC calibration, 4-CPU normalization, and window trade-off (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 9.4))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.0], height_ratios=[1.02, 1.0], hspace=0.40, wspace=0.22)
+
+    # 1. Top-Left: 4-Phase LAPIC Calibration State Machine
+    ax_sm = fig.add_subplot(gs[0, 0])
+    ax_sm.set_xlim(0, 10)
+    ax_sm.set_ylim(0, 10)
+    ax_sm.axis("off")
+    ax_sm.set_title("1. `InitializeLAPICTimer()` 4段階較正アルゴリズム (`kernel/timer.cpp`)", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    steps = [
+        (7.60, "#E3F2FD", "#1565C0", "#0D47A1",
+         "Phase 1: ワンショット & マスク設定",
+         "divide_config = 0b1011 (1:1) / lvt_timer = 0b001 << 16 (0x00010000: 割込禁止)"),
+        (5.25, "#FFF3E0", "#E65100", "#BF360C",
+         "Phase 2: PM タイマ基準 100ms 間の減算実測",
+         "StartLAPICTimer() [0xFFFFFFFF] → acpi::WaitMilliseconds(100) → elapsed = kCountMax - current_count"),
+        (2.90, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "Phase 3: 停止 & 64bit キャスト周波数算出",
+         "StopLAPICTimer() [initial_count = 0] / lapic_timer_freq = static_cast<unsigned long>(elapsed) * 10"),
+        (0.55, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "Phase 4: 本番 100 Hz 定期割り込み開始",
+         "lvt_timer = (0b010 << 16) | 0x41 (0x00020041) / initial_count = lapic_timer_freq / 100 (10ms/tick)"),
+    ]
+    for y0, fc, ec, tc, title, body in steps:
+        ax_sm.add_patch(FancyBboxPatch((0.25, y0), 9.5, 1.75, boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_sm.text(0.50, y0 + 1.25, title, fontsize=8.3, fontweight="bold", color=tc)
+        ax_sm.text(0.50, y0 + 0.48, body, fontsize=7.2, color="#212121")
+
+    for y_top, y_bot in [(7.52, 7.08), (5.17, 4.73), (2.82, 2.38)]:
+        ax_sm.annotate("", xy=(5.0, y_bot), xytext=(5.0, y_top), arrowprops=dict(arrowstyle="->", lw=1.8, color="#37474F"))
+
+    # 2. Top-Right: day12a vs day12b Tick Period Across 4 Hardware Bus Frequencies
+    ax_bar = fig.add_subplot(gs[0, 1])
+    envs = MikanOSDay12bSim.compare_environments()
+    labels = ["24 MHz\n(現代Crystal)", "100 MHz\n(Legacy FSB)", "250 MHz\n(Server)", "1000 MHz\n(QEMU)"]
+    day12a_ms = [r["day12a_tick_ms"] for r in envs]
+    day12b_ms = [r["day12b_tick_ms"] for r in envs]
+
+    x_idx = np.arange(len(labels))
+    w_bar = 0.34
+    bars_a = ax_bar.bar(x_idx - w_bar / 2, day12a_ms, width=w_bar, color="#EF5350", edgecolor="#B71C1C", label="`day12a` 固定値 (0x1000000: 最大41.7倍ズレ)")
+    bars_b = ax_bar.bar(x_idx + w_bar / 2, day12b_ms, width=w_bar, color="#2E7D32", edgecolor="#1B5E20", label="`day12b` ACPI較正後 (常に 10.00 ms / 100 Hz)")
+    ax_bar.set_yscale("log")
+    ax_bar.set_ylim(3.0, 2200.0)
+    ax_bar.set_xticks(x_idx)
+    ax_bar.set_xticklabels(labels, fontsize=8.0, fontweight="bold")
+    ax_bar.set_ylabel("1 tick あたり物理時間 [ms] (対数軸)", fontsize=8.5, fontweight="bold")
+    ax_bar.set_title("2. `day12a` vs `day12b` 各CPUバス周波数での 1 tick 時間正規化", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_bar.axhline(10.0, color="#1B5E20", ls="--", lw=1.3, alpha=0.8)
+
+    for b in bars_a:
+        v = b.get_height()
+        ax_bar.text(b.get_x() + b.get_width() / 2, v * 1.15, f"{v:.1f}ms", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color="#B71C1C")
+    for b in bars_b:
+        v = b.get_height()
+        ax_bar.text(b.get_x() + b.get_width() / 2, v * 1.18, f"{v:.2f}ms", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color="#1B5E20")
+    ax_bar.legend(loc="upper right", fontsize=7.1, framealpha=0.95)
+
+    # 3. Bottom-Left: Calibration Window Trade-off (1ms .. 1000ms)
+    ax_tr = fig.add_subplot(gs[1, 0])
+    windows_ms = [1, 5, 10, 25, 50, 100, 250, 500, 1000]
+    worst_quant_ppm = []
+    for w_ms in windows_ms:
+        # 1 PM tick truncation + 1 IO poll jitter worst-case relative impact
+        ticks_w = (3_579_545 * w_ms) // 1000
+        err_ppm = (1.5 / ticks_w) * 1e6
+        worst_quant_ppm.append(err_ppm)
+
+    ax_tr.plot(windows_ms, worst_quant_ppm, marker="o", lw=2.2, color="#1565C0", label="PM タイマ量子化・I/O 境界誤差上限 [ppm]")
+    ax_tr.set_xscale("log")
+    ax_tr.set_yscale("log")
+    ax_tr.set_xlabel("較正計測窓 `WaitMilliseconds(T_meas)` [ms] (対数軸)", fontsize=8.5, fontweight="bold")
+    ax_tr.set_ylabel("周波数推定の相対誤差上限 [ppm] (対数軸)", fontsize=8.5, fontweight="bold")
+    ax_tr.set_title("3. 計測窓幅のトレードオフ: なぜ MikanOS は `100 ms` を選んだのか？", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    idx_100 = windows_ms.index(100)
+    ax_tr.scatter([100], [worst_quant_ppm[idx_100]], s=130, color="#E65100", zorder=6)
+    ax_tr.axvline(100, color="#E65100", ls="--", lw=1.4)
+    ax_tr.annotate(
+        f"MikanOS 採用: 100 ms\n誤差上限 ≈ {worst_quant_ppm[idx_100]:.1f} ppm (0.0004%)\n起動遅延わずか 0.1 秒!",
+        xy=(100, worst_quant_ppm[idx_100]), xytext=(140, 60.0),
+        fontsize=7.3, fontweight="bold", color="#BF360C",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFF3E0", edgecolor="#E65100"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#E65100"),
+    )
+    ax_tr.annotate(
+        "1 ms: 誤差約 420 ppm\n(I/O 遅延の影響も100倍)",
+        xy=(1, worst_quant_ppm[0]), xytext=(2.2, 220.0),
+        fontsize=7.1, color="#B71C1C", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.2, color="#C62828"),
+    )
+    ax_tr.legend(loc="lower left", fontsize=7.2, framealpha=0.95)
+
+    # 4. Bottom-Right: Physical Wall-Clock Time vs Logical Tick (day12a divergence vs day12b convergence)
+    ax_line = fig.add_subplot(gs[1, 1])
+    ticks_grid = np.arange(0, 621, 20)
+    for row, col, ls in [
+        (envs[0], "#D32F2F", "--"),
+        (envs[1], "#F57C00", "-."),
+        (envs[3], "#7B1FA2", ":"),
+    ]:
+        ax_line.plot(
+            ticks_grid,
+            ticks_grid * (row["day12a_tick_ms"] / 1000.0),
+            color=col, ls=ls, lw=1.9,
+            label=f"day12a ({row['label'].split('(')[1][:-1]}): tick 600 = {row['day12a_timer600_s']:.1f}s",
+        )
+    ax_line.plot(
+        ticks_grid,
+        ticks_grid * 0.01,
+        color="#1B5E20", lw=3.0,
+        label="day12b (全4環境完全一致!): tick 600 = 6.00s (100 Hz)",
+    )
+    ax_line.scatter([200, 600], [2.0, 6.0], s=85, color="#1B5E20", zorder=7)
+    ax_line.annotate("Timer(200, 2)\n→ 正確に 2.00s", xy=(200, 2.0), xytext=(225, 36.0),
+                     fontsize=7.3, fontweight="bold", color="#1B5E20",
+                     bbox=dict(boxstyle="round,pad=0.2", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+                     arrowprops=dict(arrowstyle="->", lw=1.2, color="#2E7D32"))
+    ax_line.annotate("Timer(600, -1)\n→ 正確に 6.00s", xy=(600, 6.0), xytext=(410, 75.0),
+                     fontsize=7.3, fontweight="bold", color="#1B5E20",
+                     bbox=dict(boxstyle="round,pad=0.2", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+                     arrowprops=dict(arrowstyle="->", lw=1.2, color="#2E7D32"))
+    ax_line.set_xlim(0, 630)
+    ax_line.set_ylim(-5, 435)
+    ax_line.set_xlabel("論理タイマティック (`timer_manager->CurrentTick()`)", fontsize=8.5, fontweight="bold")
+    ax_line.set_ylabel("実際の物理経過時間 [秒]", fontsize=8.5, fontweight="bold")
+    ax_line.set_title("4. 論理ティックと物理時間の対応: `day12a` 乖離 vs `day12b` 普遍収束", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_line.legend(loc="upper left", fontsize=7.0, framealpha=0.95)
+
+    plt.suptitle(
+        "第12章 12.2 Local APIC タイマの ACPI PM 較正・多環境正規化・100ms 計測窓解析 (`osbook_day12b`)",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_06_day12b_wallclock_boot_and_console_sim(
+    output_path: str | Path = "12/result/fig12_06_day12b_wallclock_boot_and_console_sim.png",
+) -> Path:
+    """Generate Fig 12.6: Wall-clock event schedule comparison and day12b FrameBuffer screen sim (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.2, 9.0))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.08], height_ratios=[1.0, 1.05], hspace=0.40, wspace=0.22)
+
+    sim_1g = MikanOSDay12bSim(bus_freq_hz=1_000_000_000, pm_timer_32bit=False).run(total_ticks=620)
+    sim_24m = MikanOSDay12bSim(bus_freq_hz=24_000_000, pm_timer_32bit=False).run(total_ticks=620)
+    envs = MikanOSDay12bSim.compare_environments()
+
+    # Top-Left: Wall-clock event firing timeline (day12a 1GHz vs day12b 1GHz & 24MHz)
+    ax_tl = fig.add_subplot(gs[0, 0])
+    d12a_1g_t = [ev["msg_timeout"] * (envs[3]["day12a_tick_ms"] / 1000.0) for ev in sim_1g["events"]]
+    d12b_1g_t = [ev["wall_seconds"] for ev in sim_1g["events"]]
+    d12b_24m_t = [ev["wall_seconds"] for ev in sim_24m["events"]]
+    ev_labels = [f"({ev['msg_timeout']}, {ev['msg_value']})" for ev in sim_1g["events"]]
+
+    y_rows = np.arange(len(ev_labels))
+    ax_tl.scatter(d12a_1g_t, y_rows + 0.18, s=75, marker="s", color="#D32F2F", label="day12a (1 GHz, 0x1000000): 16.78ms/tick → 3.36s〜10.07s")
+    ax_tl.scatter(d12b_1g_t, y_rows, s=90, marker="o", color="#1565C0", label="day12b (1 GHz, 較正後): 10.00ms/tick → 2.00s〜6.00s")
+    ax_tl.scatter(d12b_24m_t, y_rows - 0.18, s=75, marker="^", color="#2E7D32", label="day12b (24 MHz, 較正後): 10.00ms/tick → 2.00s〜6.00s")
+
+    for idx, (t_b, lbl) in enumerate(zip(d12b_1g_t, ev_labels)):
+        ax_tl.text(t_b + 0.20, idx, f"{t_b:.2f}s", va="center", fontsize=7.4, fontweight="bold", color="#1A237E")
+
+    ax_tl.set_yticks(y_rows)
+    ax_tl.set_yticklabels(ev_labels, fontsize=7.8, fontweight="bold")
+    ax_tl.invert_yaxis()
+    ax_tl.set_xlim(1.2, 11.4)
+    ax_tl.set_ylim(len(ev_labels) - 0.35, -0.65)
+    ax_tl.set_xlabel("実際の物理経過時間 [秒]", fontsize=8.5, fontweight="bold")
+    ax_tl.set_title("1. イベント発火時刻の実測同期 (`Timer(200,2)` 〜 `Timer(600,-1)`)", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_tl.legend(loc="upper right", fontsize=6.85, framealpha=0.95)
+
+    # Bottom-Left: 4-CPU Calibrated Register & Precision Summary Table
+    ax_tbl = fig.add_subplot(gs[1, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("2. 環境別 `InitializeLAPICTimer()` 較正レジスタ実測パラメータ表", fontsize=10.1, fontweight="bold", color="#1A237E")
+
+    col_labels = ["CPU バス環境", "100ms elapsed", "lapic_timer_freq", "initial_count", "実測1tick"]
+    rows = []
+    cell_cols = []
+    for r in envs:
+        elapsed = r["lapic_timer_freq"] // 10
+        rows.append([
+            r["label"].split("(")[0].strip() + "\n(" + r["label"].split("(")[1],
+            f"{elapsed:,}",
+            f"{r['lapic_timer_freq']:,} Hz",
+            f"{r['initial_count_day12b']:,}",
+            f"{r['day12b_tick_ms']:.4f} ms",
+        ])
+        cell_cols.append(["#ECEFF1", "#E3F2FD", "#F3E5F5", "#FFF3E0", "#C8E6C9"])
+
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellColours=cell_cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.27, 0.18, 0.22, 0.18, 0.15],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.25)
+    tbl.scale(1.0, 2.35)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 4):
+            cell.get_text().set_fontweight("bold")
+
+    # Right panel: MikanOS day12b Boot FrameBuffer at t = 6.20s (tick = 0000000620)
+    ax_fb = fig.add_subplot(gs[:, 1])
+    fb = _render_day12_desktop_framebuffer(
+        console_lines=sim_1g["console_lines"],
+        displayed_counter=sim_1g["displayed_str"],
+    )
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title("3. MikanOS `osbook_day12b` 起動画面 (`t = 6.20s`, `tick = 0000000620`)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "Hello Window 10桁カウンタ:\n"
+        "`0000000620` = 6.200 秒\n"
+        "(常に 100.00 Hz / 10.00ms per tick!)",
+        xy=(410, 99), xytext=(285, 42),
+        fontsize=7.45, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+    ax_fb.text(
+        312, 275,
+        "[12.2 較正の現場インパクト]\n"
+        "• `200, 2` → 2.00 秒で発火\n"
+        "• `300, 3` → 3.00 秒 (正確に+1.00s)\n"
+        "• `400, 4` → 4.00 秒\n"
+        "• `500, 5` → 5.00 秒\n"
+        "• `600, 6` & `600, -1` → 6.00 秒!\n"
+        "次節 12.6 の 0.5秒カーソル点滅 (50 ticks) と\n"
+        "13.3 の 20ms タスク切替 (2 ticks) の基盤完成!",
+        fontsize=7.35, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4),
+        va="center",
+    )
+
+    plt.suptitle(
+        "第12章 12.2 MikanOS `osbook_day12b` 物理時間同期・多環境較正・GOP フレームバッファ実行再現",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_04_pm_timer_architecture_and_24bit_wrap = generate_ch12_04_pm_timer_architecture_and_24bit_wrap
+plot_fig12_05_lapic_calibration_and_freq_normalization = generate_ch12_05_lapic_calibration_and_freq_normalization
+plot_fig12_06_day12b_wallclock_boot_and_console_sim = generate_ch12_06_day12b_wallclock_boot_and_console_sim
