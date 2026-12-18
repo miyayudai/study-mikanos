@@ -309,6 +309,9 @@ add_test(NAME test_ch12_usb_keyboard_driver COMMAND ch12_usb_keyboard_driver)
 add_executable(ch12_modifier_keys src/ch12/os_chapter12_modifier_keys.cpp)
 add_test(NAME test_ch12_modifier_keys COMMAND ch12_modifier_keys)
 
+add_executable(ch12_textbox src/ch12/os_chapter12_textbox.cpp)
+add_test(NAME test_ch12_textbox COMMAND ch12_textbox)
+
 
 
 

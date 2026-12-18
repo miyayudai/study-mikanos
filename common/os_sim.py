@@ -50357,3 +50357,793 @@ def generate_ch12_12_day12d_shifted_typing_framebuffer_sim(
 plot_fig12_10_modifier_bitmask_and_begin_plus2_fix = generate_ch12_10_modifier_bitmask_and_begin_plus2_fix
 plot_fig12_11_keycode_map_shifted_and_message_24b = generate_ch12_11_keycode_map_shifted_and_message_24b
 plot_fig12_12_day12d_shifted_typing_framebuffer_sim = generate_ch12_12_day12d_shifted_typing_framebuffer_sim
+
+
+# =============================================================================
+# Chapter 12.5: Interactive Textbox (`osbook_day12e`)
+# =============================================================================
+
+
+class Chapter12_5DiffCatalog:
+    """Exact diff telemetry between `osbook_day12d` and `osbook_day12e`."""
+
+    FROM_TAG = "osbook_day12d"
+    TO_TAG = "osbook_day12e"
+    FILE_DELTAS: tuple[dict[str, Any], ...] = (
+        {
+            "file": "kernel/graphics.hpp",
+            "added": 11,
+            "deleted": 0,
+            "tag_added": 2,
+            "tag_deleted": 0,
+            "category": "graphics_api",
+            "summary": "`#include <cstdint>` 追加および `constexpr PixelColor ToColor(uint32_t c)` のヘッダ公開",
+        },
+        {
+            "file": "kernel/keyboard.cpp",
+            "added": 0,
+            "deleted": 8,
+            "tag_added": 0,
+            "tag_deleted": 8,
+            "category": "tag_cleanup",
+            "summary": "書籍解説用 `// #@@range_begin/end(...)` タグ整理（機能変更 0）",
+        },
+        {
+            "file": "kernel/main.cpp",
+            "added": 50,
+            "deleted": 7,
+            "tag_added": 8,
+            "tag_deleted": 4,
+            "category": "kernel_main",
+            "summary": "`InitializeTextWindow()` / `InputTextWindow(char)` 追加、`Message::kKeyPush` 配送先を `printk` から変更",
+        },
+        {
+            "file": "kernel/usb/classdriver/keyboard.cpp",
+            "added": 0,
+            "deleted": 4,
+            "tag_added": 0,
+            "tag_deleted": 4,
+            "category": "tag_cleanup",
+            "summary": "書籍解説用 `// #@@range_begin/end(...)` タグ整理（機能変更 0）",
+        },
+        {
+            "file": "kernel/usb/classdriver/keyboard.hpp",
+            "added": 0,
+            "deleted": 2,
+            "tag_added": 0,
+            "tag_deleted": 2,
+            "category": "tag_cleanup",
+            "summary": "書籍解説用 `// #@@range_begin/end(...)` タグ整理（機能変更 0）",
+        },
+        {
+            "file": "kernel/window.cpp",
+            "added": 18,
+            "deleted": 8,
+            "tag_added": 2,
+            "tag_deleted": 0,
+            "category": "window_impl",
+            "summary": "無名名前空間のローカル `ToColor` を削除し、陰影付き `DrawTextbox()` を新規実装",
+        },
+        {
+            "file": "kernel/window.hpp",
+            "added": 1,
+            "deleted": 0,
+            "tag_added": 0,
+            "tag_deleted": 0,
+            "category": "window_api",
+            "summary": "`void DrawTextbox(PixelWriter& writer, Vector2D<int> pos, Vector2D<int> size);` 宣言追加",
+        },
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        """Return exact file count and line/tag totals for `day12d -> day12e`."""
+        total_added = sum(d["added"] for d in cls.FILE_DELTAS)
+        total_deleted = sum(d["deleted"] for d in cls.FILE_DELTAS)
+        tag_added = sum(d["tag_added"] for d in cls.FILE_DELTAS)
+        tag_deleted = sum(d["tag_deleted"] for d in cls.FILE_DELTAS)
+        functional_added = total_added - tag_added
+        functional_deleted = total_deleted - tag_deleted
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+            "net_delta": total_added - total_deleted,
+            "tag_added": tag_added,
+            "tag_deleted": tag_deleted,
+            "functional_added": functional_added,
+            "functional_deleted": functional_deleted,
+            "functional_net_delta": functional_added - functional_deleted,
+        }
+
+
+def to_color_rgb(c: int) -> tuple[int, int, int]:
+    """Exact mirror of `constexpr PixelColor ToColor(uint32_t c)` in `graphics.hpp`."""
+    if not isinstance(c, int) or c < 0 or c > 0xFFFFFFFF:
+        raise ValueError(f"32-bit RGB color out of range: {c!r}")
+    return ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)
+
+
+def draw_window_sim(
+    fb: FrameBufferSimulator,
+    wx: int,
+    wy: int,
+    ww: int,
+    wh: int,
+    title: str,
+) -> None:
+    """Render standard MikanOS raised-bevel window with title bar and close button."""
+    fb.fill_rectangle(wx, wy, ww, 1, to_color_rgb(0xC6C6C6))
+    fb.fill_rectangle(wx + 1, wy + 1, ww - 2, 1, to_color_rgb(0xFFFFFF))
+    fb.fill_rectangle(wx, wy, 1, wh, to_color_rgb(0xC6C6C6))
+    fb.fill_rectangle(wx + 1, wy + 1, 1, wh - 2, to_color_rgb(0xFFFFFF))
+    fb.fill_rectangle(wx + ww - 2, wy + 1, 1, wh - 2, to_color_rgb(0x848484))
+    fb.fill_rectangle(wx + ww - 1, wy, 1, wh, to_color_rgb(0x000000))
+    fb.fill_rectangle(wx + 2, wy + 2, ww - 4, wh - 4, to_color_rgb(0xC6C6C6))
+    fb.fill_rectangle(wx + 3, wy + 3, ww - 6, 18, to_color_rgb(0x000084))
+    fb.fill_rectangle(wx + 1, wy + wh - 2, ww - 2, 1, to_color_rgb(0x848484))
+    fb.fill_rectangle(wx, wy + wh - 1, ww, 1, to_color_rgb(0x000000))
+    _draw_mikan_text(fb.buffer, wx + 24, wy + 4, title, to_color_rgb(0xFFFFFF))
+
+    bx0, by0 = wx + ww - 5 - 16, wy + 5
+    palette = {
+        "@": to_color_rgb(0x000000),
+        "$": to_color_rgb(0x848484),
+        ":": to_color_rgb(0xC6C6C6),
+    }
+    for dy, row_pat in enumerate(CLOSE_BUTTON_PATTERN):
+        for dx, ch in enumerate(row_pat):
+            col = palette.get(ch, to_color_rgb(0xFFFFFF))
+            fb.write_pixel(bx0 + dx, by0 + dy, *col)
+
+
+def draw_textbox_sim(
+    fb: FrameBufferSimulator,
+    pos_x: int,
+    pos_y: int,
+    size_w: int,
+    size_h: int,
+) -> None:
+    """Exact mirror of `DrawTextbox(PixelWriter&, Vector2D<int> pos, Vector2D<int> size)` (`osbook_day12e`)."""
+    # fill main box: pos + {1, 1}, size - {2, 2}, 0xffffff
+    fb.fill_rectangle(pos_x + 1, pos_y + 1, size_w - 2, size_h - 2, to_color_rgb(0xFFFFFF))
+
+    # draw sunken 3D border lines: top/left 0x848484, bottom/right 0xc6c6c6
+    fb.fill_rectangle(pos_x, pos_y, size_w, 1, to_color_rgb(0x848484))
+    fb.fill_rectangle(pos_x, pos_y, 1, size_h, to_color_rgb(0x848484))
+    fb.fill_rectangle(pos_x, pos_y + size_h, size_w, 1, to_color_rgb(0xC6C6C6))
+    fb.fill_rectangle(pos_x + size_w, pos_y, 1, size_h, to_color_rgb(0xC6C6C6))
+
+
+class TextboxWindowSim:
+    """Exact simulation of `text_window`, `InitializeTextWindow()`, and `InputTextWindow(char)` (`day12e`)."""
+
+    WIN_W: ClassVar[int] = 160
+    WIN_H: ClassVar[int] = 52
+    LAYER_POS: ClassVar[tuple[int, int]] = (350, 200)
+    TEXTBOX_POS: ClassVar[tuple[int, int]] = (4, 24)
+    TEXTBOX_SIZE: ClassVar[tuple[int, int]] = (WIN_W - 8, WIN_H - 24 - 4)  # (152, 24)
+    TEXT_ORIGIN_X: ClassVar[int] = 8
+    TEXT_ORIGIN_Y: ClassVar[int] = 24 + 6  # 30
+    GLYPH_W: ClassVar[int] = 8
+    GLYPH_H: ClassVar[int] = 16
+    TITLE: ClassVar[str] = "Text Box Test"
+
+    def __init__(self) -> None:
+        self.fb = FrameBufferSimulator(width=self.WIN_W, height=self.WIN_H)
+        self.max_chars: int = (self.WIN_W - 16) // 8  # 18
+        self.text_window_index: int = 0
+        self.chars: list[str] = []
+        self.draw_calls: int = 0
+        self.trace: list[dict[str, Any]] = []
+
+        draw_window_sim(self.fb, 0, 0, self.WIN_W, self.WIN_H, self.TITLE)
+        draw_textbox_sim(
+            self.fb,
+            self.TEXTBOX_POS[0],
+            self.TEXTBOX_POS[1],
+            self.TEXTBOX_SIZE[0],
+            self.TEXTBOX_SIZE[1],
+        )
+
+    def cursor_pos(self) -> tuple[int, int]:
+        """Return `{8 + 8*text_window_index, 24 + 6}` inside `text_window`."""
+        return (self.TEXT_ORIGIN_X + self.GLYPH_W * self.text_window_index, self.TEXT_ORIGIN_Y)
+
+    def input_char(self, ascii_val: int | str) -> dict[str, Any]:
+        """Execute `InputTextWindow(char c)` with exact `osbook_day12e` guards."""
+        if isinstance(ascii_val, str):
+            if len(ascii_val) != 1:
+                raise ValueError(f"Expected single char, got {ascii_val!r}")
+            c = ord(ascii_val)
+        else:
+            c = int(ascii_val) & 0xFF
+
+        idx_before = self.text_window_index
+        if c == 0:
+            evt = {
+                "ascii": c,
+                "char": "\\0",
+                "action": "ignore_null",
+                "index_before": idx_before,
+                "index_after": self.text_window_index,
+                "pos": self.cursor_pos(),
+                "draw_called": False,
+                "text": "".join(self.chars),
+            }
+            self.trace.append(evt)
+            return evt
+
+        if c == 0x08 and self.text_window_index > 0:
+            self.text_window_index -= 1
+            px, py = self.cursor_pos()
+            self.fb.fill_rectangle(px, py, self.GLYPH_W, self.GLYPH_H, to_color_rgb(0xFFFFFF))
+            if self.chars:
+                self.chars.pop()
+            action = "backspace_erase"
+        elif c >= 0x20 and self.text_window_index < self.max_chars:
+            px, py = self.cursor_pos()
+            ch = chr(c)
+            _draw_mikan_glyph(self.fb.buffer, px, py, ch, to_color_rgb(0x000000))
+            self.chars.append(ch)
+            self.text_window_index += 1
+            action = "append_char"
+        else:
+            px, py = self.cursor_pos()
+            if c == 0x08:
+                action = "ignore_backspace_at_zero"
+            elif c < 0x20:
+                action = "ignore_control_char"
+            else:
+                action = "ignore_overflow_full"
+
+        self.draw_calls += 1
+        evt = {
+            "ascii": c,
+            "char": chr(c) if 0x20 <= c <= 0x7E else f"0x{c:02X}",
+            "action": action,
+            "index_before": idx_before,
+            "index_after": self.text_window_index,
+            "pos": (px, py),
+            "draw_called": True,
+            "text": "".join(self.chars),
+        }
+        self.trace.append(evt)
+        return evt
+
+    def current_text(self) -> str:
+        """Return currently displayed string inside the textbox."""
+        return "".join(self.chars)
+
+    def is_slot_blank_white(self, slot_idx: int) -> bool:
+        """Check whether every pixel in 8x16 glyph cell `slot_idx` is pure `0xffffff`."""
+        if not 0 <= slot_idx < self.max_chars:
+            raise IndexError(f"slot_idx {slot_idx} out of [0, {self.max_chars})")
+        x0 = self.TEXT_ORIGIN_X + self.GLYPH_W * slot_idx
+        y0 = self.TEXT_ORIGIN_Y
+        patch = self.fb.buffer[y0 : y0 + self.GLYPH_H, x0 : x0 + self.GLYPH_W]
+        return bool(np.all(patch == np.array([255, 255, 255], dtype=np.uint8)))
+
+
+class MikanOSDay12eSim(MikanOSDay12dSim):
+    """End-to-end MikanOS `osbook_day12e` simulator routing `kKeyPush` to `InputTextWindow()`."""
+
+    def __init__(
+        self,
+        *,
+        init_order_bug: bool = False,
+        fix_begin_plus_2: bool = True,
+        start_tick: int = 342,
+    ) -> None:
+        super().__init__(
+            init_order_bug=init_order_bug,
+            fix_begin_plus_2=fix_begin_plus_2,
+            start_tick=start_tick,
+        )
+        self.text_window = TextboxWindowSim()
+
+    def run_reports(self, reports: list[HidBootKeyboardReport]) -> dict[str, Any]:
+        """Run 8B HID Boot reports and route `Message::kKeyPush` into `InputTextWindow`."""
+        self.driver = HIDKeyboardDriverDay12dSim()
+        if not self.init_order_bug:
+            self._initialize_keyboard()
+            if self.default_observer is not None:
+                self.driver.subscribe_key_push(self.default_observer)
+
+        trace: list[dict[str, Any]] = []
+        for idx, rep in enumerate(reports):
+            self.tick += 2
+            drv_res = self.driver.on_interrupt_completed(
+                rep, bug_scan_from_byte0=not self.fix_begin_plus_2
+            )
+            processed: list[dict[str, Any]] = []
+            textbox_events: list[dict[str, Any]] = []
+            while self.main_queue:
+                msg = self.main_queue.popleft()
+                processed.append(msg)
+                if msg["type"] == "kKeyPush":
+                    tb_evt = self.text_window.input_char(msg["ascii"])
+                    textbox_events.append(tb_evt)
+            trace.append(
+                {
+                    "step": idx,
+                    "tick": self.tick,
+                    "report": rep,
+                    "notified_keycodes": drv_res["notified_keycodes"],
+                    "messages_processed": processed,
+                    "textbox_events": textbox_events,
+                    "text_window_index": self.text_window.text_window_index,
+                    "textbox_text": self.text_window.current_text(),
+                }
+            )
+
+        return {
+            "tick": self.tick,
+            "displayed_str": f"{self.tick:010d}",
+            "observer_count": self.driver.observer_count(),
+            "console_lines": ["Welcome to MikanOS!"],
+            "textbox_text": self.text_window.current_text(),
+            "text_window_index": self.text_window.text_window_index,
+            "max_chars": self.text_window.max_chars,
+            "draw_layer_calls": self.text_window.draw_calls,
+            "delivered_messages": [m for tr in trace for m in tr["messages_processed"]],
+            "textbox_trace": self.text_window.trace,
+            "trace": trace,
+        }
+
+    def render_framebuffer(
+        self,
+        width: int = 640,
+        height: int = 400,
+        mouse_xy: tuple[int, int] = (200, 220),
+    ) -> FrameBufferSimulator:
+        """Render complete `osbook_day12e` GOP desktop with Hello Window & Text Box Test."""
+        fb = FrameBufferSimulator(width=width, height=height)
+        fb.fill_rectangle(0, 0, width, height - 50, (45, 118, 237))
+        fb.fill_rectangle(0, height - 50, width, 50, (1, 8, 17))
+        fb.fill_rectangle(0, height - 50, width // 5, 50, (80, 80, 80))
+        fb.draw_rectangle(10, height - 40, 30, 30, (160, 160, 160))
+
+        # Console stays at boot message in day12e because kKeyPush now routes to InputTextWindow
+        _draw_mikan_text(fb.buffer, 0, 0, "Welcome to MikanOS!", (255, 255, 255))
+
+        # Hello Window at {300, 100}
+        draw_window_sim(fb, 300, 100, 160, 52, "Hello Window")
+        _draw_mikan_text(fb.buffer, 324, 128, f"{self.tick:010d}", (0, 0, 0))
+
+        # Composite Text Box Test layer at {350, 200}
+        lx, ly = self.text_window.LAYER_POS
+        fb.buffer[ly : ly + self.text_window.WIN_H, lx : lx + self.text_window.WIN_W] = (
+            self.text_window.fb.buffer
+        )
+
+        mx, my = mouse_xy
+        for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+            for dx, ch in enumerate(line):
+                if ch == "@":
+                    fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+                elif ch == ".":
+                    fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+        return fb
+
+
+def generate_ch12_13_textbox_bevel_geometry_and_tocolor(
+    output_path: str | Path = "12/result/fig12_13_textbox_bevel_geometry_and_tocolor.png",
+) -> Path:
+    """Generate Fig 12.13: day12e diff, ToColor(uint32_t), sunken bevel model, and Text Box Test pixel map (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.02, 1.12], height_ratios=[0.92, 1.18], hspace=0.38, wspace=0.22)
+
+    # Top panel: Diff summary & ToColor(uint32_t) bit breakdown
+    ax_top = fig.add_subplot(gs[0, :])
+    ax_top.set_xlim(0, 22)
+    ax_top.set_ylim(0, 10)
+    ax_top.axis("off")
+    ax_top.set_title(
+        "1. `osbook_day12d` → `osbook_day12e` 変更アーキテクチャと `ToColor(uint32_t)` ヘッダ昇格",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    stages = [
+        (0.2, 4.7, "#E3F2FD", "#1565C0", "#0D47A1",
+         "① `kernel/graphics.hpp` (+11/0)",
+         "`constexpr PixelColor ToColor(uint32_t c)`\n"
+         "0xRRGGBB → R=(c>>16)&0xff, G=(c>>8)&0xff,\n"
+         "B=c&0xff を `window.cpp` から公開昇格"),
+        (5.3, 5.2, "#F3E5F5", "#6A1B9A", "#4A148C",
+         "② `kernel/window.hpp/.cpp` (+19/-8)",
+         "`DrawTextbox(writer, pos, size)` 追加\n"
+         "本体 `0xffffff`、上・左 `0x848484`（影）、\n"
+         "下・右 `0xc6c6c6`（光）の凹み3Dベベル"),
+        (10.9, 5.3, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "③ `InitializeTextWindow()` (`main.cpp`)",
+         "160×52 `\"Text Box Test\"` @ `(350, 200)`\n"
+         "`DrawTextbox({4, 24}, {152, 24})` 配置\n"
+         "`SetDraggable(true)` & Z-order 最前面"),
+        (16.6, 5.2, "#FFF3E0", "#E65100", "#BF360C",
+         "④ `InputTextWindow(char c)`",
+         "`kKeyPush` → `printk` を置き換え！\n"
+         "`max_chars = (160-16)/8 = 18`\n"
+         "`Draw(text_window_layer_id)` 部分再描画"),
+    ]
+    for x0, w0, fc, ec, tc, title, body in stages:
+        ax_top.add_patch(FancyBboxPatch((x0, 4.10), w0, 5.25, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_top.text(x0 + w0 / 2.0, 8.55, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        ax_top.text(x0 + w0 / 2.0, 6.05, body, ha="center", va="center", fontsize=7.05, color="#212121", linespacing=1.40)
+
+    for xa, xb in [(4.95, 5.25), (10.55, 10.85), (16.25, 16.55)]:
+        ax_top.annotate("", xy=(xb, 6.7), xytext=(xa, 6.7), arrowprops=dict(arrowstyle="->", lw=2.0, color="#37474F"))
+
+    ds = Chapter12_5DiffCatalog.summary()
+    ax_top.add_patch(FancyBboxPatch((0.2, 0.35), 21.6, 3.10, boxstyle="round,pad=0.06", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.5))
+    ax_top.text(
+        11.0, 1.90,
+        f"`osbook_day12d` → `osbook_day12e` 差分: {ds['files_changed']} files (`+{ds['total_added']} / -{ds['total_deleted']}`, net `+{ds['net_delta']}` | 実コード `+{ds['functional_added']} / -{ds['functional_deleted']}`, タグ整理 `-18` / 新規 `+12`)\n"
+        "• `ToColor` 定数例: `0x000000→(0,0,0)` / `0x848484→(132,132,132)` / `0xc6c6c6→(198,198,198)` / `0xffffff→(255,255,255)` / `0x000084→(0,0,132)`\n"
+        "• `1ceef4e` 最終調整: 仮配列 `char text_window_value[18]` を削除し、`max_chars = (text_window->Width() - 16) / 8` でウィンドウ幅と自動連動",
+        ha="center", va="center", fontsize=7.35, fontweight="bold", color="#37474F", linespacing=1.42,
+    )
+
+    # Bottom-Left: Raised vs Sunken 3D Bevel + 1px Off-by-one Border Geometry
+    ax_bevel = fig.add_subplot(gs[1, 0])
+    ax_bevel.set_xlim(0, 10)
+    ax_bevel.set_ylim(0, 10)
+    ax_bevel.axis("off")
+    ax_bevel.set_title("2. 凸ベベル (`DrawWindow`) vs 凹ベベル (`DrawTextbox`) & 1px 境界数理", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    # Raised vs Sunken comparison cards
+    ax_bevel.add_patch(FancyBboxPatch((0.25, 5.55), 4.55, 3.85, boxstyle="round,pad=0.05", facecolor="#ECEFF1", edgecolor="#455A64", lw=1.4))
+    ax_bevel.text(2.52, 8.95, "凸ベベル: `DrawWindow()`", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#1A237E")
+    ax_bevel.add_patch(Rectangle((0.95, 6.20), 3.15, 2.15, facecolor="#C6C6C6", edgecolor="#000000", lw=1.4))
+    ax_bevel.plot([0.95, 4.10], [8.35, 8.35], color="#FFFFFF", lw=2.5)
+    ax_bevel.plot([0.95, 0.95], [6.20, 8.35], color="#FFFFFF", lw=2.5)
+    ax_bevel.plot([0.95, 4.10], [6.20, 6.20], color="#848484", lw=2.5)
+    ax_bevel.plot([4.10, 4.10], [6.20, 8.35], color="#848484", lw=2.5)
+    ax_bevel.text(2.52, 7.28, "上・左 = 明 (`0xffffff`)\n下・右 = 暗 (`0x848484`/`0x000000`)", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#212121")
+    ax_bevel.text(2.52, 5.82, "左上45°平行光源で手前へ「浮き出し」", ha="center", va="center", fontsize=6.8, color="#37474F", fontweight="bold")
+
+    ax_bevel.add_patch(FancyBboxPatch((5.20, 5.55), 4.55, 3.85, boxstyle="round,pad=0.05", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4))
+    ax_bevel.text(7.47, 8.95, "凹ベベル: `DrawTextbox()`", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#1B5E20")
+    ax_bevel.add_patch(Rectangle((5.90, 6.20), 3.15, 2.15, facecolor="#FFFFFF", edgecolor="#C6C6C6", lw=1.4))
+    ax_bevel.plot([5.90, 9.05], [8.35, 8.35], color="#848484", lw=2.8)
+    ax_bevel.plot([5.90, 5.90], [6.20, 8.35], color="#848484", lw=2.8)
+    ax_bevel.plot([5.90, 9.05], [6.20, 6.20], color="#C6C6C6", lw=2.8)
+    ax_bevel.plot([9.05, 9.05], [6.20, 8.35], color="#C6C6C6", lw=2.8)
+    ax_bevel.text(7.47, 7.28, "上・左 = 影 (`0x848484`)\n下・右 = 光 (`0xc6c6c6`)\n内側 = 白 (`0xffffff`)", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#1B5E20")
+    ax_bevel.text(7.47, 5.82, "明暗反転により奥へ「彫り込み」表現", ha="center", va="center", fontsize=6.8, color="#1B5E20", fontweight="bold")
+
+    ax_bevel.add_patch(FancyBboxPatch((0.25, 0.35), 9.50, 4.75, boxstyle="round,pad=0.07", facecolor="#FFF8E1", edgecolor="#F57C00", lw=1.5))
+    ax_bevel.text(
+        0.48, 2.72,
+        "[`DrawTextbox(writer, {4, 24}, {152, 24})` ピクセル境界の精密解剖]\n"
+        "• 上辺 (`0x848484`): `pos={4, 24}, size={152, 1}` → `y=24, x=4..155`\n"
+        "• 左辺 (`0x848484`): `pos={4, 24}, size={1, 24}` → `x=4, y=24..47`\n"
+        "• 本体 (`0xffffff`): `pos={5, 25}, size={150, 22}` → `x=5..154, y=25..46`\n"
+        "• 下辺 (`0xc6c6c6`): `pos+{0, 24}={4, 48}, size={152, 1}` → `y=48, x=4..155`\n"
+        "• 右辺 (`0xc6c6c6`): `pos+{152, 0}={156, 24}, size={1, 24}` → `x=156, y=24..47`\n"
+        "※ 注目: `{0, size.y}` / `{size.x, 0}` 指定のため `x=155` と `y=47` は下地の\n"
+        "   `0xc6c6c6` が残り、`0xc6c6c6` 枠は外側1px (`x=156, y=48`) に描かれる！",
+        fontsize=7.05, fontweight="bold", color="#3E2723", va="center", linespacing=1.38,
+    )
+
+    # Bottom-Right: Real rendered Text Box Test window zoomed + annotated coordinate grid
+    ax_win = fig.add_subplot(gs[1, 1])
+    tb = TextboxWindowSim()
+    for ch in "MikanOS! #12.5":
+        tb.input_char(ch)
+    ax_win.imshow(tb.fb.buffer)
+    ax_win.set_title("3. `Text Box Test` (`160×52`) ピクセル座標マップ & 文字セル配置 (`max_chars=18`)", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_win.set_xlabel("ウィンドウ内 X 座標 [px] (8..151 = 18文字 × 8px, 左右余白各 3px)", fontsize=8.4, fontweight="bold")
+    ax_win.set_ylabel("ウィンドウ内 Y 座標 [px]", fontsize=8.4, fontweight="bold")
+    ax_win.grid(False)
+
+    # Overlay 18 character slot boundaries inside [8..151] x [30..45]
+    for slot in range(18):
+        sx = 8 + slot * 8
+        ax_win.plot([sx - 0.5, sx - 0.5], [29.5, 45.5], color="#EF5350", lw=0.6, alpha=0.55)
+    ax_win.add_patch(Rectangle((7.5, 29.5), 144, 16, fill=False, edgecolor="#D32F2F", lw=1.2, linestyle="--"))
+    ax_win.set_xlim(-4, 164)
+    ax_win.set_ylim(64, -14)
+    ax_win.annotate(
+        "文字セル開始 `pos(0)={8, 30}` (枠x=4→1px→余白3px)",
+        xy=(12, 46), xytext=(2, 59),
+        fontsize=6.85, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFEBEE", edgecolor="#C62828"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"),
+    )
+    ax_win.annotate(
+        "空きスロット (14..17) / 白領域 y=25..46 (22px)",
+        xy=(132, 29), xytext=(46, -4),
+        fontsize=6.85, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#1565C0"),
+    )
+
+    plt.suptitle(
+        "第12章 12.5 テキストボックス (`osbook_day12e`) `ToColor`・凹みベベル数理・座標マップ",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_14_input_text_window_fsm_and_bounds(
+    output_path: str | Path = "12/result/fig12_14_input_text_window_fsm_and_bounds.png",
+) -> Path:
+    """Generate Fig 12.14: InputTextWindow FSM, index timeline, and value-array removal analysis (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.05], height_ratios=[0.96, 1.14], hspace=0.38, wspace=0.22)
+
+    # Top panel: InputTextWindow(char c) Branch & State Machine Diagram
+    ax_fsm = fig.add_subplot(gs[0, :])
+    ax_fsm.set_xlim(0, 22)
+    ax_fsm.set_ylim(0, 10)
+    ax_fsm.axis("off")
+    ax_fsm.set_title("1. `InputTextWindow(char c)` の分岐・境界ガード・ピクセル消去/描画アルゴリズム", fontsize=10.6, fontweight="bold", color="#1A237E", pad=8)
+
+    branches = [
+        (0.2, 3.8, "#ECEFF1", "#546E7A", "#263238",
+         "分岐 A: `c == 0`",
+         "Shift単体・未定義キー\n→ 即 `return;` (早期復帰)\n`Draw()` も呼ばない省負荷設計"),
+        (4.3, 5.6, "#FFEBEE", "#C62828", "#B71C1C",
+         "分岐 B: `c == '\\b' && index > 0`",
+         "① `--text_window_index` (先に減算!)\n"
+         "② `FillRectangle(..., pos(), {8,16}, 0xffffff)`\n"
+         "※ `index == 0` 時はアンダーフロー防止で不発"),
+        (10.2, 5.8, "#E8F5E9", "#2E7D32", "#1B5E20",
+         "分岐 C: `c >= ' ' && index < 18`",
+         "① `WriteAscii(..., pos(), c, ToColor(0))`\n"
+         "② `++text_window_index` (後に加算!)\n"
+         "※ 印字可能文字 (`0x20`以上) のみ受理"),
+        (16.3, 5.5, "#FFF3E0", "#E65100", "#BF360C",
+         "分岐 D: その他 (`\\n`, `\\t`, 満杯時)",
+         "`\\n`(0x0A) や `\\t`(0x09) は `c < ' '` で拒否\n"
+         "`index == 18` 時は上限飽和で枠はみ出し防止\n"
+         "末尾: `layer_manager->Draw(text_window_layer_id)`"),
+    ]
+    for x0, w0, fc, ec, tc, title, body in branches:
+        ax_fsm.add_patch(FancyBboxPatch((x0, 2.55), w0, 6.75, boxstyle="round,pad=0.07", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax_fsm.text(x0 + w0 / 2.0, 8.35, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        ax_fsm.text(x0 + w0 / 2.0, 5.10, body, ha="center", va="center", fontsize=7.1, fontweight="bold", color="#212121", linespacing=1.45)
+
+    ax_fsm.add_patch(FancyBboxPatch((0.2, 0.35), 21.6, 1.70, boxstyle="round,pad=0.05", facecolor="#E8EAF6", edgecolor="#3F51B5", lw=1.4))
+    ax_fsm.text(
+        11.0, 1.20,
+        "注目ポイント: `keycode_map[0x29]` (ESC) も `0x08` (`'\\b'`) へマッピングされているため (`day12c`)、ESC キー押下でも 1 文字消去として動作する。",
+        ha="center", va="center", fontsize=7.55, fontweight="bold", color="#1A237E",
+    )
+
+    # Bottom-Left: Time-series trajectory of text_window_index under stress sequence
+    ax_plot = fig.add_subplot(gs[1, 0])
+    tb = TextboxWindowSim()
+    stress_seq: list[tuple[str, int]] = [
+        ("\\b@0", 0x08),
+        ("\\0", 0x00),
+        ("\\n", 0x0A),
+        ("M", ord("M")), ("i", ord("i")), ("k", ord("k")), ("a", ord("a")),
+        ("n", ord("n")), ("O", ord("O")), ("S", ord("S")), ("!", ord("!")),
+        ("\\b1", 0x08), ("\\b2", 0x08),
+        (" ", ord(" ")), ("d", ord("d")), ("a", ord("a")), ("y", ord("y")),
+        ("1", ord("1")), ("2", ord("2")), ("e", ord("e")), ("-", ord("-")),
+        ("T", ord("T")), ("e", ord("e")), ("s", ord("s")), ("t", ord("t")),
+        ("X", ord("X")), ("Y", ord("Y")),  # 19th, 20th overflow clamped at 18
+        ("\\b3", 0x08), ("Z", ord("Z")),
+    ]
+    indices = [0]
+    labels = ["init"]
+    for lbl, code in stress_seq:
+        ev = tb.input_char(code)
+        indices.append(ev["index_after"])
+        labels.append(lbl)
+
+    xs = np.arange(len(indices))
+    ax_plot.step(xs, indices, where="post", color="#1565C0", lw=2.3, label="text_window_index")
+    ax_plot.scatter(xs, indices, color="#0D47A1", s=26, zorder=4)
+    ax_plot.axhline(18, color="#C62828", linestyle="--", lw=1.6, label="max_chars = 18 (上限飽和)")
+    ax_plot.axhline(0, color="#2E7D32", linestyle=":", lw=1.4, label="下限 = 0 (アンダーフロー防止)")
+    ax_plot.axvspan(0.5, 3.5, color="#ECEFF1", alpha=0.8)
+    ax_plot.axvspan(10.5, 12.5, color="#FFEBEE", alpha=0.7)
+    ax_plot.axvspan(24.5, 26.5, color="#FFF3E0", alpha=0.8)
+    ax_plot.set_xticks(xs[::2])
+    ax_plot.set_xticklabels([labels[i] for i in range(0, len(labels), 2)], rotation=35, fontsize=7.0, fontweight="bold")
+    ax_plot.set_ylim(-1.2, 20.5)
+    ax_plot.set_ylabel("`text_window_index` [文字]", fontsize=8.8, fontweight="bold")
+    ax_plot.set_xlabel("入力イベント列（制御文字拒否・BackSpace消去・18文字飽和）", fontsize=8.6, fontweight="bold")
+    ax_plot.set_title("2. 境界ストレステストにおける `text_window_index` 推移 (`[0..18]`)", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_plot.legend(loc="upper left", fontsize=7.4)
+
+    # Bottom-Right: Commit 1ceef4e & Partial Draw Performance Comparison
+    ax_arch = fig.add_subplot(gs[1, 1])
+    ax_arch.set_xlim(0, 10)
+    ax_arch.set_ylim(0, 10)
+    ax_arch.axis("off")
+    ax_arch.set_title("3. コミット `1ceef4e` (`text_window_value` 削除) と部分再描画最適化", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    ax_arch.add_patch(FancyBboxPatch((0.25, 5.25), 9.50, 4.15, boxstyle="round,pad=0.07", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_arch.text(
+        0.48, 7.32,
+        "[なぜ `char text_window_value[18]` を削除したのか？ (`1ceef4e`)]\n"
+        "• Before: `char text_window_value[18];` に文字を保存していたが、どこからも読まれない\n"
+        "  デッドデータ（Write-only 変数）になっており、サイズ `18` もハードコードだった。\n"
+        "• After: `Window` のシャドウバッファ自体が描画済みピクセルを保持するため、テキスト\n"
+        "  ボックス単体では `text_window_index`（位置カーソル）だけで十分！\n"
+        "  さらに `const int max_chars = (text_window->Width() - 16) / 8;` で幅変更に自動追従。",
+        fontsize=7.1, fontweight="bold", color="#1B5E20", va="center", linespacing=1.40,
+    )
+
+    ax_arch.add_patch(FancyBboxPatch((0.25, 0.35), 9.50, 4.35, boxstyle="round,pad=0.07", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.5))
+    ax_arch.text(
+        0.48, 2.52,
+        "[部分再描画 `layer_manager->Draw(text_window_layer_id)` と次節への課題]\n"
+        "• 全画面 (`640×400 = 256,000 px`) ではなく `text_window` (`160×52 = 8,320 px`) のみ\n"
+        "  バックバッファ合成→VRAM コピーするため、画素数が 1 / 30.8（640×400時）に激減！\n"
+        "• 残る UX 課題 → 次節 12.6 (`osbook_day12f`):\n"
+        "  現在は「次にどこへ入力されるか」を示す 点滅テキストカーソル がまだ表示されない。\n"
+        "  11章の `TimerManager` による 0.5 秒 (`50 ticks`) タイマと融合して実現する！",
+        fontsize=7.1, fontweight="bold", color="#0D47A1", va="center", linespacing=1.40,
+    )
+
+    plt.suptitle(
+        "第12章 12.5 `InputTextWindow(char c)` の状態遷移・境界検証と `1ceef4e` 設計判断",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_15_day12e_textbox_framebuffer_sim(
+    output_path: str | Path = "12/result/fig12_15_day12e_textbox_framebuffer_sim.png",
+) -> Path:
+    """Generate Fig 12.15: E2E HID typing trace into Text Box Test + zoom + GOP desktop render (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.08, 1.04], height_ratios=[1.22, 0.92], hspace=0.36, wspace=0.20)
+
+    # Clean, concise typing sequence yielding "MikanOS v2#12e[]AB" (18 chars, testing BS + Shift + Enter filter + saturation)
+    clean_seq: list[tuple[str, HidBootKeyboardReport]] = [
+        ("Hold LShift (0x02)", HidBootKeyboardReport.from_keys(modifier=0x02)),
+        ("LShift + 'm' → 'M'", HidBootKeyboardReport.from_keys(0x10, modifier=0x02)),
+        ("'i', 'k', 'a', 'n'", HidBootKeyboardReport.from_keys(0x0C, 0x0E, 0x04, 0x11)),
+        ("LShift + 'o', 's', '1'", HidBootKeyboardReport.from_keys(0x12, 0x16, 0x1E, modifier=0x02)),
+        ("BackSpace ('!')", HidBootKeyboardReport.from_keys(0x2A)),
+        ("Space, 'v', '2'", HidBootKeyboardReport.from_keys(0x2C, 0x19, 0x1F)),
+        ("Release all", HidBootKeyboardReport.from_keys()),
+        ("Hold RShift (0x20)", HidBootKeyboardReport.from_keys(modifier=0x20)),
+        ("RShift + '3' → '#'", HidBootKeyboardReport.from_keys(0x20, modifier=0x20)),
+        ("'1', '2', 'e'", HidBootKeyboardReport.from_keys(0x1E, 0x1F, 0x08)),
+        ("Enter ('\\n': 無視)", HidBootKeyboardReport.from_keys(0x28)),
+        ("'[', ']'", HidBootKeyboardReport.from_keys(0x2F, 0x30)),
+        ("LShift + 'A', 'B', 'C'", HidBootKeyboardReport.from_keys(0x04, 0x05, 0x06, modifier=0x02)),
+    ]
+
+    sim = MikanOSDay12eSim(init_order_bug=False, fix_begin_plus_2=True, start_tick=342)
+    res = sim.run_reports([r for _, r in clean_seq])
+
+    # Top-Left: Event trace table
+    ax_tbl = fig.add_subplot(gs[0, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("1. `Message::kKeyPush` → `InputTextWindow()` 実行トレース", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    rows = []
+    cols = []
+    for tr in res["trace"]:
+        idx = tr["step"]
+        desc, _ = clean_seq[idx]
+        if tr["textbox_events"]:
+            acts = ",".join(e["action"].replace("append_char", "追加").replace("backspace_erase", "BS消去").replace("ignore_control_char", "制御拒否").replace("ignore_overflow_full", "満杯拒否") for e in tr["textbox_events"])
+        else:
+            acts = "(無音)"
+        text_disp = tr["textbox_text"]
+        rows.append([desc, acts, f"{tr['text_window_index']}/18", f"`{text_disp}`"])
+        if "BS消去" in acts:
+            cols.append(["#FFEBEE", "#FFCDD2", "#FFEBEE", "#FFF8E1"])
+        elif "拒否" in acts:
+            cols.append(["#FFF3E0", "#FFE0B2", "#FFF3E0", "#FFF3E0"])
+        elif "追加" in acts:
+            cols.append(["#E8F5E9", "#C8E6C9", "#E3F2FD", "#E8F5E9"])
+        else:
+            cols.append(["#ECEFF1", "#ECEFF1", "#ECEFF1", "#ECEFF1"])
+
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["HID 入力", "処理", "Idx", "テキストボックス内容"],
+        cellColours=cols,
+        colColours=["#1A237E"] * 4,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.30, 0.22, 0.10, 0.38],
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.65)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 3):
+            cell.get_text().set_fontweight("bold")
+
+    # Bottom-Left: Zoomed Text Box Test Window + day12d vs day12e summary
+    ax_zoom = fig.add_subplot(gs[1, 0])
+    ax_zoom.imshow(sim.text_window.fb.buffer)
+    ax_zoom.set_xlim(-4, 164)
+    ax_zoom.set_ylim(63, -10)
+    ax_zoom.set_title(
+        f"2. `Text Box Test` 拡大プレビュー (表示: \"{res['textbox_text']}\", {res['text_window_index']}/{res['max_chars']}文字飽和)",
+        fontsize=9.2, fontweight="bold", color="#1A237E",
+    )
+    ax_zoom.set_xlabel("X [px] (160×52 ウィンドウ全体)", fontsize=8.4, fontweight="bold")
+    ax_zoom.set_ylabel("Y [px]", fontsize=8.4, fontweight="bold")
+    ax_zoom.grid(False)
+    ax_zoom.annotate(
+        "BackSpaceで'!'消去後、18文字('A','B')で上限飽和 — 'C'とEnter('\\n')は安全に拒否!",
+        xy=(148, 48), xytext=(2, 58),
+        fontsize=6.75, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.20", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#2E7D32"),
+    )
+
+    # Right: Full MikanOS day12e GOP Framebuffer Desktop Simulation
+    ax_fb = fig.add_subplot(gs[:, 1])
+    fb = sim.render_framebuffer()
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title(
+        f"3. MikanOS `osbook_day12e` 起動画面再現 (`tick = {res['displayed_str']}`, `Draw(text_window_layer_id)` = {res['draw_layer_calls']}回)",
+        fontsize=9.5, fontweight="bold", color="#1A237E",
+    )
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "コンソールは初期メッセージのみ:\n`kKeyPush` は `InputTextWindow()` へ切替",
+        xy=(120, 14), xytext=(28, 72),
+        fontsize=7.3, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.24", facecolor="#ECEFF1", edgecolor="#546E7A"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#546E7A"),
+    )
+    ax_fb.annotate(
+        f"Hello Window (`{{300, 100}}`)\nカウンタ `{res['displayed_str']}` 継続更新",
+        xy=(380, 100), xytext=(250, 44),
+        fontsize=7.2, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.24", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+    ax_fb.annotate(
+        "Text Box Test (`{350, 200}`, `160×52`)\n"
+        f"\"`{res['textbox_text']}`\"\n"
+        "ドラッグ移動可 & 凹み枠にリアルタイム表示！",
+        xy=(430, 252), xytext=(248, 306),
+        fontsize=7.35, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#2E7D32"),
+    )
+
+    plt.suptitle(
+        "第12章 12.5 MikanOS `osbook_day12e` 対話型テキストボックス & GOP フレームバッファ実行再現",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_13_textbox_bevel_geometry_and_tocolor = generate_ch12_13_textbox_bevel_geometry_and_tocolor
+plot_fig12_14_input_text_window_fsm_and_bounds = generate_ch12_14_input_text_window_fsm_and_bounds
+plot_fig12_15_day12e_textbox_framebuffer_sim = generate_ch12_15_day12e_textbox_framebuffer_sim
