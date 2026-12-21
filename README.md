@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-786%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-43.0%25%20(98%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-794%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-43.4%25%20(99%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -99,7 +99,7 @@ cmake --build build
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `sbrk`と`new`、`LayerManager`、差分再描画・スクロール高速化 | [`9_Exercises.ipynb`](9/9_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス | `12_Exercises.ipynb` | `[-]` 進行中 (5/7) |
+| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | `12_Exercises.ipynb` | `[-]` 進行中 (6/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
@@ -286,6 +286,7 @@ cmake --build build
 | [`12.3_USB_HID_Keyboard_Driver.ipynb`](12/12.3_USB_HID_Keyboard_Driver.ipynb) | 12.3 USBキーボードドライバ（`osbook_day12c`・USB HID Boot Protocol (`Class=3,Sub=1,Proto=1`) `SET_PROTOCOL(0)` と 8B 入力レポート 6KRO・`HIDKeyboardDriver::OnDataReceived()` スロットシフト耐性エッジ検出と `prev_buf.begin()` Byte 0 誤爆落とし穴・`keycode_map[256]` 71キー変換と `0x29`/`0x2A→0x08` 挙動・`Message::kKeyPush` 24B共用体不変性・`InitializeKeyboard(*main_queue)` 非同期初期化順序不変条件・C++20/ASan/UBSan検証） | [![Open In Colab](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.3_USB_HID_Keyboard_Driver.ipynb) |
 | [`12.4_Handling_Modifier_Keys_Shift_Ctrl.ipynb`](12/12.4_Handling_Modifier_Keys_Shift_Ctrl.ipynb) | 12.4 モディファイアキー（`osbook_day12d`・4ファイル差分 `+51/-9`・`HIDKeyboardDriver::ObserverType` `(modifier, keycode)` 拡張と `SubscribeKeyPush(ObserverType)` 統一・`prev_buf.begin()+2` 修正による `RShift+'3'('#')`/`LAlt+'a'`/`LGUI+'e'`/`RCtrl+'m'` 衝突根治・Byte 0 8ビットマスク `kLControlBitMask`〜`kRGUIBitMask` と Shift 判定 `(modifier & 0x22) != 0`・`keycode_map_shifted[256]` 48キー変化と23キー不変・`Message::arg.keyboard.modifier` 24B不変拡張と `main.cpp` 無修正互換・C++20/ASan/UBSan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.4_Handling_Modifier_Keys_Shift_Ctrl.ipynb) |
 | [`12.5_Drawing_Interactive_Textbox.ipynb`](12/12.5_Drawing_Interactive_Textbox.ipynb) | 12.5 テキストボックス（`osbook_day12e`・7ファイル差分 `+80/-29` 実コード `+68/-11`・`constexpr PixelColor ToColor(uint32_t)` の `graphics.hpp` 昇格と ODR 回避・`DrawTextbox()` 凹み 3D ベベル `0x848484`/`0xc6c6c6`/`0xffffff` と `{0,size.y}`/`{size.x,0}` 1px 境界幾何・`InitializeTextWindow()` `160×52` `"Text Box Test"` @ `(350,200)` 左右3px対称配置・`InputTextWindow(char)` `max_chars=18` 飽和/`'\b'` `0xffffff` 消去/`c>=' '` 制御文字ガード・`1ceef4e` 仮配列削除と `Draw(text_window_layer_id)` 部分再描画・C++20/ASan/UBSan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.5_Drawing_Interactive_Textbox.ipynb) |
+| [`12.6_Blinking_Text_Cursor_with_Timer.ipynb`](12/12.6_Blinking_Text_Cursor_with_Timer.ipynb) | 12.6 カーソル（`osbook_day12f`・3コミット `cb8a4b2`/`7c1d20c`/`d4cc19f`・3ファイル差分 `+36/-13` 実コード `+28/-1`・`DrawTextCursor(bool)` `{8+8*i,29}` `{7,15}` 非XOR黒/白描画と `y=29` 1pxはみ出し残像防止・`max_chars=(W-16)/8-1=17` 境界と `18` 枠破壊Fault・0.5秒周期 `kTextboxCursorTimer=1`/`kTimer05Sec=50` ゼロドリフト再登録 (`timeout+50`)・`textbox_cursor_visible` 非同期状態の無害性・`cli`/`sti` による `TimerManager::AddTimer` 競合保護） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.6_Blinking_Text_Cursor_with_Timer.ipynb) |
 
 
 

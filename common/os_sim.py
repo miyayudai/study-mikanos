@@ -51147,3 +51147,778 @@ def generate_ch12_15_day12e_textbox_framebuffer_sim(
 plot_fig12_13_textbox_bevel_geometry_and_tocolor = generate_ch12_13_textbox_bevel_geometry_and_tocolor
 plot_fig12_14_input_text_window_fsm_and_bounds = generate_ch12_14_input_text_window_fsm_and_bounds
 plot_fig12_15_day12e_textbox_framebuffer_sim = generate_ch12_15_day12e_textbox_framebuffer_sim
+
+
+# =============================================================================
+# Chapter 12.6 (osbook_day12f): Blinking Text Cursor with Timer
+# =============================================================================
+
+
+class Chapter12_6DiffCatalog:
+    """Exact upstream diff accounting for `uchan-nos/mikanos` (`osbook_day12e` -> `osbook_day12f`)."""
+
+    COMMITS: ClassVar[tuple[dict[str, str], ...]] = (
+        {"sha": "cb8a4b2", "summary": "remove review tags (-12 across 3 files)"},
+        {"sha": "7c1d20c", "summary": "draw blinking cursor in textbox (main.cpp +32/-1)"},
+        {"sha": "d4cc19f", "summary": "protect timer manager using cli/sti (main.cpp +4/-0)"},
+    )
+
+    FILE_DELTAS: ClassVar[tuple[dict[str, Any], ...]] = (
+        {"file": "kernel/graphics.hpp", "added": 0, "deleted": 2, "tag_added": 0, "tag_deleted": 2},
+        {"file": "kernel/main.cpp", "added": 36, "deleted": 9, "tag_added": 8, "tag_deleted": 8},
+        {"file": "kernel/window.cpp", "added": 0, "deleted": 2, "tag_added": 0, "tag_deleted": 2},
+    )
+
+    @classmethod
+    def summary(cls) -> dict[str, int]:
+        total_added = sum(d["added"] for d in cls.FILE_DELTAS)
+        total_deleted = sum(d["deleted"] for d in cls.FILE_DELTAS)
+        tag_added = sum(d["tag_added"] for d in cls.FILE_DELTAS)
+        tag_deleted = sum(d["tag_deleted"] for d in cls.FILE_DELTAS)
+        func_added = total_added - tag_added
+        func_deleted = total_deleted - tag_deleted
+        return {
+            "files_changed": len(cls.FILE_DELTAS),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+            "net_delta": total_added - total_deleted,
+            "tag_added": tag_added,
+            "tag_deleted": tag_deleted,
+            "functional_added": func_added,
+            "functional_deleted": func_deleted,
+            "functional_net_delta": func_added - func_deleted,
+        }
+
+
+class TextboxCursorWindowSim(TextboxWindowSim):
+    """Exact mirror of `osbook_day12f` `DrawTextCursor(bool)` and `InputTextWindow(char)`.
+
+    Key differences vs `TextboxWindowSim` (`osbook_day12e`):
+      - `max_chars = (text_window->Width() - 16) / 8 - 1 = 17` (reserves slot 17 for cursor).
+      - `DrawTextCursor(bool)`: fills `{7, 15}` at `{8 + 8*text_window_index, 24 + 5}` (`y=29..43`).
+      - `InputTextWindow(char)`: calls `DrawTextCursor(false)` before edit and `DrawTextCursor(true)` after.
+    """
+
+    CURSOR_ORIGIN_Y: ClassVar[int] = 24 + 5  # 29
+    CURSOR_W: ClassVar[int] = 7
+    CURSOR_H: ClassVar[int] = 15
+
+    def __init__(self, *, max_chars_override: int | None = None) -> None:
+        super().__init__()
+        self.max_chars: int = (
+            max_chars_override if max_chars_override is not None else (self.WIN_W - 16) // 8 - 1
+        )
+        self.cursor_drawn_visible: bool = False
+
+    def cursor_rect(self, slot_idx: int | None = None) -> tuple[int, int, int, int]:
+        """Return `(x, y, w, h)` for cursor rectangle at `slot_idx` (default: current index)."""
+        idx = self.text_window_index if slot_idx is None else slot_idx
+        return (self.TEXT_ORIGIN_X + self.GLYPH_W * idx, self.CURSOR_ORIGIN_Y, self.CURSOR_W, self.CURSOR_H)
+
+    def draw_text_cursor(self, visible: bool) -> tuple[int, int, int, int]:
+        """Mirror `DrawTextCursor(bool visible)` (`osbook_day12f`)."""
+        color = to_color_rgb(0x000000 if visible else 0xFFFFFF)
+        x, y, w, h = self.cursor_rect()
+        self.fb.fill_rectangle(x, y, w, h, color)
+        self.cursor_drawn_visible = visible
+        return (x, y, w, h)
+
+    def is_cursor_rect_color(self, slot_idx: int, rgb: tuple[int, int, int]) -> bool:
+        """Check whether every pixel in cursor rectangle `{7, 15}` at `slot_idx` equals `rgb`."""
+        x, y, w, h = self.cursor_rect(slot_idx)
+        patch = self.fb.buffer[y : y + h, x : x + w]
+        return bool(np.all(patch == np.array(rgb, dtype=np.uint8)))
+
+    def is_slot_clean_white(self, slot_idx: int) -> bool:
+        """Check both cursor row `y=29` and glyph cell `y=30..45` are pure `0xffffff`."""
+        if not 0 <= slot_idx < (self.WIN_W - 16) // 8:
+            raise IndexError(f"slot_idx {slot_idx} out of [0, 18)")
+        x0 = self.TEXT_ORIGIN_X + self.GLYPH_W * slot_idx
+        patch = self.fb.buffer[self.CURSOR_ORIGIN_Y : self.TEXT_ORIGIN_Y + self.GLYPH_H, x0 : x0 + self.GLYPH_W]
+        return bool(np.all(patch == np.array([255, 255, 255], dtype=np.uint8)))
+
+    def input_char(
+        self,
+        ascii_val: int | str,
+        *,
+        omit_cursor_erase_bug: bool = False,
+    ) -> dict[str, Any]:
+        """Execute `InputTextWindow(char c)` with `osbook_day12f` cursor erase/redraw."""
+        if isinstance(ascii_val, str):
+            if len(ascii_val) != 1:
+                raise ValueError(f"Expected single char, got {ascii_val!r}")
+            c = ord(ascii_val)
+        else:
+            c = int(ascii_val) & 0xFF
+
+        idx_before = self.text_window_index
+        if c == 0:
+            evt = {
+                "ascii": c,
+                "char": "\\0",
+                "action": "ignore_null",
+                "index_before": idx_before,
+                "index_after": self.text_window_index,
+                "pos": self.cursor_pos(),
+                "draw_called": False,
+                "cursor_drawn": self.cursor_drawn_visible,
+                "text": "".join(self.chars),
+            }
+            self.trace.append(evt)
+            return evt
+
+        if c == 0x08 and self.text_window_index > 0:
+            if not omit_cursor_erase_bug:
+                self.draw_text_cursor(False)
+            self.text_window_index -= 1
+            px, py = self.cursor_pos()
+            self.fb.fill_rectangle(px, py, self.GLYPH_W, self.GLYPH_H, to_color_rgb(0xFFFFFF))
+            if self.chars:
+                self.chars.pop()
+            self.draw_text_cursor(True)
+            action = "backspace_erase"
+        elif c >= 0x20 and self.text_window_index < self.max_chars:
+            if not omit_cursor_erase_bug:
+                self.draw_text_cursor(False)
+            px, py = self.cursor_pos()
+            ch = chr(c)
+            _draw_mikan_glyph(self.fb.buffer, px, py, ch, to_color_rgb(0x000000))
+            self.chars.append(ch)
+            self.text_window_index += 1
+            self.draw_text_cursor(True)
+            action = "append_char"
+        else:
+            px, py = self.cursor_pos()
+            if c == 0x08:
+                action = "ignore_backspace_at_zero"
+            elif c < 0x20:
+                action = "ignore_control_char"
+            else:
+                action = "ignore_overflow_full"
+
+        self.draw_calls += 1
+        evt = {
+            "ascii": c,
+            "char": chr(c) if 0x20 <= c <= 0x7E else f"0x{c:02X}",
+            "action": action,
+            "index_before": idx_before,
+            "index_after": self.text_window_index,
+            "pos": (px, py),
+            "draw_called": True,
+            "cursor_drawn": self.cursor_drawn_visible,
+            "text": "".join(self.chars),
+        }
+        self.trace.append(evt)
+        return evt
+
+
+class CursorTimerDriftAnalyzer:
+    """Compare zero-drift (`timeout + kTimer05Sec`) vs naive (`CurrentTick() + kTimer05Sec`)."""
+
+    TIMER_FREQ_HZ: ClassVar[int] = 100
+    CURSOR_TIMER_ID: ClassVar[int] = 1
+    HALF_PERIOD_TICKS: ClassVar[int] = int(TIMER_FREQ_HZ * 0.5)  # 50 ticks = 500 ms
+
+    @classmethod
+    def compare_schedules(
+        cls,
+        cycles: int = 60,
+        jitter_pattern: tuple[int, ...] = (1, 2, 3),
+    ) -> dict[str, Any]:
+        if cycles <= 0:
+            raise ValueError("cycles must be positive")
+        if not jitter_pattern:
+            raise ValueError("jitter_pattern must be non-empty")
+
+        ideal = [cls.HALF_PERIOD_TICKS * (k + 1) for k in range(cycles)]
+        zero_timeouts: list[int] = []
+        naive_timeouts: list[int] = []
+
+        t_zero = cls.HALF_PERIOD_TICKS
+        t_naive = cls.HALF_PERIOD_TICKS
+        for k in range(cycles):
+            zero_timeouts.append(t_zero)
+            naive_timeouts.append(t_naive)
+            jitter = jitter_pattern[k % len(jitter_pattern)]
+            # day12f: msg.arg.timer.timeout + kTimer05Sec
+            t_zero = t_zero + cls.HALF_PERIOD_TICKS
+            # naive: CurrentTick() + kTimer05Sec
+            t_naive = (t_naive + jitter) + cls.HALF_PERIOD_TICKS
+
+        zero_drift = [z - i for z, i in zip(zero_timeouts, ideal)]
+        naive_drift = [n - i for n, i in zip(naive_timeouts, ideal)]
+        return {
+            "cycles": cycles,
+            "ideal_ticks": ideal,
+            "zero_drift_ticks": zero_timeouts,
+            "naive_ticks": naive_timeouts,
+            "zero_drift_error": zero_drift,
+            "naive_drift_error": naive_drift,
+            "final_naive_drift_ticks": naive_drift[-1],
+            "final_naive_drift_ms": naive_drift[-1] * 10,
+        }
+
+
+class MikanOSDay12fSim(MikanOSDay12dSim):
+    """End-to-end MikanOS `osbook_day12f` simulator (HID keyboard + 0.5s blinking cursor timer)."""
+
+    TIMER_FREQ_HZ: ClassVar[int] = 100
+    K_TEXTBOX_CURSOR_TIMER: ClassVar[int] = 1
+    K_TIMER_05SEC: ClassVar[int] = 50  # static_cast<int>(kTimerFreq * 0.5)
+
+    def __init__(
+        self,
+        *,
+        use_cli_sti: bool = True,
+        start_tick: int = 0,
+    ) -> None:
+        super().__init__(init_order_bug=False, fix_begin_plus_2=True, start_tick=start_tick)
+        self.use_cli_sti = use_cli_sti
+        self.text_window = TextboxCursorWindowSim()
+        self.textbox_cursor_visible: bool = False
+        self.next_cursor_timeout: int = start_tick + self.K_TIMER_05SEC
+        self.race_events: int = 0
+        self.timer_toggles: int = 0
+        self.timeline: list[dict[str, Any]] = []
+
+    def _add_timer_cli_sti(self, new_timeout: int, inject_irq_mid_push: bool = False) -> None:
+        if inject_irq_mid_push and not self.use_cli_sti:
+            self.race_events += 1
+        self.next_cursor_timeout = new_timeout
+
+    def advance_ticks(self, target_tick: int, *, inject_irq_mid_push: bool = False) -> list[dict[str, Any]]:
+        """Advance simulated LAPIC timer tick counter up to `target_tick` (inclusive)."""
+        if target_tick < self.tick:
+            raise ValueError(f"target_tick {target_tick} < current tick {self.tick}")
+        events: list[dict[str, Any]] = []
+        while self.tick < target_tick:
+            self.tick += 1
+            if self.tick >= self.next_cursor_timeout:
+                timeout_val = self.next_cursor_timeout
+                # Match day12f TimerTimeout handler exactly
+                self._add_timer_cli_sti(
+                    timeout_val + self.K_TIMER_05SEC,
+                    inject_irq_mid_push=inject_irq_mid_push,
+                )
+                self.textbox_cursor_visible = not self.textbox_cursor_visible
+                self.text_window.draw_text_cursor(self.textbox_cursor_visible)
+                self.text_window.draw_calls += 1
+                self.timer_toggles += 1
+                ev = {
+                    "tick": self.tick,
+                    "kind": "kTimerTimeout",
+                    "timeout": timeout_val,
+                    "value": self.K_TEXTBOX_CURSOR_TIMER,
+                    "cursor_visible_var": self.textbox_cursor_visible,
+                    "cursor_drawn": self.text_window.cursor_drawn_visible,
+                    "text_window_index": self.text_window.text_window_index,
+                    "textbox_text": self.text_window.current_text(),
+                }
+                events.append(ev)
+                self.timeline.append(ev)
+        return events
+
+    def run_schedule(
+        self,
+        schedule: list[tuple[int, str, HidBootKeyboardReport | None]],
+    ) -> dict[str, Any]:
+        """Run timestamped `(tick, label, hid_report_or_None)` scenario through day12f loop."""
+        self.driver = HIDKeyboardDriverDay12dSim()
+        self._initialize_keyboard()
+        if self.default_observer is not None:
+            self.driver.subscribe_key_push(self.default_observer)
+
+        trace: list[dict[str, Any]] = []
+        for target_tick, label, rep in schedule:
+            timer_evts = self.advance_ticks(target_tick)
+            tb_evts: list[dict[str, Any]] = []
+            if rep is not None:
+                self.driver.on_interrupt_completed(rep, bug_scan_from_byte0=False)
+                while self.main_queue:
+                    msg = self.main_queue.popleft()
+                    if msg["type"] == "kKeyPush":
+                        tb_evt = self.text_window.input_char(msg["ascii"])
+                        tb_evts.append(tb_evt)
+                        self.timeline.append(
+                            {
+                                "tick": self.tick,
+                                "kind": "kKeyPush",
+                                "label": label,
+                                "char": tb_evt["char"],
+                                "action": tb_evt["action"],
+                                "cursor_visible_var": self.textbox_cursor_visible,
+                                "cursor_drawn": self.text_window.cursor_drawn_visible,
+                                "text_window_index": self.text_window.text_window_index,
+                                "textbox_text": self.text_window.current_text(),
+                            }
+                        )
+            trace.append(
+                {
+                    "tick": self.tick,
+                    "label": label,
+                    "timer_events": timer_evts,
+                    "textbox_events": tb_evts,
+                    "cursor_visible_var": self.textbox_cursor_visible,
+                    "cursor_drawn": self.text_window.cursor_drawn_visible,
+                    "text_window_index": self.text_window.text_window_index,
+                    "textbox_text": self.text_window.current_text(),
+                }
+            )
+
+        return {
+            "tick": self.tick,
+            "displayed_str": f"{self.tick:010d}",
+            "timer_toggles": self.timer_toggles,
+            "race_events": self.race_events,
+            "textbox_text": self.text_window.current_text(),
+            "text_window_index": self.text_window.text_window_index,
+            "max_chars": self.text_window.max_chars,
+            "cursor_visible_var": self.textbox_cursor_visible,
+            "cursor_drawn": self.text_window.cursor_drawn_visible,
+            "draw_layer_calls": self.text_window.draw_calls,
+            "next_cursor_timeout": self.next_cursor_timeout,
+            "trace": trace,
+            "timeline": self.timeline,
+        }
+
+    def render_framebuffer(
+        self,
+        width: int = 640,
+        height: int = 400,
+        mouse_xy: tuple[int, int] = (200, 220),
+    ) -> FrameBufferSimulator:
+        """Render complete `osbook_day12f` GOP desktop with blinking cursor in Text Box Test."""
+        fb = FrameBufferSimulator(width=width, height=height)
+        fb.fill_rectangle(0, 0, width, height - 50, (45, 118, 237))
+        fb.fill_rectangle(0, height - 50, width, 50, (1, 8, 17))
+        fb.fill_rectangle(0, height - 50, width // 5, 50, (80, 80, 80))
+        fb.draw_rectangle(10, height - 40, 30, 30, (160, 160, 160))
+
+        _draw_mikan_text(fb.buffer, 0, 0, "Welcome to MikanOS!", (255, 255, 255))
+
+        draw_window_sim(fb, 300, 100, 160, 52, "Hello Window")
+        _draw_mikan_text(fb.buffer, 324, 128, f"{self.tick:010d}", (0, 0, 0))
+
+        lx, ly = self.text_window.LAYER_POS
+        fb.buffer[ly : ly + self.text_window.WIN_H, lx : lx + self.text_window.WIN_W] = (
+            self.text_window.fb.buffer
+        )
+
+        mx, my = mouse_xy
+        for dy, line in enumerate(MOUSE_CURSOR_SHAPE):
+            for dx, ch in enumerate(line):
+                if ch == "@":
+                    fb.write_pixel(mx + dx, my + dy, 0, 0, 0)
+                elif ch == ".":
+                    fb.write_pixel(mx + dx, my + dy, 255, 255, 255)
+        return fb
+
+
+def generate_ch12_16_cursor_geometry_and_max_chars_17(
+    output_path: str | Path = "12/result/fig12_16_cursor_geometry_and_max_chars_17.png",
+) -> Path:
+    """Generate Fig 12.16: day12f diff, cursor vs glyph pixel geometry, max_chars=17 vs 18, and ghosting fault."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 10.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.05], height_ratios=[1.0, 1.06], hspace=0.40, wspace=0.22)
+
+    # Top-Left: Upstream diff breakdown
+    ax_diff = fig.add_subplot(gs[0, 0])
+    ds = Chapter12_6DiffCatalog.summary()
+    cats = ["全体\n(3 files)", "実コード\n(func)", "レビュータグ\n(range_*)"]
+    adds = [ds["total_added"], ds["functional_added"], ds["tag_added"]]
+    dels = [-ds["total_deleted"], -ds["functional_deleted"], -ds["tag_deleted"]]
+    x = np.arange(len(cats))
+    b1 = ax_diff.bar(x - 0.17, adds, width=0.32, color="#2E7D32", label="追加 (+lines)")
+    b2 = ax_diff.bar(x + 0.17, dels, width=0.32, color="#C62828", label="削除 (-lines)")
+    ax_diff.axhline(0, color="#37474F", lw=1.0)
+    for bar, val in zip(b1, adds):
+        ax_diff.text(bar.get_x() + bar.get_width() / 2, val + 1.0, f"+{val}", ha="center", va="bottom", fontsize=8.5, fontweight="bold", color="#1B5E20")
+    for bar, val in zip(b2, dels):
+        ax_diff.text(bar.get_x() + bar.get_width() / 2, val - 1.0, f"{val}", ha="center", va="top", fontsize=8.5, fontweight="bold", color="#B71C1C")
+    ax_diff.set_xticks(x)
+    ax_diff.set_xticklabels(cats, fontsize=8.8, fontweight="bold")
+    ax_diff.set_ylabel("変更行数 [lines]", fontsize=8.8, fontweight="bold")
+    ax_diff.set_ylim(-20, 46)
+    ax_diff.legend(loc="upper right", fontsize=8.0, frameon=True)
+    ax_diff.set_title("1. `osbook_day12e` → `osbook_day12f` コミット差分内訳", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_diff.text(
+        0.02, 0.04,
+        "• `cb8a4b2` remove review tags (-12)\n"
+        "• `7c1d20c` draw blinking cursor (+32/-1)\n"
+        "• `d4cc19f` protect timer via cli/sti (+4/0)",
+        transform=ax_diff.transAxes,
+        fontsize=7.3,
+        fontweight="bold",
+        color="#263238",
+        va="bottom",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFFDE7", edgecolor="#F9A825"),
+    )
+
+    # Top-Right: Vertical & Horizontal pixel geometry (y=24..49, slot i)
+    ax_geo = fig.add_subplot(gs[0, 1])
+    ax_geo.set_xlim(-1.0, 22.0)
+    ax_geo.set_ylim(49.5, 22.5)
+    ax_geo.set_title("2. カーソル `{7,15}` vs 文字 `{8,16}` ピクセル配置数理", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_geo.set_xlabel("相対 X 座標 [px] (スロット `i` 内: `x0 = 8 + 8*i`)", fontsize=8.6, fontweight="bold")
+    ax_geo.set_ylabel("ウィンドウ内 Y 座標 [px]", fontsize=8.6, fontweight="bold")
+
+    # Background bands inside textbox
+    ax_geo.add_patch(Rectangle((0, 24), 21, 1, facecolor="#848484", edgecolor="none", label="上辺影 `0x848484` (y=24)"))
+    ax_geo.add_patch(Rectangle((0, 25), 21, 22, facecolor="#FFFFFF", edgecolor="#B0BEC5", lw=0.8, label="白内部領域 (y=25..46, 高さ22px)"))
+    ax_geo.add_patch(Rectangle((0, 47), 21, 1, facecolor="#ECEFF1", edgecolor="#B0BEC5", lw=0.5))
+    ax_geo.add_patch(Rectangle((0, 48), 21, 1, facecolor="#C6C6C6", edgecolor="none", label="下辺光 `0xc6c6c6` (y=48)"))
+
+    # Glyph box {8,16} at (4, 30)
+    ax_geo.add_patch(Rectangle((4, 30), 8, 16, facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.8, linestyle="--", label="文字矩形 `{8,16}`: y=30..45"))
+    ax_geo.text(8, 38, "Glyph\n8×16", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#0D47A1")
+
+    # Cursor box {7,15} at (4, 29)
+    ax_geo.add_patch(Rectangle((4, 29), 7, 15, facecolor="#212121", alpha=0.52, edgecolor="#D32F2F", lw=2.0, label="カーソル `{7,15}`: y=29..43"))
+    ax_geo.text(14.5, 29.5, "y=29 (上はみ出し1px!)\nBS時 `DrawTextCursor(false)`\nがないと黒残像になる", va="center", fontsize=6.9, fontweight="bold", color="#B71C1C",
+                bbox=dict(boxstyle="round,pad=0.20", facecolor="#FFEBEE", edgecolor="#C62828"))
+    ax_geo.annotate("", xy=(11.1, 29.5), xytext=(14.3, 29.5), arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"))
+
+    # Margin annotations
+    ax_geo.annotate("", xy=(2.4, 25), xytext=(2.4, 29), arrowprops=dict(arrowstyle="<->", lw=1.3, color="#2E7D32"))
+    ax_geo.text(2.1, 27, "上4px", ha="right", va="center", fontsize=7.2, fontweight="bold", color="#1B5E20")
+    ax_geo.annotate("", xy=(2.4, 44), xytext=(2.4, 47), arrowprops=dict(arrowstyle="<->", lw=1.3, color="#2E7D32"))
+    ax_geo.text(2.1, 45.5, "下3px", ha="right", va="center", fontsize=7.2, fontweight="bold", color="#1B5E20")
+
+    ax_geo.set_yticks([24, 25, 29, 30, 38, 43, 45, 46, 48])
+    ax_geo.set_xticks([0, 4, 8, 11, 12, 16, 20])
+    ax_geo.set_xticklabels(["-4", "x0", "x0+4", "x0+7", "x0+8", "x0+12", "x0+16"], fontsize=7.8)
+    ax_geo.legend(loc="lower right", fontsize=6.6, frameon=True)
+
+    # Bottom-Left: max_chars=17 (OK) vs max_chars=18 (overflow fault) zoomed right edge
+    ax_ovf = fig.add_subplot(gs[1, 0])
+    good = TextboxCursorWindowSim()
+    for ch in "0123456789ABCDEFGH":
+        good.input_char(ch)
+    bad = TextboxCursorWindowSim(max_chars_override=18)
+    for ch in "0123456789ABCDEFGH":
+        bad.input_char(ch)
+
+    # Stack zoomed right-edge strips (x=130..159, y=22..51) vertically
+    strip_ok = good.fb.buffer[22:52, 128:160]
+    strip_bad = bad.fb.buffer[22:52, 128:160]
+    sep = np.full((4, strip_ok.shape[1], 3), [250, 250, 250], dtype=np.uint8)
+    combined = np.vstack([strip_ok, sep, strip_bad])
+    ax_ovf.imshow(combined, interpolation="nearest", extent=[128, 160, 64, 0])
+    ax_ovf.axvline(155, color="#1565C0", linestyle="--", lw=1.2)
+    ax_ovf.axvline(156, color="#E65100", linestyle=":", lw=1.2)
+    ax_ovf.text(129, 2.5, "OK (`day12f`): `max_chars = 17` → スロット17 (x=144..150), 右余白4px保持!", fontsize=7.3, fontweight="bold", color="#1B5E20",
+                bbox=dict(boxstyle="round,pad=0.18", facecolor="#E8F5E9", edgecolor="#2E7D32"))
+    ax_ovf.text(129, 36.5, "NG (`-1`忘れ): `max_chars = 18` → x=152..158 が枠・ベベル(156)を破壊!", fontsize=7.3, fontweight="bold", color="#B71C1C",
+                bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFEBEE", edgecolor="#C62828"))
+    ax_ovf.set_yticks([])
+    ax_ovf.set_xticks([128, 136, 144, 152, 159])
+    ax_ovf.set_xticklabels(["128", "136", "144", "152", "159"], fontsize=8.0, fontweight="bold")
+    ax_ovf.set_xlabel("ウィンドウ右端 X 座標 [px] (青破線=155隙間, 橙点線=156ベベル光, 159=外黒枠)", fontsize=8.4, fontweight="bold")
+    ax_ovf.set_title("3. `max_chars = (Width - 16) / 8 - 1 = 17` 境界比較（右端拡大）", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_ovf.grid(False)
+
+    # Bottom-Right: Ghosting Fault Injection ("AB" + '\b')
+    ax_gh = fig.add_subplot(gs[1, 1])
+    ok_gh = TextboxCursorWindowSim()
+    bad_gh = TextboxCursorWindowSim()
+    for ch in ("A", "B", "\b"):
+        ok_gh.input_char(ch)
+        bad_gh.input_char(ch, omit_cursor_erase_bug=True)
+    g_ok = ok_gh.fb.buffer[22:52, 0:40]
+    g_bad = bad_gh.fb.buffer[22:52, 0:40]
+    g_sep = np.full((4, g_ok.shape[1], 3), [250, 250, 250], dtype=np.uint8)
+    ax_gh.imshow(np.vstack([g_ok, g_sep, g_bad]), interpolation="nearest", extent=[0, 40, 64, 0])
+    ax_gh.text(1.0, 2.5, "OK: `DrawTextCursor(false)` 後に移動 → スロット2にゴミ無し", fontsize=7.3, fontweight="bold", color="#1B5E20",
+               bbox=dict(boxstyle="round,pad=0.18", facecolor="#E8F5E9", edgecolor="#2E7D32"))
+    ax_gh.text(1.0, 36.5, "NG: 消去省略 → スロット2 (`x=24..30, y=29..43`) に黒残像が残存!", fontsize=7.3, fontweight="bold", color="#B71C1C",
+               bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFEBEE", edgecolor="#C62828"))
+    ax_gh.annotate(
+        "黒残像\n(Ghost)",
+        xy=(27, 47), xytext=(33, 55),
+        fontsize=7.2, fontweight="bold", color="#B71C1C",
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#C62828"),
+        bbox=dict(boxstyle="round,pad=0.15", facecolor="#FFEBEE", edgecolor="#C62828"),
+    )
+    ax_gh.set_yticks([])
+    ax_gh.set_xticks([0, 8, 16, 24, 32, 40])
+    ax_gh.set_xlabel("ウィンドウ左端 X 座標 [px] (`\"A\", \"B\", '\\b'` 入力後)", fontsize=8.4, fontweight="bold")
+    ax_gh.set_title("4. `DrawTextCursor(false)` 消去順序と残像バグ検証", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_gh.grid(False)
+
+    plt.suptitle(
+        "第12章 12.6 `DrawTextCursor` 幾何数理・`max_chars=17` 境界・残像バグ防止 (`osbook_day12f`)",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_17_timer_blink_drift_and_cli_sti(
+    output_path: str | Path = "12/result/fig12_17_timer_blink_drift_and_cli_sti.png",
+) -> Path:
+    """Generate Fig 12.17: 0.5s blink timeline + desync check, zero-drift comparison, and cli/sti safety diagram."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 10.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.0, 1.0], height_ratios=[1.0, 1.05], hspace=0.40, wspace=0.22)
+
+    # Top panel: 0..360 tick blink waveform with typing desync event at tick 175
+    ax_wave = fig.add_subplot(gs[0, :])
+    ticks = np.arange(0, 361)
+    var_state = np.zeros_like(ticks, dtype=float)
+    drawn_state = np.zeros_like(ticks, dtype=float)
+
+    v = 0
+    d = 0
+    for t in ticks:
+        if t > 0 and t % 50 == 0:
+            v = 1 - v
+            d = v
+        if t == 175:  # user types while textbox_cursor_visible == false
+            d = 1
+        var_state[t] = v
+        drawn_state[t] = d
+
+    ax_wave.step(ticks, drawn_state + 1.35, where="post", color="#1565C0", lw=2.3, label="画面上のカーソル描画 (`DrawTextCursor`)")
+    ax_wave.step(ticks, var_state, where="post", color="#E65100", lw=2.0, linestyle="--", label="変数 `textbox_cursor_visible` (mainループ)")
+    ax_wave.axvline(175, color="#2E7D32", linestyle="-.", lw=1.6)
+    ax_wave.axvspan(175, 200, color="#C8E6C9", alpha=0.45, label="非同期区間 (`drawn=ON`, `var=false`)")
+    ax_wave.annotate(
+        "`t=175`: キー入力で `InputTextWindow` が `DrawTextCursor(true)`\n"
+        "→ 次の `t=200` で `var: false→true` のため連続 ON (最大1.0s) — 非XORなので破壊ゼロ!",
+        xy=(175, 2.35), xytext=(184, 2.66),
+        fontsize=7.4, fontweight="bold", color="#1B5E20",
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#2E7D32"),
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+    )
+    for k in range(1, 8):
+        ax_wave.axvline(50 * k, color="#B0BEC5", lw=0.7, linestyle=":")
+        ax_wave.text(50 * k, -0.35, f"t={50*k}", ha="center", va="top", fontsize=7.2, color="#455A64")
+    ax_wave.set_yticks([0, 1, 1.35, 2.35])
+    ax_wave.set_yticklabels(["OFF", "ON", "OFF", "ON"], fontsize=8.4, fontweight="bold")
+    ax_wave.set_xlim(0, 360)
+    ax_wave.set_ylim(-0.55, 3.60)
+    ax_wave.set_xlabel("経過ティック数 (`kTimerFreq = 100 Hz`, `1 tick = 10 ms`, `kTimer05Sec = 50`)", fontsize=8.8, fontweight="bold")
+    ax_wave.set_title("1. 0.5秒周期カーソル点滅タイムラインとキー入力時の非同期状態 (`textbox_cursor_visible` vs 実描画)", fontsize=10.0, fontweight="bold", color="#1A237E")
+    ax_wave.legend(loc="upper center", bbox_to_anchor=(0.5, 0.99), fontsize=7.8, frameon=True, ncol=3)
+
+    # Bottom-Left: Zero-drift vs Naive drift over 60 cycles (30 s)
+    ax_dr = fig.add_subplot(gs[1, 0])
+    comp = CursorTimerDriftAnalyzer.compare_schedules(cycles=60, jitter_pattern=(1, 2, 3))
+    cy = np.arange(1, comp["cycles"] + 1)
+    ax_dr.plot(cy, np.array(comp["zero_drift_error"]) * 10, color="#2E7D32", lw=2.4, marker="o", markersize=2.6, label="`timeout + kTimer05Sec` (`day12f`: 誤差 0 ms)")
+    ax_dr.plot(cy, np.array(comp["naive_drift_error"]) * 10, color="#C62828", lw=2.2, linestyle="--", marker="s", markersize=2.4, label="`CurrentTick() + kTimer05Sec` (累積ドリフト)")
+    ax_dr.fill_between(cy, 0, np.array(comp["naive_drift_error"]) * 10, color="#FFCDD2", alpha=0.35)
+    ax_dr.annotate(
+        f"60周期(30秒)で\n+{comp['final_naive_drift_ms']} ms (+{comp['final_naive_drift_ticks']} ticks) 遅延!",
+        xy=(60, comp["final_naive_drift_ms"]), xytext=(28, comp["final_naive_drift_ms"] * 0.72),
+        fontsize=7.9, fontweight="bold", color="#B71C1C",
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#C62828"),
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828"),
+    )
+    ax_dr.set_xlabel("点滅サイクル数 `k` (1サイクル = 500 ms)", fontsize=8.8, fontweight="bold")
+    ax_dr.set_ylabel("理想時刻からの累積誤差 [ms]", fontsize=8.8, fontweight="bold")
+    ax_dr.set_title("2. ゼロドリフト再登録 vs `CurrentTick()` 基準ドリフト蓄積", fontsize=9.8, fontweight="bold", color="#1A237E")
+    ax_dr.legend(loc="upper left", fontsize=7.8, frameon=True)
+
+    # Bottom-Right: cli / sti critical section diagram (commit d4cc19f)
+    ax_cli = fig.add_subplot(gs[1, 1])
+    ax_cli.set_xlim(0, 10)
+    ax_cli.set_ylim(0, 10)
+    ax_cli.axis("off")
+    ax_cli.set_title("3. `cli`/`sti` 排他保護 (`d4cc19f`): `std::priority_queue` 競合回避", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    # Top track: Unprotected race
+    ax_cli.add_patch(FancyBboxPatch((0.2, 5.4), 9.6, 3.9, boxstyle="round,pad=0.06", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.5))
+    ax_cli.text(0.45, 8.75, "NG: `cli`/`sti` なし（競合状態 / Heap 破壊リスク）", fontsize=8.3, fontweight="bold", color="#B71C1C")
+    ax_cli.add_patch(Rectangle((0.5, 6.7), 4.0, 1.3, facecolor="#EF9A9A", edgecolor="#B71C1C", lw=1.2))
+    ax_cli.text(2.5, 7.35, "main: `AddTimer()`\n`timers_.push()` 実行中", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#4A0007")
+    ax_cli.add_patch(Rectangle((2.5, 5.65), 4.4, 1.25, facecolor="#D32F2F", edgecolor="#4A0007", lw=1.4))
+    ax_cli.text(4.7, 6.275, "IRQ: `Tick()` が途中割り込み\n→ `top()/pop()` 破壊!", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#FFFFFF", linespacing=1.25)
+    ax_cli.add_patch(Rectangle((7.15, 6.7), 2.35, 1.3, facecolor="#B71C1C", edgecolor="#4A0007", lw=1.2))
+    ax_cli.text(8.325, 7.35, "UB / PageFault\nUAF クラッシュ", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#FFFFFF")
+
+    # Bottom track: Protected cli/sti
+    ax_cli.add_patch(FancyBboxPatch((0.2, 0.55), 9.6, 4.1, boxstyle="round,pad=0.06", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_cli.text(0.45, 4.10, "OK (`d4cc19f`): `__asm__(\"cli\"); AddTimer(...); __asm__(\"sti\");`", fontsize=8.3, fontweight="bold", color="#1B5E20")
+    ax_cli.add_patch(Rectangle((0.5, 2.0), 1.05, 1.3, facecolor="#388E3C", edgecolor="#1B5E20", lw=1.2))
+    ax_cli.text(1.025, 2.65, "`cli`\nIF=0", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#FFFFFF")
+    ax_cli.add_patch(Rectangle((1.65, 2.0), 3.3, 1.3, facecolor="#A5D6A7", edgecolor="#2E7D32", lw=1.2))
+    ax_cli.text(3.3, 2.65, "main: `AddTimer()`\n安全に `push` 完了", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#1B5E20")
+    ax_cli.add_patch(Rectangle((5.05, 2.0), 1.05, 1.3, facecolor="#388E3C", edgecolor="#1B5E20", lw=1.2))
+    ax_cli.text(5.575, 2.65, "`sti`\nIF=1", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#FFFFFF")
+    ax_cli.add_patch(Rectangle((6.3, 2.0), 3.2, 1.3, facecolor="#1565C0", edgecolor="#0D47A1", lw=1.2))
+    ax_cli.text(7.9, 2.65, "保留IRQ: `Tick()`\n整合ヒープで安全処理", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#FFFFFF")
+    ax_cli.text(5.0, 1.15, "※ 初期登録 (1回) と `kTimerTimeout` 再登録の両方を `cli`/`sti` で保護", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#263238")
+
+    plt.suptitle(
+        "第12章 12.6 タイマ駆動カーソル点滅・ゼロドリフト再登録・`cli`/`sti` 排他制御 (`osbook_day12f`)",
+        fontsize=12.4, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def generate_ch12_18_day12f_cursor_framebuffer_sim(
+    output_path: str | Path = "12/result/fig12_18_day12f_cursor_framebuffer_sim.png",
+) -> Path:
+    """Generate Fig 12.18: E2E osbook_day12f trace, Cursor ON/OFF zoomed comparison, and GOP desktop render."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    schedule: list[tuple[int, str, HidBootKeyboardReport | None]] = [
+        (50, "Timer#1 (ON)", None),
+        (100, "Timer#2 (OFF)", None),
+        (115, "LShift + 'M'", HidBootKeyboardReport.from_keys(0x10, modifier=0x02)),
+        (125, "'i','k','a','n'", HidBootKeyboardReport.from_keys(0x0C, 0x0E, 0x04, 0x11)),
+        (135, "LShift+'O','S','!'", HidBootKeyboardReport.from_keys(0x12, 0x16, 0x1E, modifier=0x02)),
+        (150, "Timer#3 (ON)", None),
+        (165, "BackSpace ('!')", HidBootKeyboardReport.from_keys(0x2A)),
+        (180, "' ','v','2'", HidBootKeyboardReport.from_keys(0x2C, 0x19, 0x1F)),
+        (200, "Timer#4 (OFF)", None),
+        (215, "RShift + '3' ('#')", HidBootKeyboardReport.from_keys(0x20, modifier=0x20)),
+        (225, "'1','2','f'", HidBootKeyboardReport.from_keys(0x1E, 0x1F, 0x09)),
+        (235, "'[', ']'", HidBootKeyboardReport.from_keys(0x2F, 0x30)),
+        (242, "LShift+'A','B'(飽和)", HidBootKeyboardReport.from_keys(0x04, 0x05, modifier=0x02)),
+        (250, "Timer#5 (ON)", None),
+    ]
+
+    sim_on = MikanOSDay12fSim(start_tick=0)
+    res_on = sim_on.run_schedule(schedule)
+
+    sim_off = MikanOSDay12fSim(start_tick=0)
+    sim_off.run_schedule(schedule + [(300, "Timer#6 (OFF)", None)])
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.8, 10.0))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.15], height_ratios=[1.15, 0.90], hspace=0.35, wspace=0.18)
+
+    # Top-Left: Event trace table
+    ax_tbl = fig.add_subplot(gs[0, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("1. `kTimerTimeout` & `kKeyPush` 統合イベントトレース", fontsize=9.8, fontweight="bold", color="#1A237E")
+
+    rows = []
+    cols = []
+    for tr in res_on["trace"]:
+        ev_str = "Timer" if tr["timer_events"] and not tr["textbox_events"] else "Key"
+        if tr["timer_events"] and tr["textbox_events"]:
+            ev_str = "Timer+Key"
+        vis_str = "ON" if tr["cursor_drawn"] else "OFF"
+        rows.append([
+            f"{tr['tick']:3d}",
+            tr["label"],
+            f"{tr['text_window_index']}/17",
+            vis_str,
+            f"`{tr['textbox_text']}`",
+        ])
+        if ev_str == "Timer":
+            cols.append(["#E3F2FD", "#E3F2FD", "#E3F2FD", "#BBDEFB" if tr["cursor_drawn"] else "#ECEFF1", "#E3F2FD"])
+        elif "BackSpace" in tr["label"]:
+            cols.append(["#FFEBEE", "#FFCDD2", "#FFEBEE", "#C8E6C9", "#FFF8E1"])
+        else:
+            cols.append(["#E8F5E9", "#C8E6C9", "#E8F5E9", "#C8E6C9" if tr["cursor_drawn"] else "#ECEFF1", "#E8F5E9"])
+
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["Tick", "イベント", "Idx", "Cursor", "テキストボックス内容"],
+        cellColours=cols,
+        colColours=["#1A237E"] * 5,
+        loc="center",
+        cellLoc="center",
+        colWidths=[0.09, 0.27, 0.11, 0.11, 0.42],
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.6)
+    for (r_idx, c_idx), cell in tbl.get_celld().items():
+        if r_idx == 0:
+            cell.get_text().set_color("#FFFFFF")
+            cell.get_text().set_fontweight("bold")
+        elif c_idx in (0, 4):
+            cell.get_text().set_fontweight("bold")
+
+    # Bottom-Left: Side-by-side Cursor ON vs OFF zoom with clean header space
+    ax_zoom = fig.add_subplot(gs[1, 0])
+    pad_strip = np.full((18, sim_on.text_window.WIN_W, 3), [250, 250, 250], dtype=np.uint8)
+    top_pad = np.full((14, sim_on.text_window.WIN_W, 3), [250, 250, 250], dtype=np.uint8)
+    stacked = np.vstack([top_pad, sim_on.text_window.fb.buffer, pad_strip, sim_off.text_window.fb.buffer])
+    ax_zoom.imshow(stacked, interpolation="nearest")
+    ax_zoom.set_title(
+        f"2. `Text Box Test` 点滅比較 (`\"{res_on['textbox_text']}\"`, {res_on['text_window_index']}/{res_on['max_chars']}文字飽和)",
+        fontsize=9.3, fontweight="bold", color="#1A237E",
+    )
+    ax_zoom.text(2, 6.5, "t = 250 : Cursor ON (`visible = true`)", va="center", fontsize=7.5, fontweight="bold", color="#FFFFFF",
+                 bbox=dict(boxstyle="round,pad=0.16", facecolor="#1565C0", edgecolor="none"))
+    ax_zoom.text(2, 74.5, "t = 300 : Cursor OFF (`visible = false`)", va="center", fontsize=7.5, fontweight="bold", color="#FFFFFF",
+                 bbox=dict(boxstyle="round,pad=0.16", facecolor="#546E7A", edgecolor="none"))
+    ax_zoom.annotate(
+        "スロット17 (x=144..150) / 右余白4px",
+        xy=(147, 43), xytext=(86, 6.5),
+        fontsize=6.9, fontweight="bold", color="#B71C1C", va="center",
+        arrowprops=dict(arrowstyle="->", lw=1.3, color="#C62828"),
+        bbox=dict(boxstyle="round,pad=0.16", facecolor="#FFEBEE", edgecolor="#C62828"),
+    )
+    ax_zoom.set_yticks([])
+    ax_zoom.set_xlabel("X 座標 [px] (160×52 ウィンドウ全体: 上=ON, 下=OFF)", fontsize=8.4, fontweight="bold")
+    ax_zoom.grid(False)
+
+    # Right: Full GOP Desktop Framebuffer
+    ax_fb = fig.add_subplot(gs[:, 1])
+    fb = sim_on.render_framebuffer()
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_title(
+        f"3. MikanOS `osbook_day12f` 起動画面再現 (`tick={res_on['displayed_str']}`, `toggles={res_on['timer_toggles']}`, `Draw={res_on['draw_layer_calls']}回`)",
+        fontsize=9.4, fontweight="bold", color="#1A237E",
+    )
+    ax_fb.set_xlabel("X 座標 [px] (640×400 クロップ表示)", fontsize=8.8, fontweight="bold")
+    ax_fb.set_ylabel("Y 座標 [px]", fontsize=8.8, fontweight="bold")
+    ax_fb.grid(False)
+
+    ax_fb.annotate(
+        "Console (初期出力のみ)\n`kKeyPush` は Text Box へ",
+        xy=(120, 14), xytext=(28, 72),
+        fontsize=7.3, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#ECEFF1", edgecolor="#546E7A"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#546E7A"),
+    )
+    ax_fb.annotate(
+        f"Hello Window (`{{300, 100}}`)\n`tick = {res_on['displayed_str']}`",
+        xy=(380, 100), xytext=(250, 44),
+        fontsize=7.2, fontweight="bold", color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#E3F2FD", edgecolor="#1565C0"),
+        arrowprops=dict(arrowstyle="->", lw=1.4, color="#1565C0"),
+    )
+    ax_fb.annotate(
+        "Text Box Test (`{350, 200}`, `160×52`)\n"
+        f"\"`{res_on['textbox_text']}`\" + 点滅カーソル\n"
+        "0.5秒周期 (`kTimer05Sec=50` ticks) で反転!",
+        xy=(497, 236), xytext=(246, 306),
+        fontsize=7.35, fontweight="bold", color="#1B5E20",
+        bbox=dict(boxstyle="round,pad=0.24", facecolor="#E8F5E9", edgecolor="#2E7D32"),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#2E7D32"),
+    )
+
+    plt.suptitle(
+        "第12章 12.6 MikanOS `osbook_day12f` 点滅カーソル付きテキストボックス & GOP フレームバッファ実行再現",
+        fontsize=12.3, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+plot_fig12_16_cursor_geometry_and_max_chars_17 = generate_ch12_16_cursor_geometry_and_max_chars_17
+plot_fig12_17_timer_blink_drift_and_cli_sti = generate_ch12_17_timer_blink_drift_and_cli_sti
+plot_fig12_18_day12f_cursor_framebuffer_sim = generate_ch12_18_day12f_cursor_framebuffer_sim

@@ -735,6 +735,16 @@ from common.os_sim import (
     plot_fig12_14_input_text_window_fsm_and_bounds,
     generate_ch12_15_day12e_textbox_framebuffer_sim,
     plot_fig12_15_day12e_textbox_framebuffer_sim,
+    Chapter12_6DiffCatalog,
+    TextboxCursorWindowSim,
+    CursorTimerDriftAnalyzer,
+    MikanOSDay12fSim,
+    generate_ch12_16_cursor_geometry_and_max_chars_17,
+    plot_fig12_16_cursor_geometry_and_max_chars_17,
+    generate_ch12_17_timer_blink_drift_and_cli_sti,
+    plot_fig12_17_timer_blink_drift_and_cli_sti,
+    generate_ch12_18_day12f_cursor_framebuffer_sim,
+    plot_fig12_18_day12f_cursor_framebuffer_sim,
 )
 
 __all__ = [
@@ -1472,4 +1482,14 @@ __all__ = [
     "plot_fig12_14_input_text_window_fsm_and_bounds",
     "generate_ch12_15_day12e_textbox_framebuffer_sim",
     "plot_fig12_15_day12e_textbox_framebuffer_sim",
+    "Chapter12_6DiffCatalog",
+    "TextboxCursorWindowSim",
+    "CursorTimerDriftAnalyzer",
+    "MikanOSDay12fSim",
+    "generate_ch12_16_cursor_geometry_and_max_chars_17",
+    "plot_fig12_16_cursor_geometry_and_max_chars_17",
+    "generate_ch12_17_timer_blink_drift_and_cli_sti",
+    "plot_fig12_17_timer_blink_drift_and_cli_sti",
+    "generate_ch12_18_day12f_cursor_framebuffer_sim",
+    "plot_fig12_18_day12f_cursor_framebuffer_sim",
 ]
