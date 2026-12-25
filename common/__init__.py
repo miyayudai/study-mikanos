@@ -756,6 +756,11 @@ from common.os_sim import (
     generate_ch13_01_single_loop_vs_multitasking,
     generate_ch13_02_task_context_704b_layout,
     generate_ch13_03_task_lifecycle_and_stack_isolation,
+    Day13aDiffCatalog,
+    SwitchContextCpuSim,
+    generate_ch13_04_switch_context_assembly_flow,
+    generate_ch13_05_stack_alignment_column13_1,
+    generate_ch13_06_day13a_coop_pingpong_framebuffer,
 )
 
 __all__ = [
@@ -1514,4 +1519,9 @@ __all__ = [
     "generate_ch13_01_single_loop_vs_multitasking",
     "generate_ch13_02_task_context_704b_layout",
     "generate_ch13_03_task_lifecycle_and_stack_isolation",
+    "Day13aDiffCatalog",
+    "SwitchContextCpuSim",
+    "generate_ch13_04_switch_context_assembly_flow",
+    "generate_ch13_05_stack_alignment_column13_1",
+    "generate_ch13_06_day13a_coop_pingpong_framebuffer",
 ]

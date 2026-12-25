@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 13.1 マルチタスクとコンテキスト (`13/13.1_Multitasking_and_CPU_Context.ipynb`) (Issue #102)
+- **直前完了タスク**: 13.2 コンテキストの切り替えに挑戦 (`13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb`) (Issue #103)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -33,7 +33,7 @@
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、ダブルバッファリング（`ShadowBuffer`）によるチラつき解消、ドラッグ移動 | あり | 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
-| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 進行中 (1/6) |
+| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 進行中 (2/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **101 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **102 / 228 ユニット完了** |
 
 ---
 
@@ -285,8 +285,8 @@
 ### 第13章 マルチタスク(1) (`13/`)
 - [x] **13.1 マルチタスクとコンテキスト** (`13/13.1_Multitasking_and_CPU_Context.ipynb`) (Issue #102)
   - `osbook_day12f` 単一イベントループの限界（Head-of-Line ブロッキング・`180ms` 処理で 17 ticks 遅延）、並行 vs 並列、時分割多重数理（$T_q=20\text{ms}, T_{\text{sw}}=5\mu\text{s}$ で $\eta=99.975\%$, $L_{\max}(N=3)=40.015\text{ms}$）、協調的 vs プリエンプティブ、MikanOS `TaskContext` (704B = `0x2C0`, `alignas(16)`, `fxsave_area` @ `0xC0`, `MXCSR=0x1F80` @ `0xD8`, `RFLAGS=0x0202`)、タスク独立スタックの必然性、5状態遷移 FSM、5大 Fault Injection を Python シミュレーション・300 DPI 図版 3 枚（目視確認済）・Notebook 全セル実行ゼロエラー・`pytest` 単体テスト・C++20 検証コード (`src/ch13/os_chapter13_multitasking_intro.cpp`, CMake 登録済 ※ホスト `g++` コンパイル実行はコマンド権限拒否により未実行) で完了
-- [ ] **13.2 コンテキストの切り替えに挑戦 (`osbook_day13a`) (含 コラム13.1: スタックのアライメント制約)** (`13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb`)
-  - 64バイト整列 `TaskContext`（CR3, RIP, RFLAGS, 汎用レジスタ, FXSAVE SSE領域）、`SwitchContext` アセンブリ、x86-64 ABIの `RSP % 16 == 8` アライメント規約
+- [x] **13.2 コンテキストの切り替えに挑戦 (`osbook_day13a`) (含 コラム13.1: スタックのアライメント制約)** (`13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb`) (Issue #103)
+  - `osbook_day12f` → `osbook_day13a` 全3ファイル差分 (`+161 / -11`, 全9コミット進化 `bafc937`→`bd7c64e`)、`GetCR3` / `SwitchContext` アセンブリ（`lea rax,[rsp+8]`・`fxsave`/`fxrstor`・5ワード `o64 iret` フレーム・`rdi` 最終復元・`mov ax,cs` 上位48bit残骸挙動）、`alignas(16)` 必須性（`__attribute__((packed))` で `alignof==1`、16B vs 64B 整理）と `MXCSR=0x1F80`（`38ac202`）、コラム 13.1 `task_b_ctx.rsp = (task_b_stack_end & ~0xflu) - 8`（`RSP % 16 == 8` / `movaps` `#GP(0)` 回避）、協調的ピンポン停止現象を C++20/ASan/UBSan/CMake/ctest（警告ゼロ）・Python・300 DPI 図版 3 枚（目視確認済）・Notebook 全 11 セル実行ゼロエラーで完了
 - [ ] **13.3 コンテキストスイッチの自動化 (`osbook_day13b`)** (`13/13.3_Preemptive_Multitasking_with_Timer.ipynb`)
   - 20ミリ秒周期の専用タイマによるプリエンプティブ（強制的）コンテキストスイッチ
 - [ ] **13.4 マルチタスクの検証 (`osbook_day13c`)** (`13/13.4_Verifying_Concurrent_Execution.ipynb`)

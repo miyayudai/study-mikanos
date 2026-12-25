@@ -53420,3 +53420,592 @@ def generate_ch13_03_task_lifecycle_and_stack_isolation(
     plt.close(fig)
     return output_path
 
+
+
+# =============================================================================
+# Chapter 13.2: Manual Context Switch & Stack Alignment (osbook_day13a)
+# =============================================================================
+
+
+class Day13aDiffCatalog:
+    """Exact commit & diff catalog for osbook_day12f -> osbook_day13a."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day12f"
+    TAG_TO: ClassVar[str] = "osbook_day13a"
+
+    FILE_STATS: ClassVar[Tuple[Dict[str, Any], ...]] = (
+        {"file": "kernel/asmfunc.asm", "added": 85, "deleted": 0, "role": "GetCR3() / SwitchContext() 実装"},
+        {"file": "kernel/asmfunc.h", "added": 2, "deleted": 0, "role": "extern \"C\" プロトタイプ宣言"},
+        {"file": "kernel/main.cpp", "added": 74, "deleted": 11, "role": "TaskContext, TaskB, TaskB Window, 協調切替"},
+    )
+
+    COMMITS: ClassVar[Tuple[Dict[str, str], ...]] = (
+        {"hash": "edaad43", "msg": "remove review tags", "lesson": "前章の原稿用タグ整理"},
+        {"hash": "bafc937", "msg": "switch 2 tasks (cooperative multitask)", "lesson": "144B CPURegisters + ret 方式の初期プロトタイプ"},
+        {"hash": "979d5a0", "msg": "save context (registers) on stack", "lesson": "汎用レジスタをスタックへ push/pop 退避"},
+        {"hash": "9769071", "msg": "adjust task b stack alignment", "lesson": "コラム 13.1: スタック境界を 16B-8 に整列"},
+        {"hash": "5df97e7", "msg": "use rsp variable instead of whole CPURegisters", "lesson": "uint64_t rsp 変数のみ保存する簡略化"},
+        {"hash": "a783113", "msg": "save ctx to TaskContext instead of stack", "lesson": "704B TaskContext + fxsave/fxrstor + iretq 化"},
+        {"hash": "38ac202", "msg": "mask all exceptions in MXCSR", "lesson": "fxsave_area[24..27] に 0x1F80 を設定"},
+        {"hash": "ff85027", "msg": "iretq -> o64 iret", "lesson": "NASM 互換性のため 64bit 明示 o64 iret へ変更"},
+        {"hash": "bd7c64e", "msg": "rsp doesn't need to be aligned", "lesson": "o64 iret 前の不要な and rsp,~0xf を削除"},
+    )
+
+    @classmethod
+    def totals(cls) -> Dict[str, int]:
+        added = sum(f["added"] for f in cls.FILE_STATS)
+        deleted = sum(f["deleted"] for f in cls.FILE_STATS)
+        return {"files": len(cls.FILE_STATS), "added": added, "deleted": deleted, "net": added - deleted}
+
+
+class SwitchContextCpuSim:
+    """Instruction-level model of osbook_day13a SwitchContext and Column 13.1 stack alignment."""
+
+    KERNEL_CS: ClassVar[int] = 0x08
+    KERNEL_SS: ClassVar[int] = 0x10
+    KERNEL_DS: ClassVar[int] = 0x00
+    INITIAL_RFLAGS: ClassVar[int] = 0x0202
+    INITIAL_MXCSR: ClassVar[int] = 0x1F80
+    MXCSR_REL_OFFSET: ClassVar[int] = 24
+    U64_MASK: ClassVar[int] = (1 << 64) - 1
+
+    @classmethod
+    def analyze_stack_alignment(
+        cls,
+        base_addr: int,
+        elems: int = 1024,
+        apply_sub8: bool = True,
+        prologue_pushes: int = 1,
+        local_sub_bytes: int = 0,
+    ) -> Dict[str, Any]:
+        """Verify Column 13.1 stack initialization and movaps alignment check."""
+        stack_size = elems * 8
+        stack_end = base_addr + stack_size
+        aligned_end = stack_end & ~0xF
+        initial_rsp = (aligned_end - 8) if apply_sub8 else aligned_end
+        rsp_after_push = initial_rsp - prologue_pushes * 8
+        rsp_at_movaps = rsp_after_push - local_sub_bytes
+        return {
+            "stack_begin": base_addr,
+            "stack_end": stack_end,
+            "aligned_end": aligned_end,
+            "initial_rsp": initial_rsp,
+            "entry_mod16": initial_rsp % 16,
+            "rsp_after_push": rsp_after_push,
+            "after_push_mod16": rsp_after_push % 16,
+            "rsp_at_movaps": rsp_at_movaps,
+            "movaps_mod16": rsp_at_movaps % 16,
+            "within_bounds": (base_addr <= initial_rsp) and (initial_rsp + 8 <= stack_end),
+            "abi_ok": (initial_rsp % 16 == 8),
+            "movaps_ok": (rsp_at_movaps % 16 == 0),
+        }
+
+    @classmethod
+    def init_task_b_context(
+        cls,
+        stack_base: int,
+        entry_rip: int,
+        cr3: int = 0x00105000,
+        rdi: int = 1,
+        rsi: int = 42,
+        elems: int = 1024,
+        mxcsr: int = 0x1F80,
+        apply_sub8: bool = True,
+    ) -> Dict[str, Any]:
+        """Build an initial zeroed TaskContext matching osbook_day13a KernelMainNewStack."""
+        stk = cls.analyze_stack_alignment(stack_base, elems=elems, apply_sub8=apply_sub8)
+        fxsave = bytearray(512)
+        fxsave[cls.MXCSR_REL_OFFSET : cls.MXCSR_REL_OFFSET + 4] = int(mxcsr).to_bytes(4, "little")
+        return {
+            "cr3": cr3,
+            "rip": entry_rip,
+            "rflags": cls.INITIAL_RFLAGS,
+            "reserved1": 0,
+            "cs": cls.KERNEL_CS,
+            "ss": cls.KERNEL_SS,
+            "fs": cls.KERNEL_DS,
+            "gs": cls.KERNEL_DS,
+            "rax": 0, "rbx": 0, "rcx": 0, "rdx": 0,
+            "rdi": rdi, "rsi": rsi,
+            "rsp": stk["initial_rsp"],
+            "rbp": 0,
+            "r8": 0, "r9": 0, "r10": 0, "r11": 0,
+            "r12": 0, "r13": 0, "r14": 0, "r15": 0,
+            "fxsave_area": bytes(fxsave),
+            "mxcsr": mxcsr,
+        }
+
+    @classmethod
+    def execute_switch(
+        cls,
+        cpu: Dict[str, Any],
+        stack_mem: Dict[int, int],
+        next_ctx: Dict[str, Any],
+        current_ctx: Dict[str, Any],
+        emulate_mov_ax_cs_residue: bool = True,
+        omit_rsp_plus_8: bool = False,
+        restore_rdi_too_early: bool = False,
+        swap_iret_order: bool = False,
+    ) -> Dict[str, Any]:
+        """Execute SwitchContext(next_ctx=RDI, current_ctx=RSI) after caller's `call`."""
+        trace: List[str] = []
+        # Save GPRs
+        for reg in ("rax", "rbx", "rcx", "rdx", "rdi", "rsi"):
+            current_ctx[reg] = cpu[reg]
+        ret_rip = stack_mem[cpu["rsp"]]
+        saved_rsp = cpu["rsp"] if omit_rsp_plus_8 else (cpu["rsp"] + 8)
+        current_ctx["rsp"] = saved_rsp
+        current_ctx["rbp"] = cpu["rbp"]
+        for reg in ("r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"):
+            current_ctx[reg] = cpu[reg]
+
+        current_ctx["cr3"] = cpu["cr3"]
+        current_ctx["rip"] = ret_rip
+        current_ctx["rflags"] = cpu["rflags"]
+        trace.append(f"SAVE: rip=0x{ret_rip:x}, rsp=0x{saved_rsp:x}, rflags=0x{cpu['rflags']:x}")
+
+        # In real osbook_day13a asmfunc.asm, mov ax,cs does not zero upper 48 bits of rax
+        if emulate_mov_ax_cs_residue:
+            rax_tmp = (ret_rip & ~0xFFFF) | (cpu["cs"] & 0xFFFF)
+            rbx_tmp = (cpu["rbx"] & ~0xFFFF) | (cpu["ss"] & 0xFFFF)
+            rcx_tmp = (cpu["rcx"] & ~0xFFFF) | (cpu["fs"] & 0xFFFF)
+            rdx_tmp = (cpu["rdx"] & ~0xFFFF) | (cpu["gs"] & 0xFFFF)
+        else:
+            rax_tmp = cpu["cs"] & 0xFFFF
+            rbx_tmp = cpu["ss"] & 0xFFFF
+            rcx_tmp = cpu["fs"] & 0xFFFF
+            rdx_tmp = cpu["gs"] & 0xFFFF
+        current_ctx["cs"] = rax_tmp
+        current_ctx["ss"] = rbx_tmp
+        current_ctx["fs"] = rcx_tmp
+        current_ctx["gs"] = rdx_tmp
+        current_ctx["fxsave_area"] = bytes(cpu["fxsave_area"])
+        current_ctx["mxcsr"] = int.from_bytes(cpu["fxsave_area"][24:28], "little")
+
+        # Push 5-word o64 iret frame onto current stack
+        sp = cpu["rsp"]
+        if swap_iret_order:
+            words_push = [next_ctx["ss"], next_ctx["rsp"], next_ctx["cs"], next_ctx["rflags"], next_ctx["rip"]]
+        else:
+            words_push = [next_ctx["ss"], next_ctx["rsp"], next_ctx["rflags"], next_ctx["cs"], next_ctx["rip"]]
+        for w in words_push:
+            sp -= 8
+            stack_mem[sp] = w
+        iret_frame_top = sp
+        iret_words = [stack_mem[sp + i * 8] for i in range(5)]  # [RIP, CS, RFLAGS, RSP, SS]
+        trace.append(f"IRET_FRAME @ 0x{sp:x}: [RIP, CS, RFLAGS, RSP, SS]")
+
+        if restore_rdi_too_early:
+            return {
+                "ok": False,
+                "fault": "#PF / corrupted base pointer: rdi overwritten before restoring other fields",
+                "iret_frame_top": iret_frame_top,
+                "iret_words": iret_words,
+                "trace": trace,
+            }
+
+        # Restore state from next_ctx
+        cpu["fxsave_area"] = bytes(next_ctx["fxsave_area"])
+        cpu["cr3"] = next_ctx["cr3"]
+        cpu["fs"] = next_ctx["fs"] & 0xFFFF
+        cpu["gs"] = next_ctx["gs"] & 0xFFFF
+        for reg in ("rax", "rbx", "rcx", "rdx", "rsi", "rbp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"):
+            cpu[reg] = next_ctx[reg]
+        cpu["rdi"] = next_ctx["rdi"]  # MUST be restored last
+        trace.append("RESTORE: fxrstor, cr3, fs/gs, GPRs, finally rdi")
+
+        # o64 iret pop
+        pop_rip, pop_cs, pop_rflags, pop_rsp, pop_ss = iret_words
+        if (pop_cs & 0xFFFF) != cls.KERNEL_CS or (pop_ss & 0xFFFF) != cls.KERNEL_SS:
+            return {
+                "ok": False,
+                "fault": f"#GP: invalid selector popped by o64 iret (CS=0x{pop_cs:x}, SS=0x{pop_ss:x})",
+                "iret_frame_top": iret_frame_top,
+                "iret_words": iret_words,
+                "trace": trace,
+            }
+
+        cpu["rip"] = pop_rip
+        cpu["cs"] = pop_cs & 0xFFFF
+        cpu["rflags"] = pop_rflags
+        cpu["rsp"] = pop_rsp
+        cpu["ss"] = pop_ss & 0xFFFF
+        trace.append(f"o64 iret -> rip=0x{cpu['rip']:x}, rsp=0x{cpu['rsp']:x} (mod16={cpu['rsp'] % 16})")
+        return {
+            "ok": True,
+            "fault": None,
+            "iret_frame_top": iret_frame_top,
+            "iret_words": iret_words,
+            "trace": trace,
+        }
+
+    @classmethod
+    def simulate_coop_pingpong(
+        cls,
+        queue_events: Optional[Sequence[int]] = None,
+        task_a_ms_per_iter: float = 2.0,
+        task_b_ms_per_iter: float = 2.0,
+        event_ms: float = 4.0,
+    ) -> Dict[str, Any]:
+        """Simulate TaskA <-> TaskB cooperative loop with optional burst of queued events."""
+        if queue_events is None:
+            queue_events = [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
+        t = 0.0
+        a_count = 0
+        b_count = 0
+        times: List[float] = [0.0]
+        a_series: List[int] = [0]
+        b_series: List[int] = [0]
+        segments: List[Dict[str, Any]] = []
+        freeze_len = 0
+        max_freeze = 0
+        for q in queue_events:
+            a_count += 1
+            dur_a = task_a_ms_per_iter + (event_ms if q > 0 else 0.0)
+            segments.append({"task": "TaskA" if q == 0 else "TaskA (Event)", "start": t, "duration": dur_a})
+            t += dur_a
+            times.append(t)
+            a_series.append(a_count)
+            b_series.append(b_count)
+            if q == 0:
+                b_count += 1
+                segments.append({"task": "TaskB", "start": t, "duration": task_b_ms_per_iter})
+                t += task_b_ms_per_iter
+                times.append(t)
+                a_series.append(a_count)
+                b_series.append(b_count)
+                freeze_len = 0
+            else:
+                freeze_len += 1
+                max_freeze = max(max_freeze, freeze_len)
+        return {
+            "times_ms": times,
+            "task_a_counts": a_series,
+            "task_b_counts": b_series,
+            "segments": segments,
+            "total_time_ms": t,
+            "task_a_final": a_count,
+            "task_b_final": b_count,
+            "max_task_b_freeze_iters": max_freeze,
+        }
+
+
+def generate_ch13_04_switch_context_assembly_flow(output_path: Union[str, Path]) -> Path:
+    """Figure 13.4: SwitchContext assembly flow, o64 iret frame, and day13a 9-commit evolution."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import FancyBboxPatch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(18.0, 6.8), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.12, 1.05, 1.18], wspace=0.14)
+
+    # Panel A: Save phase
+    ax_s = fig.add_subplot(gs[0, 0])
+    ax_s.axis("off")
+    ax_s.set_xlim(0, 10)
+    ax_s.set_ylim(0, 10)
+    ax_s.set_title("A. 退避フェーズ: current_ctx ([rsi + off])", fontsize=10.2, fontweight="bold", color="#1A237E")
+    save_boxes = [
+        (8.45, "① GPR 保存 (rax..rdx, rdi, rsi)", "[rsi + 0x40..0x68]", "#E3F2FD", "#1565C0"),
+        (7.10, "② RSP 補正: lea rax, [rsp + 8]", "call 戻り番地 8B をスキップ → [rsi + 0x70]", "#E8F5E9", "#2E7D32"),
+        (5.75, "③ rbp, r8..r15 保存", "[rsi + 0x78..0xB8]", "#E3F2FD", "#1565C0"),
+        (4.40, "④ cr3, rip=[rsp], pushfq/pop", "[rsi + 0x00 / 0x08 / 0x10]", "#EDE7F6", "#5E35B1"),
+        (3.05, "⑤ mov ax,cs / bx,ss / cx,fs / dx,gs", "※注意: 上位48bit非ゼロ残骸 (セレクタのみ有効)", "#FFF3E0", "#E65100"),
+        (1.70, "⑥ fxsave [rsi + 0xC0]", "x87/XMM0..15/MXCSR 512B 退避", "#E0F2F1", "#00695C"),
+    ]
+    for y, title, sub, bg, ec in save_boxes:
+        p = FancyBboxPatch((0.35, y - 0.50), 9.3, 1.02, boxstyle="round,pad=0.03,rounding_size=0.14", facecolor=bg, edgecolor=ec, lw=1.5)
+        ax_s.add_patch(p)
+        ax_s.text(0.65, y + 0.14, title, fontsize=7.6, fontweight="bold", color=ec, va="center")
+        ax_s.text(0.65, y - 0.24, sub, fontsize=6.8, color="#37474F", va="center")
+        if y > 1.8:
+            ax_s.annotate("", xy=(5.0, y - 0.85), xytext=(5.0, y - 0.52), arrowprops=dict(arrowstyle="-|>", color="#546E7A", lw=1.2))
+    ax_s.text(5.0, 0.55, "ABI 引数: RDI = next_ctx, RSI = current_ctx", ha="center", fontsize=7.6, fontweight="bold", color="#263238", bbox=dict(boxstyle="round,pad=0.22", facecolor="#ECEFF1", edgecolor="#607D8B"))
+
+    # Panel B: iret frame & restore phase
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.axis("off")
+    ax_r.set_xlim(0, 10)
+    ax_r.set_ylim(0, 10)
+    ax_r.set_title("B. o64 iret フレーム構築と復帰順序", fontsize=10.2, fontweight="bold", color="#1A237E")
+    frame_rows = [
+        (8.25, "push [rdi+0x28] ; SS", "⑤ pop SS", "#F3E5F5", "#6A1B9A"),
+        (7.40, "push [rdi+0x70] ; RSP", "④ pop RSP", "#E8EAF6", "#283593"),
+        (6.55, "push [rdi+0x10] ; RFLAGS", "③ pop RFLAGS", "#E3F2FD", "#1565C0"),
+        (5.70, "push [rdi+0x20] ; CS", "② pop CS", "#E0F7FA", "#00838F"),
+        (4.85, "push [rdi+0x08] ; RIP", "① pop RIP (TOS)", "#E8F5E9", "#2E7D32"),
+    ]
+    ax_r.text(5.0, 9.20, "高アドレス (先に push / 後に pop)", ha="center", fontsize=7.2, color="#455A64")
+    for y, push_lbl, pop_lbl, bg, ec in frame_rows:
+        p = FancyBboxPatch((0.55, y - 0.34), 8.9, 0.70, boxstyle="round,pad=0.02,rounding_size=0.08", facecolor=bg, edgecolor=ec, lw=1.4)
+        ax_r.add_patch(p)
+        ax_r.text(0.85, y, push_lbl, fontsize=7.2, family="monospace", fontweight="bold", color=ec, va="center")
+        ax_r.text(9.15, y, pop_lbl, fontsize=7.0, fontweight="bold", color="#B71C1C", va="center", ha="right")
+    ax_r.text(5.0, 4.18, "低アドレス = o64 iret 直前の RSP", ha="center", fontsize=7.1, fontweight="bold", color="#B71C1C")
+
+    rest_steps = [
+        (3.18, "⑦ fxrstor [rdi+0xC0] → cr3 / fs / gs 復帰", "#E0F2F1", "#00695C"),
+        (2.18, "⑧ rax..r15 復帰 (※rdi 以外を先に復元)", "#E3F2FD", "#1565C0"),
+        (1.18, "⑨ mov rdi, [rdi+0x60] → o64 iret (0x48 0xCF)", "#FFEBEE", "#C62828"),
+    ]
+    for y, lbl, bg, ec in rest_steps:
+        p = FancyBboxPatch((0.55, y - 0.37), 8.9, 0.76, boxstyle="round,pad=0.02,rounding_size=0.12", facecolor=bg, edgecolor=ec, lw=1.5)
+        ax_r.add_patch(p)
+        ax_r.text(5.0, y, lbl, fontsize=7.3, fontweight="bold", color=ec, va="center", ha="center")
+    ax_r.text(5.0, 0.32, "※ rdi を先に上書きするとベースアドレス破壊で即 #PF!", ha="center", fontsize=7.0, fontweight="bold", color="#B71C1C")
+
+    # Panel C: 9-commit evolution timeline
+    ax_c = fig.add_subplot(gs[0, 2])
+    ax_c.axis("off")
+    ax_c.set_xlim(0, 10)
+    ax_c.set_ylim(0, 10)
+    ax_c.set_title("C. osbook_day13a 設計進化 (全9コミット)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    commits = Day13aDiffCatalog.COMMITS
+    ys = np.linspace(8.95, 0.90, len(commits))
+    ax_c.plot([0.95, 0.95], [ys[-1], ys[0]], color="#90A4AE", lw=2.2, zorder=1)
+    for i, (y, cm) in enumerate(zip(ys, commits)):
+        is_key = cm["hash"] in ("bafc937", "9769071", "a783113", "38ac202", "bd7c64e")
+        color = "#C62828" if cm["hash"] == "bd7c64e" else ("#1565C0" if is_key else "#607D8B")
+        ax_c.scatter([0.95], [y], s=78 if is_key else 46, color=color, zorder=3)
+        bg = "#E3F2FD" if is_key else "#FAFAFA"
+        p = FancyBboxPatch((1.45, y - 0.36), 8.25, 0.72, boxstyle="round,pad=0.02,rounding_size=0.10", facecolor=bg, edgecolor=color, lw=1.2 if is_key else 0.8)
+        ax_c.add_patch(p)
+        ax_c.text(1.70, y + 0.13, f"{cm['hash']}  {cm['msg']}", fontsize=6.0, family="monospace", fontweight="bold", color=color, va="center")
+        ax_c.text(1.70, y - 0.19, cm["lesson"], fontsize=6.4, color="#37474F", va="center")
+
+    fig.suptitle(
+        "図 13.4: SwitchContext アセンブリの退避/復帰フロー・o64 iret フレーム・osbook_day13a 設計進化",
+        fontsize=13.2,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.87, bottom=0.06)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_05_stack_alignment_column13_1(output_path: Union[str, Path]) -> Path:
+    """Figure 13.5: Column 13.1 stack alignment (RSP % 16 == 8), movaps #GP, and MXCSR."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import FancyBboxPatch, Rectangle
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(18.0, 6.6), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.08, 1.05, 1.08], wspace=0.18)
+
+    # Panel A: task_b_stack(1024) memory geometry
+    ax_m = fig.add_subplot(gs[0, 0])
+    ax_m.axis("off")
+    ax_m.set_xlim(0, 10)
+    ax_m.set_ylim(0, 10)
+    ax_m.set_title("A. コラム 13.1: task_b_stack(1024) 境界幾何", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    regions = [
+        (7.70, 0.90, "one-past-end: &task_b_stack[1024]", "stack_end (+8192 B)", "#FFEBEE", "#C62828"),
+        (6.65, 0.95, "aligned_end = stack_end & ~0xFULL", "16B 境界へ切り下げ (%16 == 0)", "#FFF3E0", "#E65100"),
+        (5.55, 1.00, "task_b_ctx.rsp = aligned_end - 8", "★ TaskB 開始 RSP (%16 == 8)", "#C8E6C9", "#1B5E20"),
+        (4.25, 1.20, "push rbp (関数プロローグ -8 B)", "RSP % 16 == 0 → movaps OK!", "#E3F2FD", "#1565C0"),
+        (2.35, 1.80, "TaskB 以降の使用可能スタック領域\n(~8,176 B, 下方向へ成長)", "std::vector<uint64_t> (8 KiB)", "#ECEFF1", "#455A64"),
+        (1.25, 0.95, "stack_begin: &task_b_stack[0]", "バッファ下限 (オーバーフロー警戒)", "#FCE4EC", "#AD1457"),
+    ]
+    for y, h, top_lbl, bot_lbl, bg, ec in regions:
+        rect = FancyBboxPatch((0.6, y), 8.8, h, boxstyle="round,pad=0.02,rounding_size=0.08", facecolor=bg, edgecolor=ec, lw=1.45)
+        ax_m.add_patch(rect)
+        ax_m.text(5.0, y + h * 0.62, top_lbl, ha="center", va="center", fontsize=7.4, fontweight="bold", color=ec)
+        ax_m.text(5.0, y + h * 0.25, bot_lbl, ha="center", va="center", fontsize=6.9, color="#263238")
+    ax_m.annotate("", xy=(0.32, 1.25), xytext=(0.32, 7.6), arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=2.0))
+    ax_m.text(0.12, 4.4, "成長方向", rotation=90, va="center", ha="center", fontsize=7.5, fontweight="bold", color="#1565C0")
+    ax_m.text(5.0, 0.55, "※ base%16==0 でも 8 でも必ず 8 KiB 内かつ %16==8 に収束", ha="center", fontsize=7.2, fontweight="bold", color="#1B5E20")
+
+    # Panel B: RSP % 16 trace (OK vs Missing -8)
+    ax_p = fig.add_subplot(gs[0, 1])
+    steps = ["call 前\n(規定)", "関数先頭\n(entry)", "push rbp\n(プロローグ)", "sub rsp,32\n(movaps)", "子関数\ncall 前"]
+    x = np.arange(len(steps))
+    ok_mod = [0, 8, 0, 0, 0]
+    bad_mod = [8, 0, 8, 8, 8]
+    width = 0.35
+    b1 = ax_p.bar(x - width / 2, ok_mod, width, color="#2E7D32", label="正常: (end & ~0xf) - 8")
+    b2 = ax_p.bar(x + width / 2, bad_mod, width, color="#C62828", label="異常: -8 忘れ (end & ~0xf)")
+    ax_p.axhline(8, color="#90A4AE", linestyle="--", lw=1.0)
+    ax_p.set_xticks(x)
+    ax_p.set_xticklabels(steps, fontsize=7.5, fontweight="bold")
+    ax_p.set_ylim(0, 12.2)
+    ax_p.set_yticks([0, 8])
+    ax_p.set_yticklabels(["0 (16B整列)", "8 (8Bずれ)"], fontsize=8.0, fontweight="bold")
+    ax_p.set_title("B. 関数入口から movaps までの RSP % 16", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_p.grid(axis="y", alpha=0.25)
+    ax_p.legend(loc="upper left", fontsize=7.6, frameon=True)
+    for bar in b1:
+        h = bar.get_height()
+        ax_p.text(bar.get_x() + bar.get_width() / 2, h + 0.3, f"{int(h)}", ha="center", fontsize=7.5, color="#1B5E20", fontweight="bold")
+    for idx, bar in enumerate(b2):
+        h = bar.get_height()
+        lbl = f"{int(h)}\n#GP(0)!" if idx == 3 else f"{int(h)}"
+        ax_p.text(bar.get_x() + bar.get_width() / 2, h + 0.3, lbl, ha="center", fontsize=7.2, color="#B71C1C", fontweight="bold")
+
+    # Panel C: Alignment comparison (16B vs 64B) & MXCSR 0x0000 vs 0x1F80
+    ax_x = fig.add_subplot(gs[0, 2])
+    ax_x.axis("off")
+    ax_x.set_xlim(0, 10)
+    ax_x.set_ylim(0, 10)
+    ax_x.set_title("C. alignas(16) vs 64B & MXCSR 0x1F80", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    info_box = FancyBboxPatch((0.35, 6.25), 9.3, 3.05, boxstyle="round,pad=0.04,rounding_size=0.14", facecolor="#E8EAF6", edgecolor="#3949AB", lw=1.4)
+    ax_x.add_patch(info_box)
+    ax_x.text(5.0, 8.85, "TaskContext の整列要件の整理", ha="center", fontsize=8.4, fontweight="bold", color="#1A237E")
+    ax_x.text(
+        0.65, 7.45,
+        "• 実コード (osbook_day13a): alignas(16) TaskContext\n"
+        "• FXSAVE/FXRSTOR 命令要件: 16 B 整列 (違反で #GP)\n"
+        "• 64 B (キャッシュライン整列): 将来の高速化/誤共有防止\n"
+        "• sizeof(TaskContext) = 704 B = 11 × 64 B (ちょうど11本!)",
+        fontsize=7.1, color="#263238", va="center", linespacing=1.55,
+    )
+
+    ax_x.text(5.0, 5.55, "MXCSR レジスタ (fxsave_area[24..27] / offset 0xD8)", ha="center", fontsize=8.1, fontweight="bold", color="#1A237E")
+    mx_bits = [
+        ("Bit 12\nPM", 1), ("Bit 11\nUM", 1), ("Bit 10\nOM", 1),
+        ("Bit 9\nZM", 1), ("Bit 8\nDM", 1), ("Bit 7\nIM", 1),
+        ("Bits 6..0\nDAZ/Flags", 0),
+    ]
+    bw = 9.0 / len(mx_bits)
+    for i, (blbl, val) in enumerate(mx_bits):
+        x0 = 0.5 + i * bw
+        # Row 0: 0x0000 (bug)
+        r0 = Rectangle((x0, 3.85), bw - 0.08, 1.05, facecolor="#FFCDD2" if val else "#ECEFF1", edgecolor="#C62828" if val else "#78909C", lw=1.1)
+        ax_x.add_patch(r0)
+        ax_x.text(x0 + (bw - 0.08) / 2, 4.38, "0" if val else "0", ha="center", va="center", fontsize=9.0, fontweight="bold", color="#B71C1C" if val else "#455A64")
+        # Row 1: 0x1F80 (fix)
+        r1 = Rectangle((x0, 2.25), bw - 0.08, 1.05, facecolor="#C8E6C9" if val else "#ECEFF1", edgecolor="#2E7D32" if val else "#78909C", lw=1.1)
+        ax_x.add_patch(r1)
+        ax_x.text(x0 + (bw - 0.08) / 2, 2.78, "1" if val else "0", ha="center", va="center", fontsize=9.0, fontweight="bold", color="#1B5E20" if val else "#455A64")
+        ax_x.text(x0 + (bw - 0.08) / 2, 1.72, blbl, ha="center", va="center", fontsize=6.4, fontweight="bold", color="#263238")
+    ax_x.text(0.5, 5.05, "× memset後 0x0000: 全SIMD例外が有効 → #XM 危険", fontsize=7.0, fontweight="bold", color="#B71C1C")
+    ax_x.text(0.5, 3.45, "○ commit 38ac202 0x1F80: 全6例外をマスク済", fontsize=7.0, fontweight="bold", color="#1B5E20")
+    ax_x.text(5.0, 0.72, "0b0001_1111_1000_0000 = 0x1F80 (bits 12..7 = 0x3F)", ha="center", fontsize=7.5, family="monospace", fontweight="bold", color="#1B5E20", bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32"))
+
+    fig.suptitle(
+        "図 13.5: コラム 13.1 スタックアライメント規約 (RSP % 16 == 8)・TaskContext 整列・MXCSR 0x1F80 初期化",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.87, bottom=0.08)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_06_day13a_coop_pingpong_framebuffer(output_path: Union[str, Path]) -> Path:
+    """Figure 13.6: Cooperative TaskA <-> TaskB ping-pong, day13a screen, and freeze under events."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sim = SwitchContextCpuSim.simulate_coop_pingpong()
+
+    fig = plt.figure(figsize=(18.0, 6.4), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.15, 1.18, 1.02], wspace=0.20)
+
+    # Panel A: Cooperative Gantt Timeline
+    ax_g = fig.add_subplot(gs[0, 0])
+    color_map = {"TaskA": "#1565C0", "TaskA (Event)": "#EF6C00", "TaskB": "#2E7D32"}
+    ymap = {"TaskA": 1.0, "TaskA (Event)": 1.0, "TaskB": 0.0}
+    for seg in sim["segments"]:
+        lbl = seg["task"]
+        ax_g.barh(ymap[lbl], seg["duration"], left=seg["start"], height=0.52, color=color_map[lbl], edgecolor="#FFFFFF", lw=0.6)
+    ax_g.set_yticks([0.0, 1.0])
+    ax_g.set_yticklabels(["TaskB\n(カウンタ)", "TaskA\n(イベントループ)"], fontsize=8.4, fontweight="bold")
+    ax_g.set_xlabel("経過時間 [ms] (シミュレーション)", fontsize=8.6, fontweight="bold")
+    ax_g.set_title("A. 協調的ピンポン実行タイムライン", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_g.set_xlim(0, sim["total_time_ms"])
+    ax_g.set_ylim(-0.55, 1.55)
+    ax_g.grid(axis="x", alpha=0.25)
+    from matplotlib.patches import Patch
+    handles = [
+        Patch(facecolor="#1565C0", label="TaskA (キュー空→切替)"),
+        Patch(facecolor="#EF6C00", label="TaskA (イベント処理中)"),
+        Patch(facecolor="#2E7D32", label="TaskB (協調実行)"),
+    ]
+    ax_g.legend(handles=handles, loc="lower center", fontsize=7.0, ncol=1, bbox_to_anchor=(0.5, 0.01))
+    ax_g.annotate("イベント連続到着で\nTaskB が完全停止!", xy=(40.0, 0.28), xytext=(38.0, 0.56),
+                  ha="center", fontsize=7.3, fontweight="bold", color="#B71C1C",
+                  arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.2))
+
+    # Panel B: day13a Screen Layout using FrameBufferSimulator
+    ax_fb = fig.add_subplot(gs[0, 1])
+    fb = FrameBufferSimulator(width=640, height=400)
+    fb.fill_rectangle(0, 0, 640, 372, (0, 78, 152))
+    fb.fill_rectangle(0, 372, 640, 28, (198, 198, 198))
+    fb.fill_rectangle(0, 372, 640, 2, (255, 255, 255))
+    fb.fill_rectangle(4, 376, 80, 20, (132, 132, 132))
+    # Main Window @ (300, 100), 160x52
+    for wx, wy, title_bg in ((300, 100, (0, 0, 128)), (350, 200, (0, 0, 128)), (100, 100, (27, 94, 32))):
+        fb.fill_rectangle(wx, wy, 160, 52, (198, 198, 198))
+        fb.fill_rectangle(wx + 2, wy + 2, 156, 18, title_bg)
+        fb.fill_rectangle(wx, wy, 160, 1, (255, 255, 255))
+        fb.fill_rectangle(wx, wy, 1, 52, (255, 255, 255))
+        fb.fill_rectangle(wx, wy + 51, 160, 1, (64, 64, 64))
+        fb.fill_rectangle(wx + 159, wy, 1, 52, (64, 64, 64))
+    # Inner white textbox for Text Box Test
+    fb.fill_rectangle(358, 224, 144, 22, (255, 255, 255))
+    fb.fill_rectangle(358, 224, 144, 2, (132, 132, 132))
+    fb.fill_rectangle(358, 224, 2, 22, (132, 132, 132))
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.text(308, 111, "Hello Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(380, 136, "0000000120", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(358, 211, "Text Box Test", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(430, 236, "MikanOS|", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(108, 111, "TaskB Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(180, 136, "0000000042", fontsize=8.0, color="#1B5E20", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(180, 186, "InitializeTaskBWindow()\n(100, 100) / 160x52 px", ha="center", va="center", fontsize=6.7, color="#FFFFFF", fontweight="bold", bbox=dict(boxstyle="round,pad=0.22", facecolor="#1B5E20", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.text(380, 76, "TaskA: Main Window\n(300, 100)", ha="center", fontsize=6.6, color="#FFFFFF", fontweight="bold", bbox=dict(boxstyle="round,pad=0.18", facecolor="#1565C0", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.set_title("B. osbook_day13a 画面構成 (実座標再現)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_ylabel("Y [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_xticks([0, 160, 320, 480, 640])
+    ax_fb.set_yticks([0, 100, 200, 300, 400])
+
+    # Panel C: TaskA & TaskB counter progress
+    ax_c = fig.add_subplot(gs[0, 2])
+    ax_c.step(sim["times_ms"], sim["task_a_counts"], where="post", lw=2.2, color="#1565C0", label="TaskA カウンタ")
+    ax_c.step(sim["times_ms"], sim["task_b_counts"], where="post", lw=2.2, color="#2E7D32", label="TaskB カウンタ")
+    ax_c.axvspan(16.0, 64.0, color="#FFCC80", alpha=0.35, label="イベント到着区間 (TaskB停止)")
+    ax_c.set_xlabel("経過時間 [ms]", fontsize=8.6, fontweight="bold")
+    ax_c.set_ylabel("累計イテレーション数", fontsize=8.6, fontweight="bold")
+    ax_c.set_title("C. イベント滞留時の TaskB 停止", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_c.grid(alpha=0.25)
+    ax_c.legend(loc="upper left", fontsize=7.4, frameon=True)
+    ax_c.text(
+        0.5, 0.14,
+        "協調的マルチタスクの限界:\nTaskA が SwitchContext を呼ぶまで\nTaskB は 1 命令も進めない → 次節 13.3 へ",
+        transform=ax_c.transAxes, ha="center", va="center", fontsize=7.1, fontweight="bold", color="#E65100",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFFDE7", edgecolor="#F9A825"),
+    )
+
+    fig.suptitle(
+        "図 13.6: osbook_day13a 協調的ピンポン切替・TaskB Window 画面再現・イベント到着時の停止現象",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.87, bottom=0.10)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
