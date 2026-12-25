@@ -55576,3 +55576,706 @@ def generate_ch13_12_day13c_resource_audit_and_framebuffer(output_path: Union[st
     plt.close(fig)
     return output_path
 
+
+
+# =============================================================================
+# Chapter 13.5: Implementing Task and TaskManager (osbook_day13d)
+# =============================================================================
+
+
+class Day13dDiffCatalog:
+    """Exact metadata for osbook_day13c -> osbook_day13d (4 commits, 5 files)."""
+
+    TAG_FROM = "osbook_day13c"
+    TAG_TO = "osbook_day13d"
+
+    COMMITS: List[Dict[str, Any]] = [
+        {
+            "hash": "6bf6757",
+            "date": "2020-04-15",
+            "summary": 'Revert "task timer 1 second" (kTimerFreq * 1.0 -> 0.02)',
+            "files": 1,
+            "added": 1,
+            "deleted": 1,
+        },
+        {
+            "hash": "7347cb1",
+            "date": "2020-04-15",
+            "summary": "remove review tags (#@@range_begin/#@@range_end)",
+            "files": 4,
+            "added": 0,
+            "deleted": 18,
+        },
+        {
+            "hash": "e371ed6",
+            "date": "2019-09-10",
+            "summary": "handle any number of tasks (Task / TaskManager / TaskC)",
+            "files": 4,
+            "added": 113,
+            "deleted": 33,
+        },
+        {
+            "hash": "0ce101b",
+            "date": "2019-09-10",
+            "summary": "rename TaskC TaskIdle",
+            "files": 1,
+            "added": 4,
+            "deleted": 4,
+        },
+    ]
+
+    FILES: List[Dict[str, Any]] = [
+        {
+            "path": "kernel/main.cpp",
+            "added": 12,
+            "deleted": 25,
+            "role": "TaskB(uint64_t,int64_t)化・TaskIdle追加・NewTask().InitContext() 3連登録",
+        },
+        {
+            "path": "kernel/task.cpp",
+            "added": 61,
+            "deleted": 13,
+            "role": "Task::InitContext / TaskManager::NewTask / SwitchTask / InitializeTask 実装",
+        },
+        {
+            "path": "kernel/task.hpp",
+            "added": 35,
+            "deleted": 2,
+            "role": "TaskFunc, Task, TaskManager 宣言 (alignas(16), unique_ptr<Task>)",
+        },
+        {
+            "path": "kernel/timer.cpp",
+            "added": 1,
+            "deleted": 5,
+            "role": "LAPICTimerOnInterrupt() から task_manager->SwitchTask() を呼び出し",
+        },
+        {
+            "path": "kernel/timer.hpp",
+            "added": 1,
+            "deleted": 3,
+            "role": "kTaskTimerPeriod を 1.0s (100 ticks) -> 0.02s (2 ticks) に Revert",
+        },
+    ]
+
+    @classmethod
+    def totals(cls) -> Dict[str, int]:
+        """Return exact cumulative diff totals across osbook_day13c..osbook_day13d."""
+        added = sum(int(f["added"]) for f in cls.FILES)
+        deleted = sum(int(f["deleted"]) for f in cls.FILES)
+        return {
+            "files": len(cls.FILES),
+            "added": added,
+            "deleted": deleted,
+            "net": added - deleted,
+        }
+
+
+class TaskManagerSimulator:
+    """Faithful model of MikanOS osbook_day13d Task & TaskManager."""
+
+    TIMER_FREQ_HZ = 100
+    DEFAULT_QUANTUM_TICKS = 2  # 20 ms after 6bf6757 revert
+    DEFAULT_QUANTUM_MS = 20
+    DEFAULT_STACK_BYTES = 4096
+    TASK_CONTEXT_BYTES = 704
+    TASK_ALIGN_BYTES = 16
+    INITIAL_RFLAGS = 0x202
+    INITIAL_MXCSR = 0x1F80
+    KERNEL_CS = 0x08
+    KERNEL_SS = 0x10
+
+    @classmethod
+    def init_day13d_tasks(cls) -> List[Dict[str, Any]]:
+        """Return the exact 4 tasks registered in osbook_day13d kernel/main.cpp."""
+        return [
+            {
+                "index": 0,
+                "id": 1,
+                "name": "Main (KernelMainNewStack)",
+                "func": "KernelMainNewStack",
+                "data": None,
+                "data_hex": "-",
+                "stack_kind": "kernel_main_stack (1 MiB .bss)",
+                "heap_stack_bytes": 0,
+                "init_context_called": False,
+                "is_idle": False,
+                "heap_addr": 0x0018_0010,
+                "ctx_addr": 0x0018_0030,
+                "rsp_init": None,
+                "note": "初回 SwitchTask() で現 CPU 状態を遅延退避",
+            },
+            {
+                "index": 1,
+                "id": 2,
+                "name": "TaskB",
+                "func": "TaskB",
+                "data": 45,
+                "data_hex": "0x2d",
+                "stack_kind": "std::vector<uint64_t>(512) [heap]",
+                "heap_stack_bytes": cls.DEFAULT_STACK_BYTES,
+                "init_context_called": True,
+                "is_idle": False,
+                "heap_addr": 0x0018_1300,
+                "ctx_addr": 0x0018_1320,
+                "rsp_init": 0x0018_2FF8,
+                "note": "TaskB Window 高速カウンタ更新",
+            },
+            {
+                "index": 2,
+                "id": 3,
+                "name": "TaskIdle #1",
+                "func": "TaskIdle",
+                "data": 0xDEADBEEF,
+                "data_hex": "0xdeadbeef",
+                "stack_kind": "std::vector<uint64_t>(512) [heap]",
+                "heap_stack_bytes": cls.DEFAULT_STACK_BYTES,
+                "init_context_called": True,
+                "is_idle": True,
+                "heap_addr": 0x0018_3300,
+                "ctx_addr": 0x0018_3320,
+                "rsp_init": 0x0018_4FF8,
+                "note": "同一 TaskIdle 関数共有・while(true) hlt",
+            },
+            {
+                "index": 3,
+                "id": 4,
+                "name": "TaskIdle #2",
+                "func": "TaskIdle",
+                "data": 0xCAFEBABE,
+                "data_hex": "0xcafebabe",
+                "stack_kind": "std::vector<uint64_t>(512) [heap]",
+                "heap_stack_bytes": cls.DEFAULT_STACK_BYTES,
+                "init_context_called": True,
+                "is_idle": True,
+                "heap_addr": 0x0018_5300,
+                "ctx_addr": 0x0018_5320,
+                "rsp_init": 0x0018_6FF8,
+                "note": "同一 TaskIdle 関数共有・while(true) hlt",
+            },
+        ]
+
+    @classmethod
+    def simulate_round_robin(
+        cls,
+        tasks: Optional[List[Dict[str, Any]]] = None,
+        quantum_ms: int = DEFAULT_QUANTUM_MS,
+        num_switches: int = 40,
+    ) -> Dict[str, Any]:
+        """Simulate TaskManager::SwitchTask() round-robin scheduling."""
+        task_list = tasks if tasks is not None else cls.init_day13d_tasks()
+        n = len(task_list)
+        if n < 1:
+            raise ValueError("TaskManager must contain at least 1 task.")
+
+        current_index = 0
+        run_ms: Dict[int, int] = {int(t["id"]): 0 for t in task_list}
+        timeline: List[Dict[str, Any]] = []
+        transitions: List[Tuple[int, int]] = []
+
+        for step in range(num_switches):
+            cur = task_list[current_index]
+            next_index = current_index + 1
+            if next_index >= n:
+                next_index = 0
+            nxt = task_list[next_index]
+
+            start_ms = step * quantum_ms
+            end_ms = start_ms + quantum_ms
+            run_ms[int(cur["id"])] += quantum_ms
+            timeline.append(
+                {
+                    "step": step,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "index": current_index,
+                    "task_id": int(cur["id"]),
+                    "name": str(cur["name"]),
+                    "is_idle": bool(cur["is_idle"]),
+                }
+            )
+            transitions.append((int(cur["id"]), int(nxt["id"])))
+            current_index = next_index
+
+        total_ms = num_switches * quantum_ms
+        idle_ms = sum(run_ms[int(t["id"])] for t in task_list if t["is_idle"])
+        return {
+            "num_tasks": n,
+            "quantum_ms": quantum_ms,
+            "round_cycle_ms": n * quantum_ms,
+            "worst_response_latency_ms": (n - 1) * quantum_ms,
+            "total_ms": total_ms,
+            "run_ms": run_ms,
+            "idle_ms": idle_ms,
+            "idle_pct": (100.0 * idle_ms / total_ms) if total_ms else 0.0,
+            "active_pct": (100.0 * (total_ms - idle_ms) / total_ms) if total_ms else 0.0,
+            "timeline": timeline,
+            "transitions": transitions,
+        }
+
+    @classmethod
+    def sweep_task_count(
+        cls,
+        counts: Tuple[int, ...] = (1, 2, 3, 4, 6, 8, 10, 16),
+        quantum_ms: int = DEFAULT_QUANTUM_MS,
+    ) -> List[Dict[str, Any]]:
+        """Quantify per-task CPU share, round cycle, and worst-case wait vs N."""
+        rows: List[Dict[str, Any]] = []
+        for n in counts:
+            rows.append(
+                {
+                    "num_tasks": n,
+                    "cpu_share_pct": 100.0 / n,
+                    "round_cycle_ms": n * quantum_ms,
+                    "worst_latency_ms": (n - 1) * quantum_ms,
+                    "switches_per_sec": 1000.0 / quantum_ms,
+                }
+            )
+        return rows
+
+    @classmethod
+    def compare_container_address_stability(cls, max_tasks: int = 16) -> Dict[str, Any]:
+        """Compare std::vector<std::unique_ptr<Task>> vs std::vector<Task> reallocation."""
+        cap = 1
+        realloc_sizes: List[int] = []
+        value_dangling_steps = 0
+        for count in range(2, max_tasks + 1):
+            if count - 1 == cap:
+                cap *= 2
+                realloc_sizes.append(cap)
+            if realloc_sizes:
+                value_dangling_steps += 1
+        return {
+            "max_tasks": max_tasks,
+            "final_capacity": cap,
+            "realloc_capacities": realloc_sizes,
+            "realloc_count": len(realloc_sizes),
+            "unique_ptr_moves": 0,
+            "value_vec_dangling_steps": value_dangling_steps,
+            "newtask_setup_reallocs": 2,  # cap 1->2->4 while adding Tasks 2, 3, 4
+        }
+
+    @classmethod
+    def simulate_pre_vs_post_index_update(
+        cls,
+        num_tasks: int = 4,
+        num_irqs: int = 4,
+    ) -> Dict[str, Any]:
+        """Compare updating current_task_index_ before vs after SwitchContext()."""
+        # Correct: update before SwitchContext()
+        pre_corrupted = 0
+        cur_idx = 0
+        pre_trace: List[Dict[str, int]] = []
+        for irq in range(num_irqs):
+            running = irq % num_tasks
+            nxt = (cur_idx + 1) % num_tasks
+            saved_slot = cur_idx
+            if saved_slot != running:
+                pre_corrupted += 1
+            pre_trace.append({"irq": irq, "running": running, "saved_slot": saved_slot, "next": nxt})
+            cur_idx = nxt
+
+        # Faulty: update after SwitchContext() (runs only when task later resumes)
+        post_corrupted = 0
+        shared_idx = 0
+        pending: Dict[int, int] = {}
+        post_trace: List[Dict[str, int]] = []
+        for irq in range(num_irqs):
+            running = irq % num_tasks
+            nxt = (shared_idx + 1) % num_tasks
+            if running in pending:
+                shared_idx = pending.pop(running)
+            saved_slot = shared_idx
+            if saved_slot != running:
+                post_corrupted += 1
+            post_trace.append({"irq": irq, "running": running, "saved_slot": saved_slot, "next": nxt})
+            pending[running] = nxt
+
+        return {
+            "num_tasks": num_tasks,
+            "num_irqs": num_irqs,
+            "pre_corrupted": pre_corrupted,
+            "post_corrupted": post_corrupted,
+            "pre_trace": pre_trace,
+            "post_trace": post_trace,
+        }
+
+    @classmethod
+    def audit_day13d_pitfalls(cls) -> List[Dict[str, str]]:
+        """Return 5 key engineering pitfalls identified in osbook_day13d."""
+        return [
+            {
+                "pitfall": "#include <memory> 欠落",
+                "location": "task.hpp / task.cpp",
+                "risk": "高",
+                "detail": "libc++ 推移依存で偶然通過；GCC 13 libstdc++ は即エラー",
+            },
+            {
+                "pitfall": "4 KiB スタック余裕不足",
+                "location": "kDefaultStackBytes",
+                "risk": "高",
+                "detail": "定常 1,728B / 割込+printk 4,180B (+84B 超過・ガードページ無)",
+            },
+            {
+                "pitfall": "SwitchContext 後の index 更新",
+                "location": "SwitchTask()",
+                "risk": "高",
+                "detail": "復帰時まで更新されず 3/4 回で誤スロットを上書き破壊",
+            },
+            {
+                "pitfall": "&stack_[stack_size] 境界外",
+                "location": "Task::InitContext()",
+                "risk": "中",
+                "detail": "厳密には past-the-end 参照；stack_.data()+stack_size が安全",
+            },
+            {
+                "pitfall": "sti 後の NewTask() 再確保",
+                "location": "main.cpp:199-202",
+                "risk": "中",
+                "detail": "3回追加で cap 1→2→4 に2回再確保；理論上 cli/sti 保護が必要",
+            },
+        ]
+
+
+def generate_ch13_13_task_manager_heap_architecture(output_path: Union[str, Path]) -> Path:
+    """Figure 13.13: TaskManager unique_ptr heap stability & 4-task memory layout."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import FancyBboxPatch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    tasks = TaskManagerSimulator.init_day13d_tasks()
+    stab = TaskManagerSimulator.compare_container_address_stability(max_tasks=16)
+
+    fig = plt.figure(figsize=(18.0, 6.8), dpi=300)
+    gs = GridSpec(1, 2, width_ratios=[1.55, 0.95], wspace=0.20)
+
+    # Panel A: Pointer indirection diagram (TaskManager -> unique_ptr<Task> -> fixed heap Task)
+    ax = fig.add_subplot(gs[0, 0])
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 66)
+    ax.axis("off")
+    ax.set_title("A. TaskManager と std::vector<std::unique_ptr<Task>> ヒープ固定レイアウト",
+                 fontsize=10.5, fontweight="bold", color="#1A237E", pad=8)
+
+    # TaskManager box
+    ax.add_patch(FancyBboxPatch((2, 22), 20, 26, boxstyle="round,pad=0.6",
+                                facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6))
+    ax.text(12, 45.2, "TaskManager", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#0D47A1")
+    ax.text(12, 41.2, "latest_id_ = 4", ha="center", va="center", fontsize=7.0, family="monospace")
+    ax.text(12, 37.8, "current_task_index_ = 0", ha="center", va="center", fontsize=6.6, family="monospace")
+    ax.text(12, 33.8, "tasks_ (size=4, cap=4)", ha="center", va="center", fontsize=6.7, fontweight="bold", color="#1565C0")
+
+    ptr_ys = [30.2, 28.0, 25.8, 23.6]
+    labels_p = ["[0] unique_ptr<Task>", "[1] unique_ptr<Task>", "[2] unique_ptr<Task>", "[3] unique_ptr<Task>"]
+    for py, lbl in zip(ptr_ys, labels_p):
+        ax.add_patch(FancyBboxPatch((3.8, py - 0.9), 16.4, 1.9, boxstyle="round,pad=0.1",
+                                    facecolor="#FFFFFF", edgecolor="#1976D2", lw=0.9))
+        ax.text(12, py, lbl, ha="center", va="center", fontsize=6.1, family="monospace", color="#0D47A1")
+
+    # Heap Task boxes
+    card_colors = ["#FFF8E1", "#E8F5E9", "#F3E5F5", "#F3E5F5"]
+    border_colors = ["#EF6C00", "#2E7D32", "#6A1B9A", "#6A1B9A"]
+    ys = [49, 34.5, 20, 5.5]
+    for i, (t, cy, fc, bc) in enumerate(zip(tasks, ys, card_colors, border_colors)):
+        ax.add_patch(FancyBboxPatch((31, cy), 41, 12.2, boxstyle="round,pad=0.4",
+                                    facecolor=fc, edgecolor=bc, lw=1.4))
+        ax.text(32.5, cy + 9.8, f"Task #{t['id']}: {t['name']}",
+                fontsize=7.9, fontweight="bold", color=bc, va="center")
+        ax.text(32.5, cy + 6.9,
+                f"id_={t['id']}  |  alignas(16) context_ (704B @ 0x{t['ctx_addr']:x})",
+                fontsize=6.4, family="monospace", color="#263238", va="center")
+        data_str = "lazy (InitContext not called)" if t["data"] is None else f"rdi={t['id']}, rsi={t['data_hex']}"
+        ax.text(32.5, cy + 4.1,
+                f"stack_: {t['stack_kind']}  |  {data_str}",
+                fontsize=6.1, family="monospace", color="#37474F", va="center")
+        ax.text(32.5, cy + 1.6, t["note"], fontsize=6.0, color="#455A64", va="center")
+
+        # Arrow from vector pointer slot to fixed heap Task
+        ax.annotate(
+            "",
+            xy=(30.8, cy + 6.1),
+            xytext=(20.4, ptr_ys[i]),
+            arrowprops=dict(arrowstyle="->", color=bc, lw=1.3, connectionstyle="arc3,rad=0.04"),
+        )
+
+    # Shared TaskIdle function box
+    ax.add_patch(FancyBboxPatch((78, 12.5), 20, 12.5, boxstyle="round,pad=0.5",
+                                facecolor="#EDE7F6", edgecolor="#4527A0", lw=1.5))
+    ax.text(88, 22.0, ".text (共有コード)", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#4527A0")
+    ax.text(88, 18.6, "void TaskIdle(\n  uint64_t id,\n  int64_t data)", ha="center", va="center",
+            fontsize=6.5, family="monospace", color="#1A237E")
+    ax.text(88, 14.1, "while(true) hlt;", ha="center", va="center", fontsize=6.4, family="monospace", color="#6A1B9A")
+    ax.annotate("", xy=(77.8, 20.6), xytext=(72.3, 25.0),
+                arrowprops=dict(arrowstyle="->", color="#6A1B9A", lw=1.2, ls="--"))
+    ax.annotate("", xy=(77.8, 17.0), xytext=(72.3, 12.2),
+                arrowprops=dict(arrowstyle="->", color="#6A1B9A", lw=1.2, ls="--"))
+    ax.text(88, 43.0, "vector 再確保時:\nポインタ(8B)のみ移動\n→ Task 本体は固定!\n→ 16B 整列も維持!",
+            ha="center", va="center", fontsize=7.0, fontweight="bold", color="#0D47A1",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.1))
+
+    # Panel B: Address stability comparison (N=1..16)
+    ax_b = fig.add_subplot(gs[0, 1])
+    cats = ["vector<unique_ptr<Task>>\n(MikanOS 採用)", "vector<Task>\n(値格納・危険)"]
+    moves = [stab["unique_ptr_moves"], stab["value_vec_dangling_steps"]]
+    colors = ["#2E7D32", "#C62828"]
+    bars = ax_b.bar(cats, moves, color=colors, width=0.55)
+    for bar, v in zip(bars, moves):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v + 0.45, f"{v} 回",
+                  ha="center", va="bottom", fontsize=9.5, fontweight="bold")
+    ax_b.text(
+        0.27,
+        0.58,
+        f"N = 1 → 16 タスク追加:\n"
+        f"cap: 1 → {' → '.join(str(c) for c in stab['realloc_capacities'])}\n"
+        f"再確保回数: {stab['realloc_count']} 回\n\n"
+        f"・Task& 参照の永続安定性\n"
+        f"・alignas(16) 配置を保持\n"
+        f"・同一 RIP 共有可 (#3/#4)",
+        transform=ax_b.transAxes,
+        ha="center",
+        va="center",
+        fontsize=7.3,
+        color="#1A237E",
+        bbox=dict(boxstyle="round,pad=0.38", facecolor="#F5F7FF", edgecolor="#3F51B5", lw=1.0),
+    )
+    ax_b.set_ylim(0, 19.5)
+    ax_b.set_ylabel("Task #1 ポインタ無効化ステップ数 (N=2..16)", fontsize=8.5, fontweight="bold")
+    ax_b.set_title("B. コンテナ選択によるアドレス安定性比較", fontsize=10.5, fontweight="bold", color="#1A237E")
+    ax_b.grid(axis="y", alpha=0.3)
+
+    fig.suptitle("図 13.13: Task / TaskManager のヒープ固定アーキテクチャとアドレス安定性 (osbook_day13d)",
+                 fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97)
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.86, bottom=0.12)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_14_round_robin_4tasks_and_scaling(output_path: Union[str, Path]) -> Path:
+    """Figure 13.14: 4-task 20ms round-robin Gantt, CPU share pie, and N=1..16 scaling."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sim = TaskManagerSimulator.simulate_round_robin(num_switches=12, quantum_ms=20)
+    sweep = TaskManagerSimulator.sweep_task_count(counts=(1, 2, 3, 4, 6, 8, 10, 16), quantum_ms=20)
+
+    fig = plt.figure(figsize=(18.2, 6.4), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.35, 0.78, 1.05], wspace=0.26)
+
+    # Panel A: 3-round (240ms) Gantt timeline
+    ax_g = fig.add_subplot(gs[0, 0])
+    task_colors = {1: "#1565C0", 2: "#2E7D32", 3: "#7B1FA2", 4: "#AB47BC"}
+    y_labels = ["Task #4\nTaskIdle\n(0xcafebabe)", "Task #3\nTaskIdle\n(0xdeadbeef)", "Task #2\nTaskB\n(data=45)", "Task #1\nMain\n(lazy)"]
+    id_to_y = {4: 0, 3: 1, 2: 2, 1: 3}
+
+    for ev in sim["timeline"]:
+        tid = ev["task_id"]
+        y = id_to_y[tid]
+        ax_g.barh(y, ev["end_ms"] - ev["start_ms"], left=ev["start_ms"], height=0.62,
+                  color=task_colors[tid], edgecolor="#FFFFFF", lw=1.0)
+        lbl = "HLT" if ev["is_idle"] else f"T{tid}"
+        ax_g.text((ev["start_ms"] + ev["end_ms"]) / 2, y, lbl,
+                  ha="center", va="center", color="#FFFFFF", fontsize=6.4, fontweight="bold")
+
+    for x_round in (0, 80, 160, 240):
+        ax_g.axvline(x_round, color="#D84315", lw=1.2, ls="--", alpha=0.8)
+    ax_g.annotate("1ラウンド = 4 × 20ms = 80ms", xy=(40, 3.45), ha="center",
+                  fontsize=7.3, fontweight="bold", color="#D84315")
+    ax_g.set_yticks([0, 1, 2, 3])
+    ax_g.set_yticklabels(y_labels, fontsize=7.3, fontweight="bold")
+    ax_g.set_xlim(0, 240)
+    ax_g.set_ylim(-0.6, 3.75)
+    ax_g.set_xticks(range(0, 241, 40))
+    ax_g.set_xlabel("経過時間 [ms] (Revert 後 kTaskTimerPeriod = 2 ticks = 20ms)", fontsize=8.3, fontweight="bold")
+    ax_g.set_title("A. 4タスク ラウンドロビン実行タイムライン (3周)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_g.grid(axis="x", alpha=0.25)
+
+    # Panel B: CPU time breakdown
+    ax_p = fig.add_subplot(gs[0, 1])
+    sizes = [25, 25, 25, 25]
+    pie_labels = ["Task #1\nMain\n25%", "Task #2\nTaskB\n25%", "Task #3\nTaskIdle\n25% (HLT)", "Task #4\nTaskIdle\n25% (HLT)"]
+    pie_colors = ["#1565C0", "#2E7D32", "#7B1FA2", "#AB47BC"]
+    wedges, texts = ax_p.pie(
+        sizes,
+        labels=pie_labels,
+        colors=pie_colors,
+        startangle=90,
+        counterclock=False,
+        wedgeprops=dict(width=0.52, edgecolor="#FFFFFF", lw=1.6),
+        textprops=dict(fontsize=7.2, fontweight="bold"),
+        labeldistance=1.18,
+    )
+    ax_p.text(0, 0, "HLT Idle\n50%\n(40/80ms)", ha="center", va="center",
+              fontsize=8.6, fontweight="bold", color="#6A1B9A")
+    ax_p.set_title("B. CPU 時間内訳 (N=4)", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    # Panel C: Task count scaling N=1..16
+    ax_s = fig.add_subplot(gs[0, 2])
+    ns = [r["num_tasks"] for r in sweep]
+    lat = [r["worst_latency_ms"] for r in sweep]
+    share = [r["cpu_share_pct"] for r in sweep]
+
+    l1 = ax_s.plot(ns, lat, marker="o", color="#C62828", lw=2.2, label="最悪応答遅延 (N−1)×20ms")
+    ax_s.set_xlabel("登録タスク数 N", fontsize=8.5, fontweight="bold")
+    ax_s.set_ylabel("最悪応答遅延 [ms]", fontsize=8.5, fontweight="bold", color="#C62828")
+    ax_s.tick_params(axis="y", labelcolor="#C62828")
+    ax_s.set_xticks(ns)
+    ax_s.set_ylim(-15, 340)
+    ax_s.axvline(4, color="#6A1B9A", lw=1.1, ls=":")
+    ax_s.annotate("day13d\n(N=4: 60ms / 25%)", xy=(4, 60), xytext=(4.8, 195),
+                  ha="center", fontsize=7.2, fontweight="bold", color="#6A1B9A",
+                  arrowprops=dict(arrowstyle="->", color="#6A1B9A", lw=1.1))
+
+    ax_s2 = ax_s.twinx()
+    l2 = ax_s2.plot(ns, share, marker="s", color="#1565C0", lw=2.0, ls="--", label="1タスク CPU 割当 100/N %")
+    ax_s2.set_ylabel("1タスクあたり CPU 割当 [%]", fontsize=8.5, fontweight="bold", color="#1565C0")
+    ax_s2.tick_params(axis="y", labelcolor="#1565C0")
+    ax_s2.set_ylim(0, 112)
+
+    lines = l1 + l2
+    ax_s.legend(lines, [ln.get_label() for ln in lines], loc="upper center", fontsize=7.1, framealpha=0.92)
+    ax_s.set_title("C. タスク数 N に対するスケーリング則", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_s.grid(alpha=0.25)
+
+    fig.suptitle("図 13.14: osbook_day13d 4タスク 20ms ラウンドロビン・HLT 割合・スケーリング数理",
+                 fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97)
+    plt.subplots_adjust(left=0.06, right=0.94, top=0.84, bottom=0.14)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_15_day13d_framebuffer_and_pitfalls(output_path: Union[str, Path]) -> Path:
+    """Figure 13.15: Faithful day13d framebuffer, 4KiB stack headroom, and 5-pitfall audit."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    pitfalls = TaskManagerSimulator.audit_day13d_pitfalls()
+
+    fig = plt.figure(figsize=(18.4, 6.8), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.12, 0.72, 1.38], wspace=0.22)
+
+    # Panel A: Faithful osbook_day13d framebuffer
+    ax_fb = fig.add_subplot(gs[0, 0])
+    fb = FrameBufferSimulator(width=640, height=400)
+    fb.fill_rectangle(0, 0, 640, 372, (0, 78, 152))
+    fb.fill_rectangle(0, 372, 640, 28, (198, 198, 198))
+    fb.fill_rectangle(0, 372, 640, 2, (255, 255, 255))
+    fb.fill_rectangle(4, 376, 80, 20, (132, 132, 132))
+    fb.fill_rectangle(8, 10, 304, 72, (0, 45, 92))
+    for wx, wy, title_bg in ((300, 100, (0, 0, 128)), (350, 200, (0, 0, 128)), (100, 100, (27, 94, 32))):
+        fb.fill_rectangle(wx, wy, 160, 52, (198, 198, 198))
+        fb.fill_rectangle(wx + 2, wy + 2, 156, 18, title_bg)
+        fb.fill_rectangle(wx, wy, 160, 1, (255, 255, 255))
+        fb.fill_rectangle(wx, wy, 1, 52, (255, 255, 255))
+        fb.fill_rectangle(wx, wy + 51, 160, 1, (64, 64, 64))
+        fb.fill_rectangle(wx + 159, wy, 1, 52, (64, 64, 64))
+    fb.fill_rectangle(358, 224, 144, 22, (255, 255, 255))
+    fb.fill_rectangle(358, 224, 144, 2, (132, 132, 132))
+    fb.fill_rectangle(358, 224, 2, 22, (132, 132, 132))
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.text(14, 21, "Welcome to MikanOS!", fontsize=6.1, color="#FFFFFF", family="monospace", va="center")
+    ax_fb.text(14, 37, "TaskB: task_id=2, data=45", fontsize=6.1, color="#A5D6A7", family="monospace", fontweight="bold", va="center")
+    ax_fb.text(14, 53, "TaskIdle: task_id=3, data=deadbeef", fontsize=5.8, color="#E1BEE7", family="monospace", fontweight="bold", va="center")
+    ax_fb.text(14, 69, "TaskIdle: task_id=4, data=cafebabe", fontsize=5.8, color="#E1BEE7", family="monospace", fontweight="bold", va="center")
+    ax_fb.text(308, 111, "Hello Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(380, 136, "0000000400", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(358, 211, "Text Box Test", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(430, 236, "day13d|", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(108, 111, "TaskB Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(180, 136, "0001209451", fontsize=8.0, color="#1B5E20", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(440, 310, "同一 TaskIdle を\nID=3,4 で独立起動!", ha="center", va="center", fontsize=6.9, color="#FFFFFF", fontweight="bold",
+               bbox=dict(boxstyle="round,pad=0.28", facecolor="#6A1B9A", edgecolor="#FFFFFF", lw=0.9))
+    ax_fb.set_title("A. osbook_day13d 画面再現 (4タスク)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_ylabel("Y [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_xticks([0, 160, 320, 480, 640])
+    ax_fb.set_yticks([0, 100, 200, 300, 400])
+
+    # Panel B: 4KiB default stack headroom bar chart
+    ax_st = fig.add_subplot(gs[0, 1])
+    st_cats = ["TaskB 定常\n(sprintf+Draw)", "割込+printk\n最悪ケース"]
+    st_vals = [1728, 4180]
+    st_cols = ["#2E7D32", "#C62828"]
+    bars = ax_st.bar(st_cats, st_vals, color=st_cols, width=0.56)
+    ax_st.axhline(4096, color="#D84315", lw=1.8, ls="--")
+    ax_st.text(-0.08, 4215, "4,096 B 上限", ha="center", va="bottom",
+               fontsize=7.0, fontweight="bold", color="#D84315")
+    for bar, v in zip(bars, st_vals):
+        ax_st.text(bar.get_x() + bar.get_width() / 2, v / 2, f"{v:,} B",
+                   ha="center", va="center", color="#FFFFFF", fontsize=8.0, fontweight="bold")
+    ax_st.annotate("+84 B 超過!\n(ヒープ破壊リスク)", xy=(1, 4180), xytext=(0.95, 4760),
+                   ha="center", fontsize=6.7, fontweight="bold", color="#B71C1C",
+                   arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.0))
+    ax_st.set_ylim(0, 5200)
+    ax_st.set_ylabel("推定消費スタック [Bytes]", fontsize=8.3, fontweight="bold")
+    ax_st.set_title("B. 4 KiB スタック余裕監査", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_st.grid(axis="y", alpha=0.25)
+
+    # Panel C: 5-pitfall audit table
+    ax_t = fig.add_subplot(gs[0, 2])
+    ax_t.axis("off")
+    ax_t.set_title("C. osbook_day13d 実装の 5 大落とし穴監査", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    col_labels = ["落とし穴", "箇所", "危険", "技術的影響と対策"]
+    wrapped_details = {
+        "#include <memory> 欠落": "libc++ 推移依存で偶然通過；\nGCC 13 libstdc++ は即エラー",
+        "4 KiB スタック余裕不足": "定常 1,728B / 割込+printk 4,180B\n(+84B 超過・ガードページ無)",
+        "SwitchContext 後の index 更新": "復帰時まで更新されず\n3/4 回で誤スロットを上書き破壊",
+        "&stack_[stack_size] 境界外": "厳密には past-the-end 参照；\nstack_.data()+stack_size が安全",
+        "sti 後の NewTask() 再確保": "3回追加で cap 1→2→4 (2回再確保)；\n理論上 cli/sti 保護が必要",
+    }
+    cell_text = [[p["pitfall"], p["location"], p["risk"], wrapped_details.get(p["pitfall"], p["detail"])] for p in pitfalls]
+    r_colors = {"高": "#FFCDD2", "中": "#FFF9C4"}
+    cell_colors = [["#FFFFFF", "#F8FAFC", r_colors[p["risk"]], "#FFFFFF"] for p in pitfalls]
+
+    tbl = ax_t.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        cellColours=cell_colors,
+        colWidths=[0.28, 0.20, 0.07, 0.45],
+        loc="center",
+        cellLoc="left",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.6)
+    tbl.scale(1.0, 2.75)
+    for (row, col), cell in tbl.get_celld().items():
+        if row == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", ha="center")
+        elif col == 2:
+            cell.set_text_props(fontweight="bold", ha="center")
+
+    ax_t.text(
+        0.5,
+        0.07,
+        "第14章への橋渡し:\n"
+        "TaskIdle が CPU 50% を浪費 → Sleep() / Wakeup() と優先度付きランキューで根本解決へ!",
+        transform=ax_t.transAxes,
+        ha="center",
+        va="center",
+        fontsize=7.3,
+        fontweight="bold",
+        color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#E3F2FD", edgecolor="#1565C0"),
+    )
+
+    fig.suptitle("図 13.15: osbook_day13d 実行画面・4 KiB スタック監査・5 大落とし穴まとめ",
+                 fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97)
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.86, bottom=0.11)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

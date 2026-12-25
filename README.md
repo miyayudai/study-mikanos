@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-829%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-45.6%25%20(104%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-835%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-46.1%25%20(105%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -100,7 +100,7 @@ cmake --build build
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
-| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[-]` 進行中 (4/6) |
+| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[-]` 進行中 (5/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
@@ -297,6 +297,7 @@ cmake --build build
 | [`13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb`](13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb) | 13.2 コンテキストの切り替えに挑戦（`osbook_day13a`・全9コミット進化・3ファイル差分 `+161/-11`・`GetCR3`/`SwitchContext` 退避復帰と `o64 iret` 5ワードフレーム・`lea rax,[rsp+8]`・`rdi` 最終復元・`mov ax,cs` 上位48bit残骸・`alignas(16)` vs 64B & `MXCSR=0x1F80`・コラム 13.1 `RSP % 16 == 8` & `movaps` `#GP(0)` 回避・協調的ピンポン停止・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb) |
 | [`13.3_Preemptive_Multitasking_with_Timer.ipynb`](13/13.3_Preemptive_Multitasking_with_Timer.ipynb) | 13.3 コンテキストスイッチの自動化（`osbook_day13b`・全4コミット・8ファイル差分 `+100/-35`・`task.hpp/.cpp` 分離・`rsi=42→43`・20ms 周期タイマ `kTaskTimerPeriod=2`/`INT32_MIN`・`Tick()` 同刻消化・`EOI` 先行移動と `ISR[0x41]` デッドロック防止・`RFLAGS.IF` 二段ライフサイクル・`sti;hlt` 復帰・6大 Fault Injection・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.3_Preemptive_Multitasking_with_Timer.ipynb) |
 | [`13.4_Verifying_Concurrent_Execution.ipynb`](13/13.4_Verifying_Concurrent_Execution.ipynb) | 13.4 マルチタスクの検証（`osbook_day13c`・`3744ab7` 1行差分 `kTimerFreq * 0.02→1.0` と `6bf6757` Revert 理由・最大遅延 `20ms→1000ms`・`Hello Window` `+101` tick 階段ジャンプ・`0.5s` カーソル二重反転エイリアシング・実ウィンドウ `40px` ギャップ / `dx≥41px` 重複・共有 `mutable back_buffer_` ティアリングと 3 方式比較・共有リソース 6 点監査・非原子的 RMW ロストアップデート・`sti` 忘れ永久フリーズ・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.4_Verifying_Concurrent_Execution.ipynb) |
+| [`13.5_Implementing_Task_and_TaskManager.ipynb`](13/13.5_Implementing_Task_and_TaskManager.ipynb) | 13.5 タスクを増やす（`osbook_day13d`・全4コミット・5ファイル差分 `+110/-48`・`kTaskTimerPeriod` `1.0s→0.02s` Revert・`Task`/`TaskManager`・`std::vector<std::unique_ptr<Task>>` アドレス安定性 vs `vector<Task>` 4回再確保/15ステップ無効化・Task #1 遅延キャプチャ・Fluent Interface・同一 `TaskIdle` (`0xdeadbeef`/`0xcafebabe`)・$N=4$ 80ms ラウンドロビン / HLT 50%・5大落とし穴 (`#include <memory>` 欠落 GCC 13 実エラー・4KiB スタック +84B 超過・`SwitchContext` 後更新 3/4 破壊・境界外 UB・`sti` 後再確保)・C++20/ASan/UBSan/`-Werror`/CMake/ctest・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.5_Implementing_Task_and_TaskManager.ipynb) |
 
 
 

@@ -771,6 +771,11 @@ from common.os_sim import (
     generate_ch13_10_day13c_quantum_1s_vs_20ms,
     generate_ch13_11_shared_backbuffer_tearing_and_cli_sti,
     generate_ch13_12_day13c_resource_audit_and_framebuffer,
+    Day13dDiffCatalog,
+    TaskManagerSimulator,
+    generate_ch13_13_task_manager_heap_architecture,
+    generate_ch13_14_round_robin_4tasks_and_scaling,
+    generate_ch13_15_day13d_framebuffer_and_pitfalls,
 )
 
 __all__ = [
@@ -1544,4 +1549,9 @@ __all__ = [
     "generate_ch13_10_day13c_quantum_1s_vs_20ms",
     "generate_ch13_11_shared_backbuffer_tearing_and_cli_sti",
     "generate_ch13_12_day13c_resource_audit_and_framebuffer",
+    "Day13dDiffCatalog",
+    "TaskManagerSimulator",
+    "generate_ch13_13_task_manager_heap_architecture",
+    "generate_ch13_14_round_robin_4tasks_and_scaling",
+    "generate_ch13_15_day13d_framebuffer_and_pitfalls",
 ]

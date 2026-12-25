@@ -330,6 +330,9 @@ add_test(NAME test_ch13_preemptive_multitasking COMMAND ch13_preemptive_multitas
 add_executable(ch13_verifying_concurrent_execution src/ch13/os_chapter13_verifying_concurrent_execution.cpp)
 add_test(NAME test_ch13_verifying_concurrent_execution COMMAND ch13_verifying_concurrent_execution)
 
+add_executable(ch13_task_manager src/ch13/os_chapter13_task_manager.cpp)
+add_test(NAME test_ch13_task_manager COMMAND ch13_task_manager)
+
 
 
 

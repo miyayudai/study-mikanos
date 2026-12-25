@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 13.4 マルチタスクの検証 (`13/13.4_Verifying_Concurrent_Execution.ipynb`) (Issue #105)
+- **直前完了タスク**: 13.5 タスクを増やす (`13/13.5_Implementing_Task_and_TaskManager.ipynb`) (Issue #106)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -33,7 +33,7 @@
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、ダブルバッファリング（`ShadowBuffer`）によるチラつき解消、ドラッグ移動 | あり | 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
-| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 進行中 (4/6) |
+| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 進行中 (5/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **104 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **105 / 228 ユニット完了** |
 
 ---
 
@@ -291,8 +291,8 @@
   - `osbook_day13a` → `osbook_day13b` 全4コミット・8ファイル差分 (`+100 / -35`)、`kernel/task.hpp` / `task.cpp` 分離（`Makefile` `+task.o`・無名名前空間 `current_task`・`rsi=42→43` `9475ec7`）、20ms 周期タイマ（`kTaskTimerPeriod=2`, `kTaskTimerValue=INT32_MIN`, IEEE 754 `freq*0.02` 切り捨て検証）、`TimerManager::Tick()` の `bool` 戻り値化と同刻タイマ（`tick=50` カーソル点滅）同時消化＋自己再登録、`NotifyEndOfInterrupt()` 先行移動の必然性（`ISR[0x41]` デッドロック防止）、`Interrupt Gate 0x8E00` 下の `RFLAGS.IF` 二段ライフサイクル・独立スタックフレーム凍結、`sti\n\thlt` 復帰と `day13a` vs `day13b` 比較（`draw_race_hits=40`）、6大 Fault Injection を C++20/ASan/UBSan/CMake/ctest（警告ゼロ）・Python・300 DPI 図版 3 枚（目視確認済）・Notebook 全 11 セル実行エラーゼロで完了
 - [x] **13.4 マルチタスクの検証 (`osbook_day13c`)** (`13/13.4_Verifying_Concurrent_Execution.ipynb`) (Issue #105)
   - `osbook_day13b` → `osbook_day13c` 1コミット・1行差分（`3744ab7`: `kTaskTimerPeriod` `0.02`→`1.0` / `2`→`100` ticks・次タグ `6bf6757` で Revert）、最大入力遅延 `20ms→1000ms`・`Hello Window` `+101` tick 階段ジャンプ・`kTimer05Sec=50` カーソル二重反転エイリアシング（6.0s 中 2 回消費）、実ウィンドウ幾何（既定 `40px` ギャップ / `dx≥41px` 重複）、共有 `mutable LayerManager::back_buffer_` ティアリング（非保護 `40/120` 破壊 vs `Draw()` 全体 `cli/sti` `500μs`・xHCI `120` 欠落 vs 第15章 `kLayer` キュー）、共有リソース 6 点監査、非原子的 RMW ロストアップデート (`500/2000`)、`sti` 忘れ永久フリーズ、`console` 混線を C++20/ASan/UBSan/CMake/ctest（警告ゼロ）・Python・300 DPI 図版 3 枚（目視確認済）・Notebook 全 11 セル実行エラーゼロで完了
-- [ ] **13.5 タスクを増やす (`osbook_day13d`)** (`13/13.5_Implementing_Task_and_TaskManager.ipynb`)
-  - 任意の数のタスクを生成・ラウンドロビン切り替えできる `Task` / `TaskManager` クラスの実装
+- [x] **13.5 タスクを増やす (`osbook_day13d`)** (`13/13.5_Implementing_Task_and_TaskManager.ipynb`) (Issue #106)
+  - `osbook_day13c` → `osbook_day13d` 全4コミット（`6bf6757`〜`0ce101b`）・5ファイル差分 (`+110 / -48`, `kTaskTimerPeriod` `1.0s→0.02s` Revert 含む)、`Task` クラス（`kDefaultStackBytes=4096`, `alignas(16)`, `TaskFunc = void(uint64_t, int64_t)`）、`TaskManager`（`std::vector<std::unique_ptr<Task>>` アドレス安定性 0 回移動 vs `vector<Task>` 4 回再確保 / 15 ステップ無効化、Task #1 Main 遅延キャプチャ、Fluent Interface）、同一 `TaskIdle` 関数共有（`0xdeadbeef` / `0xcafebabe` と `int32` 負数化回避）、$N=4$ ラウンドロビン（周期 80ms・最悪遅延 60ms・`HLT` アイドル 50%）・$N=1$ 自己スイッチ・$N=1\sim16$ スケーリング、5 大落とし穴（`#include <memory>` 欠落 GCC 13 実エラー再現・4KiB スタック +84B 超過リスク・`SwitchContext` 後 `index` 更新 3/4 破壊・`&stack_[stack_size]` 境界外 UB・`sti` 後 `NewTask()` 再確保 2 回）を C++20/ASan/UBSan/`-Werror`/CMake/ctest（警告ゼロ）・Python・300 DPI 図版 3 枚（目視確認済）・Notebook 全 11 セル実行エラーゼロ・`pytest` 全 835 件パスで完了
 - [ ] **第13章 演習問題** (`13/13_Exercises.ipynb`)
 
 ### 第14章 マルチタスク(2) (`14/`)
