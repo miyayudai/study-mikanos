@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-804%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-43.9%25%20(100%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-810%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-44.3%25%20(101%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -100,7 +100,7 @@ cmake --build build
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
-| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
+| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[-]` 進行中 (1/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
@@ -288,6 +288,12 @@ cmake --build build
 | [`12.5_Drawing_Interactive_Textbox.ipynb`](12/12.5_Drawing_Interactive_Textbox.ipynb) | 12.5 テキストボックス（`osbook_day12e`・7ファイル差分 `+80/-29` 実コード `+68/-11`・`constexpr PixelColor ToColor(uint32_t)` の `graphics.hpp` 昇格と ODR 回避・`DrawTextbox()` 凹み 3D ベベル `0x848484`/`0xc6c6c6`/`0xffffff` と `{0,size.y}`/`{size.x,0}` 1px 境界幾何・`InitializeTextWindow()` `160×52` `"Text Box Test"` @ `(350,200)` 左右3px対称配置・`InputTextWindow(char)` `max_chars=18` 飽和/`'\b'` `0xffffff` 消去/`c>=' '` 制御文字ガード・`1ceef4e` 仮配列削除と `Draw(text_window_layer_id)` 部分再描画・C++20/ASan/UBSan検証） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.5_Drawing_Interactive_Textbox.ipynb) |
 | [`12.6_Blinking_Text_Cursor_with_Timer.ipynb`](12/12.6_Blinking_Text_Cursor_with_Timer.ipynb) | 12.6 カーソル（`osbook_day12f`・3コミット `cb8a4b2`/`7c1d20c`/`d4cc19f`・3ファイル差分 `+36/-13` 実コード `+28/-1`・`DrawTextCursor(bool)` `{8+8*i,29}` `{7,15}` 非XOR黒/白描画と `y=29` 1pxはみ出し残像防止・`max_chars=(W-16)/8-1=17` 境界と `18` 枠破壊Fault・0.5秒周期 `kTextboxCursorTimer=1`/`kTimer05Sec=50` ゼロドリフト再登録 (`timeout+50`)・`textbox_cursor_visible` 非同期状態の無害性・`cli`/`sti` による `TimerManager::AddTimer` 競合保護） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12.6_Blinking_Text_Cursor_with_Timer.ipynb) |
 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | 第12章 演習問題（キー入力総合演習・36B `DescriptionHeader`/XSDT非整列+36B/276B `FADT` `'FACP'`・3.579545MHz PMタイマ24/32bitラップ待機と100Hz正規化・USB HID 8B 6KROと71キー写像・`prev_buf.begin()+2` 衝突4件根治と48キー変化・凹み3Dベベル `DrawTextbox` と `InputTextWindow` FSM・`DrawTextCursor` `{8+8*i,29}`/`max_chars=17`/0.5sゼロドリフト/`cli`/`sti`・E2E統合・C++20/ASan/UBSan検証・12問自己採点テスト・6軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/12/12_Exercises.ipynb) |
+
+### 第13章 マルチタスク(1) (`13/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`13.1_Multitasking_and_CPU_Context.ipynb`](13/13.1_Multitasking_and_CPU_Context.ipynb) | 13.1 マルチタスクとコンテキスト（`osbook_day12f` 単一イベントループ HoL ブロッキング数理・並行 vs 並列・時分割多重 $\eta$/$L_{\max}$ トレードオフ・協調的 vs プリエンプティブ・`TaskContext` 704B/`0x2C0`/`alignas(16)`/`FXSAVE` 512B/`MXCSR=0x1F80`/`RFLAGS=0x0202`・独立スタックと5状態遷移 FSM・5大 Fault Injection・300 DPI 図版3枚・C++20 検証コード） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.1_Multitasking_and_CPU_Context.ipynb) |
 
 
 

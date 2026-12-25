@@ -318,6 +318,9 @@ add_test(NAME test_ch12_cursor COMMAND ch12_cursor)
 add_executable(ch12_os_chapter12_exercises src/ch12/os_chapter12_exercises.cpp)
 add_test(NAME test_ch12_os_chapter12_exercises COMMAND ch12_os_chapter12_exercises --test)
 
+add_executable(ch13_multitasking_intro src/ch13/os_chapter13_multitasking_intro.cpp)
+add_test(NAME test_ch13_multitasking_intro COMMAND ch13_multitasking_intro)
+
 
 
 

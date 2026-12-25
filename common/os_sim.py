@@ -52682,3 +52682,741 @@ def plot_chapter12_mastery_radar(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     return output_path
+
+
+# =============================================================================
+# Chapter 13.1: Multitasking and CPU Context
+# =============================================================================
+
+
+class Day12fSingleLoopBottleneckAnalyzer:
+    """Quantitative analyzer for osbook_day12f single event-loop HoL blocking."""
+
+    TICK_PERIOD_MS: ClassVar[float] = 10.0          # kTimerFreq = 100 Hz
+    CURSOR_BLINK_PERIOD_MS: ClassVar[float] = 500.0  # kTimer05Sec = 50 ticks
+    COUNTER_WIDTH_PX: ClassVar[int] = 160
+    COUNTER_HEIGHT_PX: ClassVar[int] = 52
+
+    SERIAL_HANDLERS: ClassVar[Tuple[Dict[str, Any], ...]] = (
+        {"name": "MainWindow カウンタ描画", "file": "kernel/main.cpp:173-176", "typical_ms": 0.4, "periodic": True},
+        {"name": "Message::kInterruptXHCI", "file": "kernel/main.cpp:189-191", "typical_ms": 0.6, "periodic": False},
+        {"name": "Message::kTimerTimeout (点滅)", "file": "kernel/main.cpp:193-203", "typical_ms": 0.3, "periodic": True},
+        {"name": "Message::kKeyPush (文字入力)", "file": "kernel/main.cpp:205-207", "typical_ms": 0.5, "periodic": False},
+        {"name": "将来の重い処理 (計算 / TaskB / I/O)", "file": "追加タスク想定", "typical_ms": 180.0, "periodic": False},
+    )
+
+    @classmethod
+    def analyze_hol_blocking(
+        cls,
+        heavy_job_ms: float = 180.0,
+        tick_period_ms: float = TICK_PERIOD_MS,
+        cursor_period_ms: float = CURSOR_BLINK_PERIOD_MS,
+    ) -> Dict[str, Any]:
+        """Compute missed timer ticks and input latency when a single handler blocks."""
+        if heavy_job_ms < 0 or tick_period_ms <= 0 or cursor_period_ms <= 0:
+            raise ValueError("Durations must be non-negative and periods must be positive")
+        missed_ticks = max(0, int(heavy_job_ms // tick_period_ms) - (1 if heavy_job_ms % tick_period_ms == 0 else 0))
+        if heavy_job_ms > 0 and heavy_job_ms < tick_period_ms:
+            missed_ticks = 0
+        cursor_jitter_ratio = heavy_job_ms / cursor_period_ms
+        exceeds_frame_budget = heavy_job_ms > (1000.0 / 60.0)
+        exceeds_ui_lag_threshold = heavy_job_ms > 50.0
+        return {
+            "heavy_job_ms": float(heavy_job_ms),
+            "tick_period_ms": float(tick_period_ms),
+            "missed_ticks": missed_ticks,
+            "worst_key_latency_ms": float(heavy_job_ms),
+            "cursor_jitter_ratio": cursor_jitter_ratio,
+            "exceeds_60hz_frame_budget": exceeds_frame_budget,
+            "exceeds_ui_lag_50ms": exceeds_ui_lag_threshold,
+        }
+
+
+class TimeSharingSchedulerMath:
+    """Time-sharing quantum / switch-overhead math and timeline generator."""
+
+    MIKANOS_DEFAULT_QUANTUM_MS: ClassVar[float] = 20.0   # 2 ticks @ 100 Hz (Ch13.3 day13b)
+    TYPICAL_SWITCH_OVERHEAD_MS: ClassVar[float] = 0.005  # ~5 us on modern x86-64
+
+    @staticmethod
+    def compute_metrics(
+        quantum_ms: float,
+        switch_overhead_ms: float = 0.005,
+        num_tasks: int = 3,
+    ) -> Dict[str, float]:
+        """Compute CPU efficiency, switch overhead ratio, switch rate, and worst response latency."""
+        if quantum_ms <= 0 or switch_overhead_ms < 0 or num_tasks < 1:
+            raise ValueError("Invalid scheduling parameters")
+        slot_ms = quantum_ms + switch_overhead_ms
+        efficiency = quantum_ms / slot_ms
+        overhead_ratio = switch_overhead_ms / slot_ms
+        switches_per_sec = 1000.0 / slot_ms
+        max_response_latency_ms = (num_tasks - 1) * slot_ms + switch_overhead_ms
+        return {
+            "quantum_ms": float(quantum_ms),
+            "switch_overhead_ms": float(switch_overhead_ms),
+            "num_tasks": float(num_tasks),
+            "slot_ms": slot_ms,
+            "efficiency": efficiency,
+            "overhead_ratio": overhead_ratio,
+            "switches_per_sec": switches_per_sec,
+            "max_response_latency_ms": max_response_latency_ms,
+        }
+
+    @classmethod
+    def sweep_quantum(
+        cls,
+        quantums_ms: Optional[List[float]] = None,
+        switch_overhead_ms: float = 0.005,
+        num_tasks: int = 3,
+    ) -> List[Dict[str, float]]:
+        """Evaluate metrics across a spectrum of time-slice durations."""
+        if quantums_ms is None:
+            quantums_ms = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
+        return [cls.compute_metrics(q, switch_overhead_ms, num_tasks) for q in quantums_ms]
+
+    @staticmethod
+    def simulate_timeline(
+        mode: str,
+        total_ms: float = 120.0,
+        quantum_ms: float = 20.0,
+        switch_overhead_ms: float = 1.0,
+    ) -> List[Dict[str, Any]]:
+        """Generate simplified CPU execution segments for timeline comparison.
+
+        Note: switch_overhead_ms defaults to 1.0 ms only for visual visibility in charts.
+        """
+        segments: List[Dict[str, Any]] = []
+        if mode == "single_loop":
+            segments.append({"task": "TaskA (Heavy)", "start": 0.0, "duration": min(80.0, total_ms)})
+            if total_ms > 80.0:
+                segments.append({"task": "UI/Key/Timer", "start": 80.0, "duration": min(15.0, total_ms - 80.0)})
+            if total_ms > 95.0:
+                segments.append({"task": "TaskB (Calc)", "start": 95.0, "duration": total_ms - 95.0})
+            return segments
+
+        if mode == "cooperative":
+            t = 0.0
+            plan = [("TaskA (No Yield)", 60.0), ("TaskB", 25.0), ("UI/Key", 10.0), ("TaskA (No Yield)", 25.0)]
+            for name, dur in plan:
+                if t >= total_ms:
+                    break
+                run_d = min(dur, total_ms - t)
+                segments.append({"task": name, "start": t, "duration": run_d})
+                t += run_d
+                if t < total_ms and switch_overhead_ms > 0:
+                    sw_d = min(switch_overhead_ms, total_ms - t)
+                    segments.append({"task": "Switch", "start": t, "duration": sw_d})
+                    t += sw_d
+            return segments
+
+        if mode == "preemptive":
+            tasks = ["TaskA", "TaskB", "UI/Key"]
+            t = 0.0
+            idx = 0
+            while t < total_ms:
+                run_d = min(quantum_ms, total_ms - t)
+                segments.append({"task": tasks[idx % len(tasks)], "start": t, "duration": run_d})
+                t += run_d
+                idx += 1
+                if t < total_ms and switch_overhead_ms > 0:
+                    sw_d = min(switch_overhead_ms, total_ms - t)
+                    segments.append({"task": "Switch", "start": t, "duration": sw_d})
+                    t += sw_d
+            return segments
+
+        raise ValueError(f"Unknown mode: {mode}")
+
+
+class TaskContextLayoutAnalyzer:
+    """Exact MikanOS TaskContext (704 B = 0x2C0) layout, bit decoding, and fault simulation."""
+
+    TOTAL_SIZE: ClassVar[int] = 704         # 0x2C0
+    ALIGNMENT: ClassVar[int] = 16
+    FXSAVE_OFFSET: ClassVar[int] = 0xC0     # 192
+    FXSAVE_SIZE: ClassVar[int] = 512        # 0x200
+    MXCSR_REL_OFFSET: ClassVar[int] = 24    # 0x18 inside FXSAVE area
+    MXCSR_ABS_OFFSET: ClassVar[int] = 0xD8  # 216 from TaskContext start
+    INITIAL_RFLAGS: ClassVar[int] = 0x202   # IF=1 (bit 9) | reserved1 (bit 1)
+    INITIAL_MXCSR: ClassVar[int] = 0x1F80   # IM, DM, ZM, OM, UM, PM all masked
+
+    FIELDS: ClassVar[Tuple[Dict[str, Any], ...]] = (
+        {"name": "cr3", "offset": 0x00, "size": 8, "category": "control", "save_required": "必須 (アドレス空間)"},
+        {"name": "rip", "offset": 0x08, "size": 8, "category": "control", "save_required": "必須 (再開位置)"},
+        {"name": "rflags", "offset": 0x10, "size": 8, "category": "control", "save_required": "必須 (IF/ALUフラグ)"},
+        {"name": "reserved1", "offset": 0x18, "size": 8, "category": "reserved", "save_required": "予約 (16B整列用)"},
+        {"name": "cs", "offset": 0x20, "size": 8, "category": "segment", "save_required": "必須 (特権/64bit)"},
+        {"name": "ss", "offset": 0x28, "size": 8, "category": "segment", "save_required": "必須 (スタックDPL)"},
+        {"name": "fs", "offset": 0x30, "size": 8, "category": "segment", "save_required": "必須 (TLS基底)"},
+        {"name": "gs", "offset": 0x38, "size": 8, "category": "segment", "save_required": "必須 (CPU固有領域)"},
+        {"name": "rax", "offset": 0x40, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "rbx", "offset": 0x48, "size": 8, "category": "callee_saved", "save_required": "必須 (ABI保存対象)"},
+        {"name": "rcx", "offset": 0x50, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "rdx", "offset": 0x58, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "rdi", "offset": 0x60, "size": 8, "category": "caller_saved", "save_required": "必須 (第1引数/中断)"},
+        {"name": "rsi", "offset": 0x68, "size": 8, "category": "caller_saved", "save_required": "必須 (第2引数/中断)"},
+        {"name": "rsp", "offset": 0x70, "size": 8, "category": "stack", "save_required": "必須 (タスク独立SP)"},
+        {"name": "rbp", "offset": 0x78, "size": 8, "category": "callee_saved", "save_required": "必須 (フレーム基底)"},
+        {"name": "r8", "offset": 0x80, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "r9", "offset": 0x88, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "r10", "offset": 0x90, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "r11", "offset": 0x98, "size": 8, "category": "caller_saved", "save_required": "必須 (非同期中断対策)"},
+        {"name": "r12", "offset": 0xA0, "size": 8, "category": "callee_saved", "save_required": "必須 (ABI保存対象)"},
+        {"name": "r13", "offset": 0xA8, "size": 8, "category": "callee_saved", "save_required": "必須 (ABI保存対象)"},
+        {"name": "r14", "offset": 0xB0, "size": 8, "category": "callee_saved", "save_required": "必須 (ABI保存対象)"},
+        {"name": "r15", "offset": 0xB8, "size": 8, "category": "callee_saved", "save_required": "必須 (ABI保存対象)"},
+        {"name": "fxsave_area", "offset": 0xC0, "size": 512, "category": "simd", "save_required": "必須 (FPU/XMM/MXCSR)"},
+    )
+
+    FXSAVE_SUBREGIONS: ClassVar[Tuple[Dict[str, Any], ...]] = (
+        {"name": "FCW/FSW/FTW/FOP", "rel_offset": 0x00, "size": 8},
+        {"name": "FIP (FPU IP)", "rel_offset": 0x08, "size": 8},
+        {"name": "FDP (FPU DP)", "rel_offset": 0x10, "size": 8},
+        {"name": "MXCSR", "rel_offset": 0x18, "size": 4},
+        {"name": "MXCSR_MASK", "rel_offset": 0x1C, "size": 4},
+        {"name": "ST0/MM0 .. ST7/MM7", "rel_offset": 0x20, "size": 128},
+        {"name": "XMM0 .. XMM15", "rel_offset": 0xA0, "size": 256},
+        {"name": "Reserved", "rel_offset": 0x1A0, "size": 96},
+    )
+
+    FAULT_DESCRIPTIONS: ClassVar[Tuple[Dict[str, str], ...]] = (
+        {"key": "none", "label": "正常 (全退避)", "symptom": "ビット完全一致で再開", "severity": "OK"},
+        {"key": "omit_rflags", "label": "RFLAGS 未保存", "symptom": "IF=0 凍結 / ZF・CF 演算破綻", "severity": "FATAL"},
+        {"key": "omit_caller_saved", "label": "Caller-saved 未保存", "symptom": "RAX/RCX 破壊 (非同期切替)", "severity": "FATAL"},
+        {"key": "omit_fxsave", "label": "FXSAVE 未保存", "symptom": "XMM0 浮動小数点値の汚染", "severity": "FATAL"},
+        {"key": "share_stack", "label": "RSP 未分離 (共有)", "symptom": "戻り番地・局所変数の相互破壊", "severity": "FATAL"},
+        {"key": "omit_cr3", "label": "CR3 未保存", "symptom": "別タスク仮想アドレス空間へ混線", "severity": "FATAL"},
+    )
+
+    @classmethod
+    def field_map(cls) -> Dict[str, Dict[str, Any]]:
+        """Return mapping from field name to layout metadata."""
+        return {f["name"]: dict(f) for f in cls.FIELDS}
+
+    @classmethod
+    def category_byte_totals(cls) -> Dict[str, int]:
+        """Sum byte sizes per register category inside TaskContext."""
+        totals: Dict[str, int] = {}
+        for f in cls.FIELDS:
+            cat = f["category"]
+            totals[cat] = totals.get(cat, 0) + f["size"]
+        return totals
+
+    @staticmethod
+    def decode_mxcsr(value: int) -> Dict[str, Any]:
+        """Decode Intel SDM MXCSR exception mask bits (7..12) and rounding mode (13..14)."""
+        masks = {
+            "IM": bool(value & (1 << 7)),
+            "DM": bool(value & (1 << 8)),
+            "ZM": bool(value & (1 << 9)),
+            "OM": bool(value & (1 << 10)),
+            "UM": bool(value & (1 << 11)),
+            "PM": bool(value & (1 << 12)),
+        }
+        rc_names = {0: "NearestEven", 1: "Down", 2: "Up", 3: "Zero"}
+        rc = (value >> 13) & 0x3
+        return {
+            "raw": value,
+            "masks": masks,
+            "all_masked": all(masks.values()),
+            "rounding_mode": rc_names[rc],
+            "ftz": bool(value & (1 << 15)),
+        }
+
+    @staticmethod
+    def decode_rflags(value: int) -> Dict[str, bool]:
+        """Decode key x86-64 RFLAGS bits used in context initialization."""
+        return {
+            "CF": bool(value & (1 << 0)),
+            "RESERVED1": bool(value & (1 << 1)),
+            "PF": bool(value & (1 << 2)),
+            "ZF": bool(value & (1 << 6)),
+            "SF": bool(value & (1 << 7)),
+            "IF": bool(value & (1 << 9)),
+            "DF": bool(value & (1 << 10)),
+            "OF": bool(value & (1 << 11)),
+        }
+
+    @classmethod
+    def simulate_round_trip_fault(cls, fault: str = "none") -> Dict[str, Any]:
+        """Simulate TaskA -> TaskB -> TaskA round-trip with an optional context omission fault."""
+        valid_faults = {d["key"] for d in cls.FAULT_DESCRIPTIONS}
+        if fault not in valid_faults:
+            raise ValueError(f"Unknown fault key: {fault}")
+
+        task_a = {
+            "cr3": 0x0010_0000,
+            "rip": 0x0010_4020,
+            "rflags": 0x0246,  # ZF=1, PF=1, IF=1
+            "rax": 0x1234_5678_9ABC_DEF0,
+            "rcx": 42,
+            "rbx": 0xCAFE_BABE_0000_0001,
+            "rsp": 0x0020_FFF8,
+            "xmm0": 3.141592653589793,
+            "stack_slot": 0x1111_1111_AAAA_AAAA,
+        }
+        task_b = {
+            "cr3": 0x0040_0000,
+            "rip": 0x0010_8000,
+            "rflags": 0x0002,  # IF=0, ZF=0
+            "rax": 0xDEAD_BEEF_0000_0099,
+            "rcx": 999,
+            "rbx": 0xFEED_FACE_0000_0002,
+            "rsp": 0x0030_FFF8,
+            "xmm0": -2.718281828459045,
+            "stack_slot": 0x2222_2222_BBBB_BBBB,
+        }
+
+        restored = dict(task_a)
+        if fault == "omit_rflags":
+            restored["rflags"] = task_b["rflags"]
+        elif fault == "omit_caller_saved":
+            restored["rax"] = task_b["rax"]
+            restored["rcx"] = task_b["rcx"]
+        elif fault == "omit_fxsave":
+            restored["xmm0"] = task_b["xmm0"]
+        elif fault == "share_stack":
+            restored["rsp"] = 0x0020_FFE0
+            restored["stack_slot"] = task_b["stack_slot"]
+        elif fault == "omit_cr3":
+            restored["cr3"] = task_b["cr3"]
+
+        corrupted_fields = [k for k in task_a if restored[k] != task_a[k]]
+        return {
+            "fault": fault,
+            "passed": len(corrupted_fields) == 0,
+            "corrupted_fields": corrupted_fields,
+            "before": task_a,
+            "after": restored,
+        }
+
+
+class TaskStateMachineSim:
+    """Five-state OS task lifecycle FSM (New, Ready, Running, Waiting, Terminated)."""
+
+    STATES: ClassVar[Tuple[str, ...]] = ("New", "Ready", "Running", "Waiting", "Terminated")
+    VALID_TRANSITIONS: ClassVar[Dict[str, Tuple[str, ...]]] = {
+        "New": ("Ready",),
+        "Ready": ("Running",),
+        "Running": ("Ready", "Waiting", "Terminated"),
+        "Waiting": ("Ready",),
+        "Terminated": (),
+    }
+
+    def __init__(self, initial_state: str = "New") -> None:
+        if initial_state not in self.STATES:
+            raise ValueError(f"Unknown task state: {initial_state}")
+        self.state = initial_state
+        self.history: List[str] = [initial_state]
+
+    def can_transition(self, target: str) -> bool:
+        return target in self.VALID_TRANSITIONS[self.state]
+
+    def transition(self, target: str) -> str:
+        if not self.can_transition(target):
+            raise ValueError(f"Invalid task state transition: {self.state} -> {target}")
+        self.state = target
+        self.history.append(target)
+        return self.state
+
+
+def generate_ch13_01_single_loop_vs_multitasking(
+    output_path: str | Path = "13/result/fig13_01_single_loop_vs_multitasking.png",
+) -> Path:
+    """Generate Fig 13.1: day12f single-loop HoL blocking, scheduling timeline, and time-sharing math."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 10.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.22, 0.95], height_ratios=[1.05, 1.0], hspace=0.42, wspace=0.24)
+
+    colors = {
+        "TaskA (Heavy)": "#C62828",
+        "TaskA (No Yield)": "#D84315",
+        "TaskA": "#1565C0",
+        "TaskB (Calc)": "#2E7D32",
+        "TaskB": "#2E7D32",
+        "UI/Key/Timer": "#F9A825",
+        "UI/Key": "#F9A825",
+        "Switch": "#546E7A",
+    }
+
+    # Top-Left: Timeline comparison
+    ax_tl = fig.add_subplot(gs[0, 0])
+    modes = [
+        ("single_loop", "1) day12f 単一ループ\n(HoL ブロッキング)"),
+        ("cooperative", "2) 協調的マルチタスク\n(day13a: 明示切替)"),
+        ("preemptive", "3) プリエンプティブ\n(day13b: タイマ強制)"),
+    ]
+    for row_idx, (mode, _) in enumerate(modes):
+        y = 2 - row_idx
+        segs = TimeSharingSchedulerMath.simulate_timeline(mode, total_ms=120.0, quantum_ms=19.0, switch_overhead_ms=1.0)
+        for seg in segs:
+            task = seg["task"]
+            ax_tl.barh(
+                y,
+                seg["duration"],
+                left=seg["start"],
+                height=0.58,
+                color=colors.get(task, "#607D8B"),
+                edgecolor="#FFFFFF",
+                linewidth=0.8,
+            )
+            if seg["duration"] >= 9.0:
+                short_lbl = task.replace(" (Heavy)", "\n(80ms独占)").replace(" (No Yield)", "\n(譲らず)").replace(" (Calc)", "")
+                ax_tl.text(
+                    seg["start"] + seg["duration"] / 2,
+                    y,
+                    short_lbl,
+                    ha="center",
+                    va="center",
+                    fontsize=7.3,
+                    fontweight="bold",
+                    color="#FFFFFF" if task not in ("UI/Key/Timer", "UI/Key") else "#212121",
+                )
+    ax_tl.set_yticks([2, 1, 0])
+    ax_tl.set_yticklabels([m[1] for m in modes], fontsize=8.5, fontweight="bold")
+    ax_tl.set_xlim(0, 120)
+    ax_tl.set_xlabel("経過時間 [ms] (図示用 Switch 幅は誇張して 1.0 ms 表示)", fontsize=8.8, fontweight="bold")
+    ax_tl.set_title("A. 実行モデル別タイムライン比較 (単一コア CPU 上の進行)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_tl.axvline(50, color="#AD1457", linestyle="--", linewidth=1.2, alpha=0.8)
+    ax_tl.text(50.8, 2.40, "UI 遅延体感閾値 50 ms", fontsize=7.6, color="#AD1457", fontweight="bold")
+    ax_tl.set_ylim(-0.5, 2.55)
+
+    # Top-Right: Head-of-Line blocking
+    ax_hol = fig.add_subplot(gs[0, 1])
+    durations = np.arange(0, 241, 10)
+    missed = [Day12fSingleLoopBottleneckAnalyzer.analyze_hol_blocking(float(d))["missed_ticks"] for d in durations]
+    ax_hol.fill_between(durations, missed, color="#EF9A9A", alpha=0.45)
+    ax_hol.plot(durations, missed, color="#B71C1C", lw=2.3, marker="o", markersize=3.8, label="取りこぼす 10ms ティック数")
+    ax_hol.axvline(16.67, color="#1565C0", linestyle=":", lw=1.4, label="60Hz フレーム予算 (16.7 ms)")
+    ax_hol.axvline(50.0, color="#AD1457", linestyle="--", lw=1.4, label="UI 応答悪化閾値 (50 ms)")
+    ax_hol.axvline(180.0, color="#4A148C", linestyle="-.", lw=1.4, label="想定重い処理 (180 ms → 17 ticks)")
+    ax_hol.scatter([180], [17], color="#4A148C", s=55, zorder=5)
+    ax_hol.annotate("17 ticks 遅延!", xy=(180, 17), xytext=(120, 20.3), fontsize=8.0, fontweight="bold", color="#4A148C", arrowprops=dict(arrowstyle="->", color="#4A148C"))
+    ax_hol.set_xlabel("単一ハンドラ占有時間 $T_{\\mathrm{heavy}}$ [ms]", fontsize=8.8, fontweight="bold")
+    ax_hol.set_ylabel("遅延・欠落ティック数 [ticks]", fontsize=8.8, fontweight="bold")
+    ax_hol.set_ylim(-0.5, 25)
+    ax_hol.legend(loc="upper left", fontsize=7.6, frameon=True)
+    ax_hol.set_title("B. day12f 単一ループの Head-of-Line ブロッキング", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    # Bottom-Left: Time-slice trade-off
+    ax_tr = fig.add_subplot(gs[1, 0])
+    sweep = TimeSharingSchedulerMath.sweep_quantum(switch_overhead_ms=0.005, num_tasks=3)
+    qs = [s["quantum_ms"] for s in sweep]
+    effs = [s["efficiency"] * 100.0 for s in sweep]
+    lats = [s["max_response_latency_ms"] for s in sweep]
+
+    l1 = ax_tr.plot(qs, effs, color="#1565C0", lw=2.3, marker="s", markersize=4.2, label="CPU 実効利用率 η [%] (左軸)")
+    ax_tr.set_xscale("log")
+    ax_tr.set_xlabel("タイムスライス長 $T_q$ [ms] (対数スケール, $T_{\\mathrm{sw}}=5\\,\\mu\\mathrm{s}$, $N=3$)", fontsize=8.8, fontweight="bold")
+    ax_tr.set_ylabel("CPU 実効利用率 η [%]", fontsize=8.8, fontweight="bold", color="#1565C0")
+    ax_tr.set_ylim(45, 102)
+    ax_tr.tick_params(axis="y", labelcolor="#1565C0")
+
+    ax_tr2 = ax_tr.twinx()
+    l2 = ax_tr2.plot(qs, lats, color="#E65100", lw=2.3, linestyle="--", marker="^", markersize=4.2, label="最悪応答遅延 $L_{\\max}$ [ms] (右軸)")
+    ax_tr2.set_ylabel("最悪応答遅延 $L_{\\max}$ [ms]", fontsize=8.8, fontweight="bold", color="#E65100")
+    ax_tr2.set_yscale("log")
+    ax_tr2.tick_params(axis="y", labelcolor="#E65100")
+
+    ax_tr.axvline(20.0, color="#2E7D32", linestyle="-.", lw=1.7)
+    ax_tr.text(21.5, 58, "MikanOS Ch13\n$T_q = 20$ ms\nη=99.975%\n$L_{\\max}$=40.02 ms", fontsize=7.6, fontweight="bold", color="#1B5E20", bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8F5E9", edgecolor="#2E7D32"))
+    lines = l1 + l2
+    ax_tr.legend(lines, [l.get_label() for l in lines], loc="center left", fontsize=7.7, frameon=True)
+    ax_tr.set_title("C. 時分割多重トレードオフ: $\\eta = T_q/(T_q+T_{\\mathrm{sw}})$ vs $L_{\\max}$", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    # Bottom-Right: Cooperative vs Preemptive summary matrix
+    ax_cmp = fig.add_subplot(gs[1, 1])
+    ax_cmp.axis("off")
+    ax_cmp.set_xlim(0, 10)
+    ax_cmp.set_ylim(0, 10)
+    ax_cmp.set_title("D. マルチタスク方式と第13章の段階的実装マップ", fontsize=10.2, fontweight="bold", color="#1A237E")
+    rows = [
+        ("比較観点", "協調的 (13.2 day13a)", "プリエンプティブ (13.3 day13b+)", "#1A237E", "#FFFFFF"),
+        ("切替トリガ", "明示的 SwitchContext()", "LAPIC タイマ割り込み (20ms)", "#E3F2FD", "#1A237E"),
+        ("無限ループ耐性", "× OS 全体が凍結", "○ 強制的に他タスクへ譲渡", "#FFF3E0", "#263238"),
+        ("応答公平性", "タスク実装者の良心依存", "○ OS が保証 ($L_{\\max}$ 有界)", "#E8F5E9", "#263238"),
+        ("退避レジスタ", "本質的には Callee+制御", "○ 全16本+RFLAGS+FXSAVE必須", "#FCE4EC", "#263238"),
+        ("競合リスク", "切替点が明確で低い", "要 cli/sti・排他制御 (13.4)", "#EDE7F6", "#263238"),
+        ("学習ステップ", "13.1 概念 → 13.2 手動切替", "13.3 自動 → 13.5 TaskManager", "#FFFDE7", "#263238"),
+    ]
+    col_x = [0.2, 2.55, 6.05]
+    col_w = [2.35, 3.5, 3.75]
+    y_top = 8.9
+    row_h = 1.16
+    for i, (c0, c1, c2, bg, fg) in enumerate(rows):
+        y = y_top - i * row_h
+        for cx, cw, txt in zip(col_x, col_w, (c0, c1, c2)):
+            rect = FancyBboxPatch((cx, y - row_h + 0.08), cw - 0.06, row_h - 0.14, boxstyle="round,pad=0.03,rounding_size=0.1", facecolor=bg, edgecolor="#90A4AE", linewidth=0.8)
+            ax_cmp.add_patch(rect)
+            ax_cmp.text(cx + (cw - 0.06) / 2, y - row_h / 2 + 0.01, txt, ha="center", va="center", fontsize=7.6 if i > 0 else 8.1, fontweight="bold" if (i == 0 or cx == 0.2) else "normal", color=fg)
+
+    fig.suptitle(
+        "図 13.1: osbook_day12f 単一イベントループの限界と時分割多重マルチタスクの数理",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.96,
+    )
+    plt.subplots_adjust(left=0.08, right=0.94, top=0.89, bottom=0.08)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_02_task_context_704b_layout(
+    output_path: str | Path = "13/result/fig13_02_task_context_704b_layout.png",
+) -> Path:
+    """Generate Fig 13.2: TaskContext 704 B (0x2C0) layout, FXSAVE/MXCSR bits, and 5 Fault Injections."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 10.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.12, 1.0], height_ratios=[1.18, 0.92], hspace=0.38, wspace=0.22)
+
+    # Top-Left: Full 704-byte TaskContext memory map
+    ax_map = fig.add_subplot(gs[0, 0])
+    ax_map.axis("off")
+    ax_map.set_xlim(0, 10.5)
+    ax_map.set_ylim(-0.5, 11.4)
+    ax_map.set_title("A. MikanOS TaskContext メモリマップ (704 B = 0x2C0, alignas(16))", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    blocks = [
+        (9.5, 1.25, "0x000..0x01F (32 B)", "制御・実行位置", "cr3 | rip | rflags (0x202) | reserved1", "#BBDEFB", "#0D47A1"),
+        (8.05, 1.25, "0x020..0x03F (32 B)", "セグメント", "cs (0x08) | ss (0x10) | fs | gs", "#C8E6C9", "#1B5E20"),
+        (6.35, 1.50, "0x040..0x07F (64 B)", "汎用レジスタ (前半)", "rax | rbx | rcx | rdx\nrdi | rsi | rsp (独立SP!) | rbp", "#FFE0B2", "#E65100"),
+        (4.65, 1.50, "0x080..0x0BF (64 B)", "汎用レジスタ (後半)", "r8  | r9  | r10 | r11 (Caller-saved)\nr12 | r13 | r14 | r15 (Callee-saved)", "#FFCCBC", "#BF360C"),
+        (0.50, 3.95, "0x0C0..0x2BF (512 B)", "fxsave_area[512]", "x87 FPU / MMX / SSE (XMM0..15) / MXCSR\n• +0x00..0x17: FCW, FSW, FTW, FIP, FDP (24 B)\n• +0x18 (絶対 0x0D8): MXCSR = 0x1F80 (4 B)\n• +0x1C: MXCSR_MASK (4 B)\n• +0x20..0x9F: ST0..ST7 / MM0..MM7 (128 B)\n• +0xA0..0x19F: XMM0..XMM15 (256 B)\n• +0x1A0..0x1FF: Reserved (96 B)", "#E1BEE7", "#4A148C"),
+    ]
+    for yb, h, off_lbl, grp, desc, bg, edge in blocks:
+        rect = FancyBboxPatch((0.25, yb), 9.95, h, boxstyle="round,pad=0.04,rounding_size=0.14", facecolor=bg, edgecolor=edge, linewidth=1.6)
+        ax_map.add_patch(rect)
+        ax_map.text(0.50, yb + h - 0.30, f"{off_lbl}  [{grp}]", fontsize=8.3, fontweight="bold", color=edge, va="center")
+        ax_map.text(0.55, yb + h * 0.40 if h > 2 else yb + h * 0.34, desc, fontsize=7.6 if h > 2 else 7.8, color="#212121", va="center")
+    ax_map.text(5.2, 0.05, "合計サイズ = 192 B (0x0C0) + 512 B (0x200) = 704 B (0x2C0) = 44 × 16 B  →  FXSAVE/FXRSTOR 16B 整列必須", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#37474F", bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFFDE7", edgecolor="#F9A825"))
+
+    # Top-Right: Category byte share
+    ax_cat = fig.add_subplot(gs[0, 1])
+    totals = TaskContextLayoutAnalyzer.category_byte_totals()
+    cat_meta = [
+        ("simd", "FXSAVE\n(FPU/XMM)", "#7B1FA2"),
+        ("caller_saved", "Caller-saved\n(9本)", "#EF6C00"),
+        ("callee_saved", "Callee-saved\n(6本)", "#2E7D32"),
+        ("segment", "Segment\n(cs,ss,fs,gs)", "#00838F"),
+        ("control", "Control\n(cr3,rip,rflags)", "#1565C0"),
+        ("stack", "RSP\n(独立SP)", "#C62828"),
+        ("reserved", "Reserved", "#78909C"),
+    ]
+    labels = [m[1] for m in cat_meta]
+    vals = [totals[m[0]] for m in cat_meta]
+    bar_colors = [m[2] for m in cat_meta]
+    y_pos = np.arange(len(labels))
+    bars = ax_cat.barh(y_pos, vals, color=bar_colors, edgecolor="#FFFFFF", height=0.66)
+    ax_cat.invert_yaxis()
+    for b, v in zip(bars, vals):
+        pct = v / TaskContextLayoutAnalyzer.TOTAL_SIZE * 100.0
+        ax_cat.text(v + 8, b.get_y() + b.get_height() / 2, f"{v} B ({pct:.1f}%)", va="center", fontsize=8.0, fontweight="bold", color="#263238")
+    ax_cat.set_yticks(y_pos)
+    ax_cat.set_yticklabels(labels, fontsize=8.1, fontweight="bold")
+    ax_cat.set_xlim(0, 620)
+    ax_cat.set_xlabel("占有バイト数 [bytes] (総計 704 B)", fontsize=8.8, fontweight="bold")
+    ax_cat.set_title("B. カテゴリ別バイト内訳 (FXSAVE が全体の 72.7%)", fontsize=10.2, fontweight="bold", color="#1A237E")
+
+    # Bottom-Left: MXCSR = 0x1F80 bitfield diagram
+    ax_mx = fig.add_subplot(gs[1, 0])
+    ax_mx.axis("off")
+    ax_mx.set_xlim(-0.3, 16.3)
+    ax_mx.set_ylim(-0.6, 3.6)
+    ax_mx.set_title("C. MXCSR = 0x1F80 (offset 0xD8) 初期値ビット分解 (下位 16 ビット)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    bit_info = {
+        15: ("FTZ", "0", "#ECEFF1"),
+        14: ("RC1", "0", "#E3F2FD"),
+        13: ("RC0", "0", "#E3F2FD"),
+        12: ("PM", "1", "#C8E6C9"),
+        11: ("UM", "1", "#C8E6C9"),
+        10: ("OM", "1", "#C8E6C9"),
+        9: ("ZM", "1", "#C8E6C9"),
+        8: ("DM", "1", "#C8E6C9"),
+        7: ("IM", "1", "#C8E6C9"),
+        6: ("DAZ", "0", "#ECEFF1"),
+        5: ("PE", "0", "#FFEBEE"),
+        4: ("UE", "0", "#FFEBEE"),
+        3: ("OE", "0", "#FFEBEE"),
+        2: ("ZE", "0", "#FFEBEE"),
+        1: ("DE", "0", "#FFEBEE"),
+        0: ("IE", "0", "#FFEBEE"),
+    }
+    for i in range(16):
+        bit = 15 - i
+        name, val, bg = bit_info[bit]
+        rect = Rectangle((i, 1.3), 0.96, 1.25, facecolor=bg, edgecolor="#37474F", lw=1.0)
+        ax_mx.add_patch(rect)
+        ax_mx.text(i + 0.48, 2.75, f"{bit}", ha="center", va="center", fontsize=7.2, color="#455A64", fontweight="bold")
+        ax_mx.text(i + 0.48, 2.15, name, ha="center", va="center", fontsize=7.2, fontweight="bold", color="#1A237E")
+        ax_mx.text(i + 0.48, 1.62, val, ha="center", va="center", fontsize=10.0, fontweight="bold", color="#1B5E20" if val == "1" else "#455A64")
+    ax_mx.text(8.0, 0.80, "0b 0001_1111_1000_0000  =  0x1F80  (IM・DM・ZM・OM・UM・PM の全6種 SIMD 例外をマスク)", ha="center", va="center", fontsize=8.1, fontweight="bold", color="#1B5E20")
+    ax_mx.text(8.0, 0.15, "参考: RFLAGS = 0x0202 = bit 9 (IF=1: 割り込み許可) | bit 1 (予約=1: x86-64 固定)  /  初期未初期化だと #XM 例外暴走の恐れ", ha="center", va="center", fontsize=7.5, color="#37474F")
+
+    # Bottom-Right: 5 Fault Injections matrix
+    ax_fi = fig.add_subplot(gs[1, 1])
+    ax_fi.axis("off")
+    ax_fi.set_xlim(0, 10)
+    ax_fi.set_ylim(-0.3, 7.6)
+    ax_fi.set_title("D. コンテキスト保存漏れ 5大 Fault Injection 検証結果", fontsize=10.2, fontweight="bold", color="#1A237E")
+    y_top = 6.9
+    row_h = 1.12
+    for idx, meta in enumerate(TaskContextLayoutAnalyzer.FAULT_DESCRIPTIONS):
+        res = TaskContextLayoutAnalyzer.simulate_round_trip_fault(meta["key"])
+        y = y_top - idx * row_h
+        ok = res["passed"]
+        bg = "#E8F5E9" if ok else "#FFEBEE"
+        edge = "#2E7D32" if ok else "#C62828"
+        rect = FancyBboxPatch((0.15, y - row_h + 0.12), 9.7, row_h - 0.18, boxstyle="round,pad=0.03,rounding_size=0.1", facecolor=bg, edgecolor=edge, linewidth=1.0)
+        ax_fi.add_patch(rect)
+        badge = "PASS" if ok else "CORRUPT"
+        ax_fi.text(0.45, y - row_h / 2 + 0.03, meta["label"], va="center", fontsize=8.0, fontweight="bold", color=edge)
+        ax_fi.text(3.45, y - row_h / 2 + 0.03, meta["symptom"], va="center", fontsize=7.6, color="#212121")
+        ax_fi.text(8.95, y - row_h / 2 + 0.03, badge, va="center", ha="center", fontsize=7.6, fontweight="bold", color="#FFFFFF", bbox=dict(boxstyle="round,pad=0.2", facecolor=edge, edgecolor="none"))
+
+    fig.suptitle(
+        "図 13.2: MikanOS TaskContext (704 B / 0x2C0) メモリレイアウト・MXCSR 初期値・保存漏れ検証",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.96,
+    )
+    plt.subplots_adjust(left=0.05, right=0.96, top=0.90, bottom=0.06)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_03_task_lifecycle_and_stack_isolation(
+    output_path: str | Path = "13/result/fig13_03_task_lifecycle_and_stack_isolation.png",
+) -> Path:
+    """Generate Fig 13.3: Per-task stack isolation vs corruption, 5-state FSM, and day12f->ch13 screen sim."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig = plt.figure(figsize=(17.6, 9.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(1, 3, figure=fig, width_ratios=[1.15, 1.05, 1.25], wspace=0.20)
+
+    # Left: Isolated Stacks vs Shared Stack Corruption
+    ax_stk = fig.add_subplot(gs[0, 0])
+    ax_stk.axis("off")
+    ax_stk.set_xlim(0, 10)
+    ax_stk.set_ylim(0, 10)
+    ax_stk.set_title("A. タスク独立スタック vs 共有破壊", fontsize=10.4, fontweight="bold", color="#1A237E")
+
+    ax_stk.text(2.5, 9.35, "○ 正常: 独立スタック", ha="center", fontsize=8.8, fontweight="bold", color="#1B5E20")
+    for x0, lbl, bg, ec, detail in [
+        (0.4, "TaskA Stack\n(1 MiB .bss)", "#E3F2FD", "#1565C0", "Frame: KernelMain\nRet: 0x104020\nlocal: str[128]\n← RSP_A"),
+        (2.75, "TaskB Stack\n(8 KiB vec)", "#E8F5E9", "#2E7D32", "Frame: TaskB\nRet: 0x108000\nlocal: count=42\n← RSP_B"),
+    ]:
+        r = FancyBboxPatch((x0, 4.9), 2.1, 4.0, boxstyle="round,pad=0.04,rounding_size=0.14", facecolor=bg, edgecolor=ec, lw=1.6)
+        ax_stk.add_patch(r)
+        ax_stk.text(x0 + 1.05, 8.45, lbl, ha="center", va="center", fontsize=7.6, fontweight="bold", color=ec)
+        ax_stk.text(x0 + 1.05, 6.45, detail, ha="center", va="center", fontsize=7.0, family="monospace", color="#212121")
+    ax_stk.text(2.65, 4.35, "TaskA / TaskB は\n互いにフレーム干渉しない", ha="center", va="center", fontsize=7.5, color="#1B5E20", fontweight="bold")
+
+    ax_stk.text(7.55, 9.35, "× 破綻: 共有スタック", ha="center", fontsize=8.8, fontweight="bold", color="#B71C1C")
+    r_bad = FancyBboxPatch((5.55, 4.9), 4.0, 4.0, boxstyle="round,pad=0.04,rounding_size=0.14", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.6)
+    ax_stk.add_patch(r_bad)
+    ax_stk.text(7.55, 8.45, "単一共有スタック", ha="center", va="center", fontsize=7.9, fontweight="bold", color="#B71C1C")
+    r_clob = Rectangle((5.9, 6.0), 3.3, 1.55, facecolor="#EF5350", alpha=0.35, edgecolor="#B71C1C", lw=1.2, linestyle="--")
+    ax_stk.add_patch(r_clob)
+    ax_stk.text(7.55, 7.05, "TaskA local / RetAddr", ha="center", fontsize=7.1, family="monospace", color="#212121")
+    ax_stk.text(7.55, 6.45, "↑ TaskB push が上書き!", ha="center", fontsize=7.4, fontweight="bold", color="#B71C1C")
+    ax_stk.text(7.55, 5.45, "再開直後に #GP / 暴走", ha="center", fontsize=7.5, fontweight="bold", color="#B71C1C")
+    ax_stk.text(7.55, 4.35, "RSP を保存しても物理領域が\n重なると無意味になる", ha="center", va="center", fontsize=7.5, color="#B71C1C", fontweight="bold")
+
+    br = FancyBboxPatch((0.4, 0.55), 9.15, 2.95, boxstyle="round,pad=0.05,rounding_size=0.15", facecolor="#FFFDE7", edgecolor="#F9A825", lw=1.4)
+    ax_stk.add_patch(br)
+    ax_stk.text(4.97, 3.00, "次節 13.2 (osbook_day13a) への橋渡し", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#E65100")
+    ax_stk.text(
+        4.97, 1.65,
+        "• SwitchContext(next_ctx, current_ctx) をアセンブリで実装\n"
+        "• fxsave / fxrstor と o64 iret による 5レジスタ復帰フレーム\n"
+        "• コラム 13.1: rsp = (stack_end & ~0xflu) - 8\n"
+        "  (System V AMD64 ABI の関数先頭 RSP % 16 == 8 規約)",
+        ha="center", va="center", fontsize=7.4, color="#263238", linespacing=1.45,
+    )
+
+    # Middle: 5-State Task Lifecycle FSM
+    ax_fsm = fig.add_subplot(gs[0, 1])
+    ax_fsm.axis("off")
+    ax_fsm.set_xlim(0, 10)
+    ax_fsm.set_ylim(0, 10)
+    ax_fsm.set_title("B. タスク 5状態遷移モデル", fontsize=10.4, fontweight="bold", color="#1A237E")
+
+    nodes = {
+        "New": (2.2, 8.2, "#ECEFF1", "#455A64"),
+        "Ready": (2.2, 5.2, "#E3F2FD", "#1565C0"),
+        "Running": (7.5, 5.2, "#C8E6C9", "#1B5E20"),
+        "Waiting": (4.85, 2.0, "#FFF3E0", "#E65100"),
+        "Terminated": (7.8, 8.2, "#FFCDD2", "#B71C1C"),
+    }
+    for name, (cx, cy, bg, ec) in nodes.items():
+        box = FancyBboxPatch((cx - 1.55, cy - 0.72), 3.1, 1.44, boxstyle="round,pad=0.04,rounding_size=0.25", facecolor=bg, edgecolor=ec, lw=1.8)
+        ax_fsm.add_patch(box)
+        ax_fsm.text(cx, cy, name, ha="center", va="center", fontsize=9.2, fontweight="bold", color=ec)
+
+    arrows = [
+        ((2.2, 7.45), (2.2, 5.95), "初期化完了\n(13.5/14)", (-0.95, 0.0)),
+        ((3.78, 5.50), (5.92, 5.50), "Dispatch\n(SwitchContext)", (0.0, 0.55)),
+        ((5.92, 4.90), (3.78, 4.90), "Preempt /\nYield", (0.0, -0.58)),
+        ((7.65, 5.95), (7.65, 7.45), "終了\n(Ch21/29)", (1.15, 0.0)),
+        ((7.0, 4.45), (5.45, 2.75), "Sleep / I/O待ち\n(Ch14)", (1.35, -0.1)),
+        ((4.25, 2.75), (2.75, 4.45), "Wakeup /\nイベント到着", (-1.35, -0.1)),
+    ]
+    for start, end, lbl, (dx, dy) in arrows:
+        ax_fsm.annotate("", xy=end, xytext=start, arrowprops=dict(arrowstyle="-|>,head_length=0.55,head_width=0.32", color="#37474F", lw=1.6))
+        mx, my = (start[0] + end[0]) / 2 + dx, (start[1] + end[1]) / 2 + dy
+        ax_fsm.text(mx, my, lbl, ha="center", va="center", fontsize=7.2, fontweight="bold", color="#263238")
+    ax_fsm.text(5.0, 0.65, "第13章は Ready ⇄ Running の往復が主役\n第14章以降で Waiting (Sleep/Wakeup) が加わる", ha="center", va="center", fontsize=7.6, color="#37474F", bbox=dict(boxstyle="round,pad=0.25", facecolor="#E8EAF6", edgecolor="#3F51B5"))
+
+    # Right: Simulated Screen Transition
+    ax_fb = fig.add_subplot(gs[0, 2])
+    ax_fb.set_title("C. 画面イメージ: day12f → 第13章マルチタスク", fontsize=10.4, fontweight="bold", color="#1A237E")
+    fb = FrameBufferSimulator(width=640, height=400)
+    fb.fill_rectangle(0, 0, 640, 372, (0, 78, 152))
+    fb.fill_rectangle(0, 372, 640, 28, (198, 198, 198))
+    fb.fill_rectangle(2, 374, 80, 24, (132, 132, 132))
+    fb.fill_rectangle(20, 20, 240, 120, (0, 48, 96))
+    draw_window_sim(fb, 290, 42, 190, 58, "Hello Window")
+    draw_window_sim(fb, 340, 198, 190, 58, "Text Box Test")
+    draw_textbox_sim(fb, 340 + 6, 198 + 26, 178, 24)
+    draw_window_sim(fb, 85, 172, 190, 58, "TaskB Window")
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.text(30, 46, "Welcome to MikanOS!\n[TaskA] running...\n[TaskB] ctx ready\n[Timer] 100 Hz", fontsize=6.6, family="monospace", color="#FFFFFF", va="top")
+    ax_fb.text(385, 80, "0000012340", ha="center", va="center", fontsize=8.5, family="monospace", fontweight="bold", color="#000000")
+    ax_fb.text(435, 236, "Hello, OS!|", ha="center", va="center", fontsize=8.2, family="monospace", fontweight="bold", color="#000000")
+    ax_fb.text(180, 210, "0000008192", ha="center", va="center", fontsize=8.5, family="monospace", fontweight="bold", color="#1B5E20")
+    ax_fb.text(385, 26, "TaskA: UI & メインカウンタ", ha="center", fontsize=7.2, fontweight="bold", color="#FFFFFF", bbox=dict(boxstyle="round,pad=0.18", facecolor="#1565C0", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.text(180, 248, "TaskB: 独立スタック + 704B ctx", ha="center", fontsize=6.9, fontweight="bold", color="#FFFFFF", bbox=dict(boxstyle="round,pad=0.18", facecolor="#2E7D32", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.set_xticks([0, 160, 320, 480, 640])
+    ax_fb.set_yticks([0, 100, 200, 300, 400])
+    ax_fb.tick_params(labelsize=7.5)
+    ax_fb.set_xlabel("X [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_ylabel("Y [px]", fontsize=8.2, fontweight="bold")
+
+    fig.suptitle(
+        "図 13.3: タスク独立スタックの必然性・5状態遷移モデル・第13章マルチタスク画面構成",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0D47A1",
+        y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.88, bottom=0.08)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+

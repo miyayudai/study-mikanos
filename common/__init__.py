@@ -749,6 +749,13 @@ from common.os_sim import (
     Chapter12TheoryValidator,
     plot_chapter12_exercises_summary,
     plot_chapter12_mastery_radar,
+    Day12fSingleLoopBottleneckAnalyzer,
+    TimeSharingSchedulerMath,
+    TaskContextLayoutAnalyzer,
+    TaskStateMachineSim,
+    generate_ch13_01_single_loop_vs_multitasking,
+    generate_ch13_02_task_context_704b_layout,
+    generate_ch13_03_task_lifecycle_and_stack_isolation,
 )
 
 __all__ = [
@@ -1500,4 +1507,11 @@ __all__ = [
     "Chapter12TheoryValidator",
     "plot_chapter12_exercises_summary",
     "plot_chapter12_mastery_radar",
+    "Day12fSingleLoopBottleneckAnalyzer",
+    "TimeSharingSchedulerMath",
+    "TaskContextLayoutAnalyzer",
+    "TaskStateMachineSim",
+    "generate_ch13_01_single_loop_vs_multitasking",
+    "generate_ch13_02_task_context_704b_layout",
+    "generate_ch13_03_task_lifecycle_and_stack_isolation",
 ]
