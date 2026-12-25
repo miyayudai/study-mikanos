@@ -54009,3 +54009,749 @@ def generate_ch13_06_day13a_coop_pingpong_framebuffer(output_path: Union[str, Pa
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# ===========================================================================
+# Chapter 13.3: Preemptive Multitasking with Timer Interrupt (osbook_day13b)
+# ===========================================================================
+
+
+class Day13bDiffCatalog:
+    """Exact commit & diff catalog for osbook_day13a -> osbook_day13b."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day13a"
+    TAG_TO: ClassVar[str] = "osbook_day13b"
+
+    FILE_STATS: ClassVar[Tuple[Dict[str, Any], ...]] = (
+        {"file": "kernel/Makefile", "added": 1, "deleted": 1, "role": "OBJS に task.o を追加"},
+        {"file": "kernel/asmfunc.asm", "added": 0, "deleted": 4, "role": "review タグ削除のみ (命令無変更)"},
+        {"file": "kernel/interrupt.cpp", "added": 0, "deleted": 1, "role": "EOI を SwitchTask() 前へ移動"},
+        {"file": "kernel/main.cpp", "added": 13, "deleted": 26, "role": "task.hpp 分離・rsi=43・sti;hlt 復帰"},
+        {"file": "kernel/task.hpp", "added": 23, "deleted": 0, "role": "新規: TaskContext と API 宣言"},
+        {"file": "kernel/task.cpp", "added": 33, "deleted": 0, "role": "新規: current_task・SwitchTask・InitializeTask"},
+        {"file": "kernel/timer.hpp", "added": 7, "deleted": 1, "role": "bool Tick()・kTaskTimerPeriod / Value"},
+        {"file": "kernel/timer.cpp", "added": 23, "deleted": 2, "role": "Tick() 再登録分岐・EOI 先行呼び出し"},
+    )
+
+    COMMITS: ClassVar[Tuple[Dict[str, str], ...]] = (
+        {"hash": "fa927da", "msg": "remove review tags", "lesson": "13.2 の書籍原稿用コメントタグ整理"},
+        {"hash": "e244e8f", "msg": "switch tasks by timer interrupt", "lesson": "task.hpp/.cpp 分離・20ms 周期タイマ切替・EOI 移動"},
+        {"hash": "264c83b", "msg": "add review tags", "lesson": "13.3 書籍掲載範囲のマーカー付与"},
+        {"hash": "9475ec7", "msg": "update value of task-b", "lesson": "TaskB の引数 rsi を 42 → 43 へ変更"},
+    )
+
+    @classmethod
+    def totals(cls) -> Dict[str, int]:
+        added = sum(f["added"] for f in cls.FILE_STATS)
+        deleted = sum(f["deleted"] for f in cls.FILE_STATS)
+        return {"files": len(cls.FILE_STATS), "added": added, "deleted": deleted, "net": added - deleted}
+
+
+class PreemptiveTimerSchedulerSim:
+    """Faithful software model of osbook_day13b timer-driven preemptive task switching."""
+
+    TIMER_FREQ: ClassVar[int] = 100  # Hz (10 ms/tick)
+    TASK_TIMER_PERIOD: ClassVar[int] = int(TIMER_FREQ * 0.02)  # 2 ticks = 20 ms
+    TASK_TIMER_PERIOD_MS: ClassVar[int] = TASK_TIMER_PERIOD * 1000 // TIMER_FREQ
+    TASK_TIMER_VALUE: ClassVar[int] = -(1 << 31)  # INT32_MIN = -2147483648
+    SENTINEL_VALUE: ClassVar[int] = -1
+    CURSOR_TIMER_VALUE: ClassVar[int] = 1
+    CURSOR_TIMER_PERIOD: ClassVar[int] = int(TIMER_FREQ * 0.5)  # 50 ticks = 500 ms
+    TASK_B_INIT_RDI: ClassVar[int] = 1
+    TASK_B_INIT_RSI: ClassVar[int] = 43  # commit 9475ec7
+    VEC_XHCI: ClassVar[int] = 0x40
+    VEC_LAPIC_TIMER: ClassVar[int] = 0x41
+
+    @classmethod
+    def check_period_rounding(cls, freqs: Sequence[int]) -> List[Dict[str, Any]]:
+        """Check IEEE 754 behavior of static_cast<int>(freq * 0.02)."""
+        results: List[Dict[str, Any]] = []
+        for f in freqs:
+            raw = f * 0.02
+            actual = int(raw)
+            exact = (f * 2) // 100
+            results.append({
+                "freq": int(f),
+                "raw_float": raw,
+                "actual": actual,
+                "exact": exact,
+                "mismatch": actual != exact,
+            })
+        return results
+
+    @classmethod
+    def test_same_tick_coalescing(cls, target_tick: int = 50) -> Dict[str, Any]:
+        """Verify TimerManager::Tick() processes user timers in the same tick as task switch."""
+        import heapq
+
+        # Heap entries: (timeout, seq, value)
+        seq = 0
+        pq: List[Tuple[int, int, int]] = [((1 << 64) - 1, seq, cls.SENTINEL_VALUE)]
+        seq += 1
+        heapq.heappush(pq, (target_tick, seq, cls.TASK_TIMER_VALUE))
+        seq += 1
+        heapq.heappush(pq, (target_tick, seq, cls.CURSOR_TIMER_VALUE))
+
+        enqueued_values: List[int] = []
+        task_timer_timeout = False
+        rearmed_timeout: Optional[int] = None
+        for tick in range(1, target_tick + 1):
+            task_timer_timeout = False
+            while pq[0][0] <= tick:
+                timeout, _, val = pq[0]
+                if val == cls.SENTINEL_VALUE:
+                    break
+                if val == cls.TASK_TIMER_VALUE:
+                    task_timer_timeout = True
+                    heapq.heappop(pq)
+                    rearmed_timeout = tick + cls.TASK_TIMER_PERIOD
+                    seq += 1
+                    heapq.heappush(pq, (rearmed_timeout, seq, cls.TASK_TIMER_VALUE))
+                    continue
+                enqueued_values.append(val)
+                heapq.heappop(pq)
+
+        return {
+            "target_tick": target_tick,
+            "task_timer_timeout": task_timer_timeout,
+            "enqueued_values": enqueued_values,
+            "rearmed_timeout": rearmed_timeout,
+            "remaining_heap_size": len(pq),
+        }
+
+    @classmethod
+    def trace_two_stage_if_lifecycle(cls) -> List[Dict[str, Any]]:
+        """Return step-by-step RFLAGS.IF and stack-depth trace across first TaskA->TaskB->TaskA cycle."""
+        return [
+            {"t_ms": 0.0, "stage": "TaskA running (sti;hlt)", "owner": "TaskA", "cpu_if": 1, "isr_41": 0, "saved_rflags_if": None, "depth_a": 0, "depth_b": 0},
+            {"t_ms": 20.0, "stage": "Interrupt Gate (0x8E00)", "owner": "TaskA-IRQ", "cpu_if": 0, "isr_41": 1, "saved_rflags_if": 1, "depth_a": 1, "depth_b": 0},
+            {"t_ms": 20.001, "stage": "TimerManager::Tick() -> true", "owner": "TaskA-IRQ", "cpu_if": 0, "isr_41": 1, "saved_rflags_if": None, "depth_a": 1, "depth_b": 0},
+            {"t_ms": 20.002, "stage": "NotifyEndOfInterrupt()", "owner": "TaskA-IRQ", "cpu_if": 0, "isr_41": 0, "saved_rflags_if": None, "depth_a": 1, "depth_b": 0},
+            {"t_ms": 20.003, "stage": "SwitchContext: TaskA saved", "owner": "TaskA-IRQ", "cpu_if": 0, "isr_41": 0, "saved_rflags_if": 0, "depth_a": 1, "depth_b": 0},
+            {"t_ms": 20.004, "stage": "o64 iret -> TaskB (0x202)", "owner": "TaskB", "cpu_if": 1, "isr_41": 0, "saved_rflags_if": None, "depth_a": 1, "depth_b": 0},
+            {"t_ms": 40.0, "stage": "Interrupt Gate (0x8E00)", "owner": "TaskB-IRQ", "cpu_if": 0, "isr_41": 1, "saved_rflags_if": 1, "depth_a": 1, "depth_b": 1},
+            {"t_ms": 40.002, "stage": "NotifyEndOfInterrupt()", "owner": "TaskB-IRQ", "cpu_if": 0, "isr_41": 0, "saved_rflags_if": None, "depth_a": 1, "depth_b": 1},
+            {"t_ms": 40.003, "stage": "SwitchContext: TaskB saved", "owner": "TaskB-IRQ", "cpu_if": 0, "isr_41": 0, "saved_rflags_if": 0, "depth_a": 1, "depth_b": 1},
+            {"t_ms": 40.004, "stage": "o64 iret -> TaskA-IRQ", "owner": "TaskA-IRQ", "cpu_if": 0, "isr_41": 0, "saved_rflags_if": None, "depth_a": 1, "depth_b": 1},
+            {"t_ms": 40.005, "stage": "IRETQ -> TaskA (restored IF=1)", "owner": "TaskA", "cpu_if": 1, "isr_41": 0, "saved_rflags_if": 1, "depth_a": 0, "depth_b": 1},
+        ]
+
+    @classmethod
+    def simulate(
+        cls,
+        total_ticks: int = 120,
+        eoi_before_switch: bool = True,
+        immediate_switch_in_tick: bool = False,
+        init_task_before_ctx_ready: bool = False,
+        rearm_task_timer: bool = True,
+        interrupt_gate_clears_if: bool = True,
+        task_timer_value: Optional[int] = None,
+        enqueue_cursor_timer_at_50: bool = True,
+        simulate_xhci_burst: bool = True,
+        task_a_halts_when_idle: bool = True,
+        xhci_burst_range: Tuple[int, int] = (25, 35),
+    ) -> Dict[str, Any]:
+        """Run a cycle-by-cycle simulation of osbook_day13b timer-driven preemptive switching."""
+        import heapq
+
+        ttv = cls.TASK_TIMER_VALUE if task_timer_value is None else task_timer_value
+        seq = 0
+        pq: List[Tuple[int, int, int]] = [((1 << 64) - 1, seq, cls.SENTINEL_VALUE)]
+        main_queue: List[Tuple[str, int, int]] = []
+
+        if enqueue_cursor_timer_at_50:
+            seq += 1
+            heapq.heappush(pq, (cls.CURSOR_TIMER_PERIOD, seq, cls.CURSOR_TIMER_VALUE))
+
+        task_b_ctx_ready = not init_task_before_ctx_ready
+        # InitializeTask()
+        current_task = "TaskA"
+        seq += 1
+        heapq.heappush(pq, (cls.TASK_TIMER_PERIOD, seq, ttv))
+
+        tick = 0
+        isr_active = 0
+        cpu_if = True
+        task_b_started = False
+        task_a_halted = False
+        stack_depth_a = 0
+        stack_depth_b = 0
+        max_stack_depth_a = 0
+        max_stack_depth_b = 0
+        switch_count = 0
+        task_a_iters = 0
+        task_b_iters = 0
+        delivered_timer_irqs = 0
+        blocked_timer_irqs = 0
+        blocked_xhci_irqs = 0
+        cursor_timeouts_enqueued = 0
+        draw_race_hits = 0
+        hlt_wakeups = 0
+        deadlocked = False
+        fault_reason = ""
+        saved_if = {"TaskA": 1, "TaskB": 1}
+        timeline: List[Dict[str, Any]] = []
+        a_counts: List[int] = [0]
+        b_counts: List[int] = [0]
+        times_ms: List[float] = [0.0]
+
+        def can_deliver(vec: int) -> bool:
+            return isr_active == 0 or (vec >> 4) > (isr_active >> 4)
+
+        def do_switch() -> bool:
+            nonlocal current_task, cpu_if, task_b_started, stack_depth_a, stack_depth_b
+            nonlocal max_stack_depth_a, max_stack_depth_b, switch_count, draw_race_hits
+            nonlocal deadlocked, fault_reason
+
+            old_task = current_task
+            next_task = "TaskB" if old_task == "TaskA" else "TaskA"
+            saved_if[old_task] = 1 if cpu_if else 0
+            if old_task == "TaskA":
+                stack_depth_a += 1
+                max_stack_depth_a = max(max_stack_depth_a, stack_depth_a)
+                if task_b_started and (tick % 3 == 0):
+                    draw_race_hits += 1
+            else:
+                stack_depth_b += 1
+                max_stack_depth_b = max(max_stack_depth_b, stack_depth_b)
+                if tick % 2 == 0:
+                    draw_race_hits += 1
+
+            if next_task == "TaskB" and not task_b_ctx_ready:
+                deadlocked = True
+                fault_reason = "GP(0): o64 iret to uninitialized task_b_ctx (rip=0, rsp=0)"
+                return False
+
+            current_task = next_task
+            switch_count += 1
+            cpu_if = bool(saved_if[next_task])
+            if next_task == "TaskB" and not task_b_started:
+                task_b_started = True
+                cpu_if = True
+            else:
+                if next_task == "TaskA" and stack_depth_a > 0:
+                    stack_depth_a -= 1
+                elif next_task == "TaskB" and stack_depth_b > 0:
+                    stack_depth_b -= 1
+                if interrupt_gate_clears_if:
+                    cpu_if = True
+            return True
+
+        def do_tick() -> bool:
+            nonlocal tick, seq, cursor_timeouts_enqueued
+            tick += 1
+            fired = False
+            while pq[0][0] <= tick:
+                timeout, _, val = pq[0]
+                if val == cls.SENTINEL_VALUE:
+                    break
+                if val == ttv:
+                    fired = True
+                    heapq.heappop(pq)
+                    if rearm_task_timer:
+                        seq += 1
+                        heapq.heappush(pq, (tick + cls.TASK_TIMER_PERIOD, seq, ttv))
+                    continue
+                main_queue.append(("timer", timeout, val))
+                cursor_timeouts_enqueued += 1
+                heapq.heappop(pq)
+            return fired
+
+        b_start, b_end = xhci_burst_range
+        for t in range(1, total_ticks + 1):
+            owner_at_tick = current_task
+            if current_task == "TaskA":
+                if (not task_a_halted) or main_queue:
+                    task_a_halted = False
+                    task_a_iters += 1
+                    if main_queue:
+                        main_queue.pop(0)
+                    elif task_a_halts_when_idle:
+                        task_a_halted = True
+            else:
+                task_b_iters += 1
+
+            timeline.append({
+                "tick": t,
+                "start_ms": (t - 1) * 10.0,
+                "duration_ms": 10.0,
+                "task": owner_at_tick,
+                "halted": (owner_at_tick == "TaskA" and task_a_halted),
+                "isr_active": isr_active,
+            })
+
+            if simulate_xhci_burst and b_start <= t <= b_end:
+                if can_deliver(cls.VEC_XHCI):
+                    main_queue.append(("xhci", t, 0))
+                else:
+                    blocked_xhci_irqs += 1
+
+            if not can_deliver(cls.VEC_LAPIC_TIMER):
+                blocked_timer_irqs += 1
+                deadlocked = True
+                if not fault_reason:
+                    fault_reason = "LAPIC ISR[0x41] stuck: EOI omitted before SwitchTask()"
+            elif not cpu_if and interrupt_gate_clears_if:
+                blocked_timer_irqs += 1
+            else:
+                isr_active = cls.VEC_LAPIC_TIMER
+                if interrupt_gate_clears_if:
+                    cpu_if = False
+                delivered_timer_irqs += 1
+                if current_task == "TaskA" and task_a_halted:
+                    task_a_halted = False
+                    hlt_wakeups += 1
+
+                if not interrupt_gate_clears_if:
+                    stack_depth_a += 1
+                    max_stack_depth_a = max(max_stack_depth_a, stack_depth_a)
+                    if stack_depth_a >= 8:
+                        deadlocked = True
+                        fault_reason = "Reentrant IRQ storm: stack depth exploded with IF=1"
+                        times_ms.append(t * 10.0)
+                        a_counts.append(task_a_iters)
+                        b_counts.append(task_b_iters)
+                        break
+
+                if immediate_switch_in_tick:
+                    if t % cls.TASK_TIMER_PERIOD == 0:
+                        if not do_switch():
+                            times_ms.append(t * 10.0)
+                            a_counts.append(task_a_iters)
+                            b_counts.append(task_b_iters)
+                            break
+                        deadlocked = True
+                        fault_reason = "Same-tick user timer starved & EOI skipped (immediate SwitchTask)"
+                    else:
+                        do_tick()
+                        isr_active = 0
+                        cpu_if = True
+                else:
+                    fired = do_tick()
+                    if eoi_before_switch:
+                        isr_active = 0
+                        if fired:
+                            if not do_switch():
+                                times_ms.append(t * 10.0)
+                                a_counts.append(task_a_iters)
+                                b_counts.append(task_b_iters)
+                                break
+                        else:
+                            cpu_if = True
+                    else:
+                        if fired:
+                            if not do_switch():
+                                times_ms.append(t * 10.0)
+                                a_counts.append(task_a_iters)
+                                b_counts.append(task_b_iters)
+                                break
+                        else:
+                            isr_active = 0
+                            cpu_if = True
+
+            times_ms.append(t * 10.0)
+            a_counts.append(task_a_iters)
+            b_counts.append(task_b_iters)
+
+        return {
+            "final_tick": tick,
+            "switch_count": switch_count,
+            "task_a_iters": task_a_iters,
+            "task_b_iters": task_b_iters,
+            "delivered_timer_irqs": delivered_timer_irqs,
+            "blocked_timer_irqs": blocked_timer_irqs,
+            "blocked_xhci_irqs": blocked_xhci_irqs,
+            "cursor_timeouts_enqueued": cursor_timeouts_enqueued,
+            "max_stack_depth_a": max_stack_depth_a,
+            "max_stack_depth_b": max_stack_depth_b,
+            "draw_race_hits": draw_race_hits,
+            "hlt_wakeups": hlt_wakeups,
+            "final_timer_heap_size": len(pq),
+            "deadlocked": deadlocked,
+            "fault_reason": fault_reason,
+            "timeline": timeline,
+            "times_ms": times_ms,
+            "task_a_counts": a_counts,
+            "task_b_counts": b_counts,
+        }
+
+    @classmethod
+    def compare_day13a_vs_day13b(
+        cls,
+        total_ticks: int = 120,
+        burst_start: int = 20,
+        burst_end: int = 80,
+    ) -> Dict[str, Any]:
+        """Compare cooperative day13a vs preemptive day13b under sustained xHCI event burst."""
+        # Cooperative day13a: TaskA only yields when event queue is empty.
+        coop_task = "TaskA"
+        coop_a = 0
+        coop_b = 0
+        coop_a_burst = 0
+        coop_b_burst = 0
+        coop_a_hist = [0]
+        coop_b_hist = [0]
+        coop_tl: List[Dict[str, Any]] = []
+        for t in range(1, total_ticks + 1):
+            in_burst = burst_start <= t <= burst_end
+            if in_burst:
+                coop_task = "TaskA"
+                coop_a += 1
+                coop_a_burst += 1
+                coop_tl.append({"tick": t, "start_ms": (t - 1) * 10.0, "duration_ms": 10.0, "task": "TaskA (Burst)"})
+            else:
+                if coop_task == "TaskA":
+                    coop_a += 1
+                    coop_tl.append({"tick": t, "start_ms": (t - 1) * 10.0, "duration_ms": 10.0, "task": "TaskA"})
+                    coop_task = "TaskB"
+                else:
+                    coop_b += 1
+                    coop_tl.append({"tick": t, "start_ms": (t - 1) * 10.0, "duration_ms": 10.0, "task": "TaskB"})
+                    coop_task = "TaskA"
+            coop_a_hist.append(coop_a)
+            coop_b_hist.append(coop_b)
+
+        # Preemptive day13b: timer switches every 2 ticks even during burst.
+        pre = cls.simulate(
+            total_ticks=total_ticks,
+            simulate_xhci_burst=True,
+            xhci_burst_range=(burst_start, burst_end),
+            task_a_halts_when_idle=False,
+        )
+        pre_a_burst = sum(1 for s in pre["timeline"] if burst_start <= s["tick"] <= burst_end and s["task"] == "TaskA")
+        pre_b_burst = sum(1 for s in pre["timeline"] if burst_start <= s["tick"] <= burst_end and s["task"] == "TaskB")
+
+        return {
+            "total_ticks": total_ticks,
+            "burst_start_ms": (burst_start - 1) * 10.0,
+            "burst_end_ms": burst_end * 10.0,
+            "day13a": {
+                "task_a_iters": coop_a,
+                "task_b_iters": coop_b,
+                "task_a_burst_iters": coop_a_burst,
+                "task_b_burst_iters": coop_b_burst,
+                "task_a_counts": coop_a_hist,
+                "task_b_counts": coop_b_hist,
+                "timeline": coop_tl,
+            },
+            "day13b": {
+                "task_a_iters": pre["task_a_iters"],
+                "task_b_iters": pre["task_b_iters"],
+                "task_a_burst_iters": pre_a_burst,
+                "task_b_burst_iters": pre_b_burst,
+                "switch_count": pre["switch_count"],
+                "task_a_counts": pre["task_a_counts"],
+                "task_b_counts": pre["task_b_counts"],
+                "timeline": pre["timeline"],
+                "times_ms": pre["times_ms"],
+                "draw_race_hits": pre["draw_race_hits"],
+            },
+        }
+
+
+def generate_ch13_07_preemptive_timer_irq_architecture(output_path: Union[str, Path]) -> Path:
+    """Figure 13.7: osbook_day13b timer-driven IRQ architecture and EOI-before-SwitchTask proof."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(18.0, 6.8), dpi=300)
+    gs = GridSpec(1, 2, width_ratios=[1.22, 1.0], wspace=0.14)
+
+    # Panel A: Execution Pipeline (LAPIC -> IDT -> Tick -> EOI -> SwitchTask -> o64 iret)
+    ax = fig.add_subplot(gs[0, 0])
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 100)
+    ax.axis("off")
+    ax.set_title("A. osbook_day13b プリエンプティブ切替パイプライン (20 ms 周期)", fontsize=10.5, fontweight="bold", color="#1A237E", pad=8)
+
+    boxes = [
+        (4, 78, 28, 15, "#E3F2FD", "#1565C0", "1. Local APIC タイマ\n100 Hz (10 ms/tick)\nVector 0x41 (LVT Periodic)"),
+        (36, 78, 28, 15, "#EDE7F6", "#4527A0", "2. IDT Gate (0x8E00)\nIF=0, ISR[0x41]=1\nIntHandlerLAPICTimer"),
+        (68, 78, 28, 15, "#E8F5E9", "#2E7D32", "3. LAPICTimerOnInterrupt\nTimerManager::Tick() 呼出\n(bool 戻り値を受け取る)"),
+        (4, 52, 42, 17, "#FFF8E1", "#F57F17", "4. TimerManager::Tick()\n• kTaskTimerValue (INT32_MIN) 検出\n• pop → push(tick + 2, INT32_MIN)\n• 他タイマも同刻消化してから return true"),
+        (52, 52, 44, 17, "#FCE4EC", "#C2185B", "5. NotifyEndOfInterrupt()  ★必須順序★\n• 0xFEE000B0 ← 0 (EOI 送信)\n• ISR[0x41] = 0 にクリア\n• IF=0 のままなので再入しない"),
+        (4, 24, 42, 18, "#E0F7FA", "#00695C", "6. SwitchTask() (task.cpp)\n• old = current_task\n• TaskA ⇄ TaskB ポインタ反転\n• SwitchContext(next, old)"),
+        (52, 24, 44, 18, "#E8EAF6", "#283593", "7. SwitchContext → o64 iret\n• old のレジスタ/FXSAVE/IF=0 保存\n• next の 5ワード iret フレーム積載\n• 初回 TaskB は RFLAGS=0x202 (IF=1)"),
+    ]
+    for x, y, w, h, fc, ec, txt in boxes:
+        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.6,rounding_size=1.8", facecolor=fc, edgecolor=ec, lw=1.6))
+        ax.text(x + w / 2, y + h / 2, txt, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#212121", linespacing=1.35)
+
+    arrows = [
+        ((32, 85.5), (36, 85.5), "#1565C0"),
+        ((64, 85.5), (68, 85.5), "#4527A0"),
+        ((82, 78), (25, 69), "#2E7D32"),
+        ((46, 60.5), (52, 60.5), "#C2185B"),
+        ((74, 52), (25, 42), "#00695C"),
+        ((46, 33), (52, 33), "#283593"),
+    ]
+    for p0, p1, col in arrows:
+        ax.add_patch(FancyArrowPatch(p0, p1, arrowstyle="-|>", mutation_scale=13, lw=1.7, color=col, connectionstyle="arc3,rad=0.0"))
+
+    ax.add_patch(FancyBboxPatch((4, 4), 92, 13, boxstyle="round,pad=0.6,rounding_size=1.5", facecolor="#F3E5F5", edgecolor="#6A1B9A", lw=1.3))
+    ax.text(
+        50, 10.5,
+        "モジュール分離 (kernel/Makefile +task.o): task.hpp / task.cpp 新設 (TaskContext, current_task を隠蔽)\n"
+        "main.cpp の変更: TaskB の手動 SwitchContext 削除 • rsi = 42 → 43 (9475ec7) • メインループ sti;hlt 復帰",
+        ha="center", va="center", fontsize=7.4, fontweight="bold", color="#4A148C", linespacing=1.45,
+    )
+
+    # Panel B: EOI-After-Switch Deadlock vs EOI-Before-Switch Normal
+    ax2 = fig.add_subplot(gs[0, 1])
+    ok = PreemptiveTimerSchedulerSim.simulate(total_ticks=120, eoi_before_switch=True)
+    fi1 = PreemptiveTimerSchedulerSim.simulate(total_ticks=120, eoi_before_switch=False)
+
+    ax2.set_title("B. EOI 位置の比較 (120 ticks = 1.2 秒)", fontsize=10.5, fontweight="bold", color="#1A237E", pad=8)
+    metrics = ["切替回数\n(Switch)", "タイマIRQ\n配送数", "タイマIRQ\nブロック数", "xHCI IRQ\nブロック数"]
+    x = np.arange(len(metrics))
+    w = 0.36
+    v_ok = [ok["switch_count"], ok["delivered_timer_irqs"], ok["blocked_timer_irqs"], ok["blocked_xhci_irqs"]]
+    v_bad = [fi1["switch_count"], fi1["delivered_timer_irqs"], fi1["blocked_timer_irqs"], fi1["blocked_xhci_irqs"]]
+
+    b1 = ax2.bar(x - w / 2, v_ok, w, label="正常: EOI → SwitchTask() (day13b)", color="#2E7D32", edgecolor="#FFFFFF", lw=0.8)
+    b2 = ax2.bar(x + w / 2, v_bad, w, label="バグ: SwitchTask() → EOI (day13a残置)", color="#C62828", edgecolor="#FFFFFF", lw=0.8)
+
+    for bars in (b1, b2):
+        for bar in bars:
+            val = int(bar.get_height())
+            ax2.text(bar.get_x() + bar.get_width() / 2, val + 2.5, f"{val}", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
+
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(metrics, fontsize=8.4, fontweight="bold")
+    ax2.set_ylabel("回数 / 件数", fontsize=8.8, fontweight="bold")
+    ax2.set_ylim(0, 145)
+    ax2.grid(axis="y", alpha=0.25)
+    ax2.legend(loc="upper center", fontsize=7.6, frameon=True)
+    ax2.text(
+        0.5, 0.72,
+        "EOI を SwitchTask() 後に置くと\n"
+        "1 回目の切替で ISR[0x41]=1 が残留し\n"
+        "Vector 0x41 以下 (タイマ & xHCI) が永久停止!",
+        transform=ax2.transAxes, ha="center", va="center", fontsize=7.3, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.32", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.1),
+    )
+
+    fig.suptitle(
+        "図 13.7: osbook_day13b タイマ駆動プリエンプティブ切替パイプラインと EOI 先行移動の必然性",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.86, bottom=0.11)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_08_nested_interrupt_stack_and_if_lifecycle(output_path: Union[str, Path]) -> Path:
+    """Figure 13.8: Independent TaskA/TaskB frozen IRQ stack frames and two-stage RFLAGS.IF lifecycle."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import FancyBboxPatch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    trace = PreemptiveTimerSchedulerSim.trace_two_stage_if_lifecycle()
+
+    fig = plt.figure(figsize=(18.0, 6.8), dpi=300)
+    gs = GridSpec(1, 2, width_ratios=[1.05, 1.15], wspace=0.18)
+
+    # Panel A: Dual Independent Stacks with Frozen IRQ Frames
+    ax_s = fig.add_subplot(gs[0, 0])
+    ax_s.set_xlim(0, 100)
+    ax_s.set_ylim(0, 100)
+    ax_s.axis("off")
+    ax_s.set_title("A. 独立スタック上の割り込みフレーム凍結 & 巻き戻し", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    # TaskA stack
+    ax_s.text(25, 94, "TaskA スタック (1 MiB .bss)", ha="center", fontsize=8.8, fontweight="bold", color="#1565C0")
+    frames_a = [
+        (8, 72, 34, 17, "#E3F2FD", "#1565C0", "KernelMainNewStack()\n(while(true) / sti;hlt)"),
+        (8, 53, 34, 17, "#FFE0B2", "#E65100", "CPU HW 割り込みフレーム\nSS, RSP, RFLAGS(IF=1), CS, RIP"),
+        (8, 35, 34, 16, "#F3E5F5", "#6A1B9A", "IntHandlerLAPICTimer\n+ LAPICTimerOnInterrupt"),
+        (8, 17, 34, 16, "#C8E6C9", "#2E7D32", "SwitchTask() → ret addr\n← task_a_ctx.rsp (IF=0 保存)"),
+    ]
+    for x, y, w, h, fc, ec, txt in frames_a:
+        ax_s.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.3,rounding_size=1.2", facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_s.text(x + w / 2, y + h / 2, txt, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#212121", linespacing=1.35)
+    ax_s.text(25, 9, "40 ms 後にここへ戻り\nIRETQ で IF=1 を完全復元!", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#1B5E20",
+              bbox=dict(boxstyle="round,pad=0.28", facecolor="#E8F5E9", edgecolor="#2E7D32"))
+
+    # TaskB stack
+    ax_s.text(75, 94, "TaskB スタック (8 KiB vector)", ha="center", fontsize=8.8, fontweight="bold", color="#2E7D32")
+    frames_b = [
+        (58, 72, 34, 17, "#E8F5E9", "#2E7D32", "初回: (end & ~0xf) - 8\nRSP%16==8, RFLAGS=0x202"),
+        (58, 53, 34, 17, "#FFE0B2", "#E65100", "40ms: HW 割り込みフレーム\nTaskB の中断 RIP, IF=1"),
+        (58, 35, 34, 16, "#F3E5F5", "#6A1B9A", "IntHandlerLAPICTimer\n+ LAPICTimerOnInterrupt"),
+        (58, 17, 34, 16, "#BBDEFB", "#1565C0", "SwitchTask() → ret addr\n← task_b_ctx.rsp (IF=0 保存)"),
+    ]
+    for x, y, w, h, fc, ec, txt in frames_b:
+        ax_s.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.3,rounding_size=1.2", facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_s.text(x + w / 2, y + h / 2, txt, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#212121", linespacing=1.35)
+    ax_s.text(75, 9, "60 ms 後にここへ戻り\nIRETQ で TaskB 続行!", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#0D47A1",
+              bbox=dict(boxstyle="round,pad=0.28", facecolor="#E3F2FD", edgecolor="#1565C0"))
+
+    # Center arrows
+    ax_s.annotate("", xy=(57, 80), xytext=(43, 25), arrowprops=dict(arrowstyle="-|>", color="#C2185B", lw=1.8, connectionstyle="arc3,rad=0.16"))
+    ax_s.text(49.5, 62, "t=20ms\no64 iret", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#C2185B",
+              bbox=dict(boxstyle="round,pad=0.18", facecolor="#FCE4EC", edgecolor="#C2185B", lw=0.8))
+    ax_s.annotate("", xy=(43, 25), xytext=(57, 25), arrowprops=dict(arrowstyle="-|>", color="#00695C", lw=1.8, linestyle="--"))
+    ax_s.text(50, 29, "t=40ms 復帰", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#00695C")
+
+    # Panel B: Two-Stage RFLAGS.IF & ISR[0x41] Waveform
+    ax_w = fig.add_subplot(gs[0, 1])
+    xs = np.arange(len(trace))
+    if_vals = [s["cpu_if"] for s in trace]
+    isr_vals = [s["isr_41"] for s in trace]
+    labels = [s["stage"].replace(" -> ", "\n→ ") for s in trace]
+
+    ax_w.step(xs, [v + 1.5 for v in if_vals], where="post", lw=2.4, color="#1565C0", label="CPU RFLAGS.IF (Bit 9)")
+    ax_w.fill_between(xs, 1.5, [v + 1.5 for v in if_vals], step="post", color="#90CAF9", alpha=0.35)
+    ax_w.step(xs, isr_vals, where="post", lw=2.4, color="#C62828", label="LAPIC ISR[0x41]")
+    ax_w.fill_between(xs, 0.0, isr_vals, step="post", color="#EF9A9A", alpha=0.40)
+
+    ax_w.set_yticks([0.0, 1.0, 1.5, 2.5])
+    ax_w.set_yticklabels(["ISR=0", "ISR=1", "IF=0", "IF=1"], fontsize=8.4, fontweight="bold")
+    ax_w.set_xticks(xs)
+    ax_w.set_xticklabels(labels, rotation=32, ha="right", fontsize=6.7, fontweight="bold")
+    ax_w.set_ylim(-0.30, 3.22)
+    ax_w.grid(axis="x", alpha=0.25)
+    ax_w.set_title("B. RFLAGS.IF 二段遷移と ISR[0x41] の排他状態トレース", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+    ax_w.legend(loc="upper left", fontsize=7.6, frameon=True, ncol=2)
+
+    # Highlight key events
+    ax_w.annotate("task_a_ctx に\nIF=0 を保存", xy=(4, 1.5), xytext=(4.0, 2.75),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#1565C0",
+                  arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.1))
+    ax_w.annotate("EOI 送信で\nSwitch 前に 0", xy=(3, 0.0), xytext=(3.0, -0.22),
+                  ha="center", fontsize=6.7, fontweight="bold", color="#B71C1C")
+    ax_w.annotate("IRETQ で元の\nIF=1 が蘇生!", xy=(10, 2.5), xytext=(8.8, 2.78),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#1B5E20",
+                  arrowprops=dict(arrowstyle="->", color="#1B5E20", lw=1.1))
+
+    fig.suptitle(
+        "図 13.8: 独立スタック上の割り込みフレーム凍結機構と RFLAGS.IF / ISR[0x41] の二段ライフサイクル",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.86, bottom=0.20)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_09_day13b_preemptive_timeline_and_framebuffer(output_path: Union[str, Path]) -> Path:
+    """Figure 13.9: day13a vs day13b timeline under event burst and faithful day13b framebuffer."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import Patch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmp_data = PreemptiveTimerSchedulerSim.compare_day13a_vs_day13b(total_ticks=120, burst_start=20, burst_end=80)
+    d13a = cmp_data["day13a"]
+    d13b = cmp_data["day13b"]
+
+    fig = plt.figure(figsize=(18.2, 6.6), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.12, 1.18, 1.00], wspace=0.22)
+
+    # Panel A: Timeline comparison (top: day13a, bottom: day13b)
+    ax_t = fig.add_subplot(gs[0, 0])
+    color_map = {"TaskA": "#1565C0", "TaskA (Burst)": "#EF6C00", "TaskB": "#2E7D32"}
+    for seg in d13a["timeline"]:
+        ax_t.barh(1.15, seg["duration_ms"], left=seg["start_ms"], height=0.45, color=color_map[seg["task"]], edgecolor="none")
+    for seg in d13b["timeline"]:
+        c = "#EF6C00" if (20 <= seg["tick"] <= 80 and seg["task"] == "TaskA") else color_map[seg["task"]]
+        ax_t.barh(0.15, seg["duration_ms"], left=seg["start_ms"], height=0.45, color=c, edgecolor="none")
+
+    ax_t.axvspan(cmp_data["burst_start_ms"], cmp_data["burst_end_ms"], color="#FFECB3", alpha=0.22, zorder=0)
+    ax_t.axvline(cmp_data["burst_start_ms"], color="#E65100", ls="--", lw=1.0)
+    ax_t.axvline(cmp_data["burst_end_ms"], color="#E65100", ls="--", lw=1.0)
+    ax_t.set_yticks([0.15, 1.15])
+    ax_t.set_yticklabels(["day13b\n(20ms 強制切替)", "day13a\n(協調的切替)"], fontsize=8.3, fontweight="bold")
+    ax_t.set_xlabel("経過時間 [ms] (120 ticks = 1.2 秒)", fontsize=8.5, fontweight="bold")
+    ax_t.set_xlim(0, 1200)
+    ax_t.set_ylim(-0.48, 2.02)
+    ax_t.set_title("A. イベント連続到着下の実行タイムライン", fontsize=10.1, fontweight="bold", color="#1A237E")
+    handles = [
+        Patch(facecolor="#1565C0", label="TaskA (通常)"),
+        Patch(facecolor="#EF6C00", label="TaskA (イベント滞留)"),
+        Patch(facecolor="#2E7D32", label="TaskB (カウンタ)"),
+    ]
+    ax_t.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.99), ncol=2, fontsize=6.8, frameon=True)
+    ax_t.text(495, 1.48, "day13a: TaskB 完全停止 (0 回)", ha="center", fontsize=7.0, fontweight="bold", color="#B71C1C")
+    ax_t.text(495, -0.26, f"day13b: TaskB 継続 ({d13b['task_b_burst_iters']} ticks 実行!)", ha="center", fontsize=7.0, fontweight="bold", color="#1B5E20")
+
+    # Panel B: Faithful osbook_day13b Framebuffer layout (FrameBufferSimulator)
+    ax_fb = fig.add_subplot(gs[0, 1])
+    fb = FrameBufferSimulator(width=640, height=400)
+    fb.fill_rectangle(0, 0, 640, 372, (0, 78, 152))
+    fb.fill_rectangle(0, 372, 640, 28, (198, 198, 198))
+    fb.fill_rectangle(0, 372, 640, 2, (255, 255, 255))
+    fb.fill_rectangle(4, 376, 80, 20, (132, 132, 132))
+    # Console text region (top-left)
+    fb.fill_rectangle(10, 12, 260, 44, (0, 45, 92))
+    # Three exact windows from osbook_day13b kernel/main.cpp
+    for wx, wy, title_bg in ((300, 100, (0, 0, 128)), (350, 200, (0, 0, 128)), (100, 100, (27, 94, 32))):
+        fb.fill_rectangle(wx, wy, 160, 52, (198, 198, 198))
+        fb.fill_rectangle(wx + 2, wy + 2, 156, 18, title_bg)
+        fb.fill_rectangle(wx, wy, 160, 1, (255, 255, 255))
+        fb.fill_rectangle(wx, wy, 1, 52, (255, 255, 255))
+        fb.fill_rectangle(wx, wy + 51, 160, 1, (64, 64, 64))
+        fb.fill_rectangle(wx + 159, wy, 1, 52, (64, 64, 64))
+    # Inner white textbox for Text Box Test
+    fb.fill_rectangle(358, 224, 144, 22, (255, 255, 255))
+    fb.fill_rectangle(358, 224, 144, 2, (132, 132, 132))
+    fb.fill_rectangle(358, 224, 2, 22, (132, 132, 132))
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.text(18, 25, "Welcome to MikanOS!", fontsize=6.6, color="#FFFFFF", family="monospace", va="center")
+    ax_fb.text(18, 42, "TaskB: task_id=1, data=43", fontsize=6.6, color="#A5D6A7", family="monospace", fontweight="bold", va="center")
+    ax_fb.text(308, 111, "Hello Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(380, 136, "0000000120", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(358, 211, "Text Box Test", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(430, 236, "preempt|", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(108, 111, "TaskB Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(180, 136, "0000048219", fontsize=8.0, color="#1B5E20", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(180, 188, "rsi = 43 (commit 9475ec7)\nタイマ割込で自動並列進行!", ha="center", va="center", fontsize=6.6, color="#FFFFFF", fontweight="bold",
+               bbox=dict(boxstyle="round,pad=0.22", facecolor="#1B5E20", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.set_title("B. osbook_day13b 画面再現 (実座標 & data=43)", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_ylabel("Y [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_xticks([0, 160, 320, 480, 640])
+    ax_fb.set_yticks([0, 100, 200, 300, 400])
+
+    # Panel C: Cumulative TaskB progress (day13a vs day13b)
+    ax_c = fig.add_subplot(gs[0, 2])
+    ts = d13b["times_ms"]
+    ax_c.step(ts, d13a["task_b_counts"], where="post", lw=2.3, color="#C62828", ls="--", label="day13a TaskB (協調的)")
+    ax_c.step(ts, d13b["task_b_counts"], where="post", lw=2.5, color="#2E7D32", label="day13b TaskB (プリエンプティブ)")
+    ax_c.axvspan(cmp_data["burst_start_ms"], cmp_data["burst_end_ms"], color="#FFCC80", alpha=0.35, label="xHCI イベント連続到着")
+    ax_c.set_xlabel("経過時間 [ms]", fontsize=8.5, fontweight="bold")
+    ax_c.set_ylabel("TaskB 累計実行 ticks", fontsize=8.5, fontweight="bold")
+    ax_c.set_title("C. TaskB 進行度の決定的な差", fontsize=10.1, fontweight="bold", color="#1A237E")
+    ax_c.grid(alpha=0.25)
+    ax_c.legend(loc="upper left", fontsize=7.2, frameon=True)
+    ax_c.text(
+        0.5, 0.14,
+        f"次の課題 (13.4 osbook_day13c):\n"
+        f"共有リソース競合 (Draw 中の割込切替) を\n"
+        f"検出: {d13b['draw_race_hits']} 回 → 画面破壊リスク!",
+        transform=ax_c.transAxes, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#E65100",
+        bbox=dict(boxstyle="round,pad=0.26", facecolor="#FFFDE7", edgecolor="#F9A825"),
+    )
+
+    fig.suptitle(
+        "図 13.9: osbook_day13a vs osbook_day13b プリエンプティブ実行タイムライン・画面再現・次節競合課題",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.87, bottom=0.10)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

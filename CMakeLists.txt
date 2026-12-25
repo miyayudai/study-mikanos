@@ -324,6 +324,9 @@ add_test(NAME test_ch13_multitasking_intro COMMAND ch13_multitasking_intro)
 add_executable(ch13_manual_context_switch src/ch13/os_chapter13_manual_context_switch.cpp)
 add_test(NAME test_ch13_manual_context_switch COMMAND ch13_manual_context_switch)
 
+add_executable(ch13_preemptive_multitasking src/ch13/os_chapter13_preemptive_multitasking.cpp)
+add_test(NAME test_ch13_preemptive_multitasking COMMAND ch13_preemptive_multitasking)
+
 
 
 

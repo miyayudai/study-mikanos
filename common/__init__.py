@@ -761,6 +761,11 @@ from common.os_sim import (
     generate_ch13_04_switch_context_assembly_flow,
     generate_ch13_05_stack_alignment_column13_1,
     generate_ch13_06_day13a_coop_pingpong_framebuffer,
+    Day13bDiffCatalog,
+    PreemptiveTimerSchedulerSim,
+    generate_ch13_07_preemptive_timer_irq_architecture,
+    generate_ch13_08_nested_interrupt_stack_and_if_lifecycle,
+    generate_ch13_09_day13b_preemptive_timeline_and_framebuffer,
 )
 
 __all__ = [
@@ -1524,4 +1529,9 @@ __all__ = [
     "generate_ch13_04_switch_context_assembly_flow",
     "generate_ch13_05_stack_alignment_column13_1",
     "generate_ch13_06_day13a_coop_pingpong_framebuffer",
+    "Day13bDiffCatalog",
+    "PreemptiveTimerSchedulerSim",
+    "generate_ch13_07_preemptive_timer_irq_architecture",
+    "generate_ch13_08_nested_interrupt_stack_and_if_lifecycle",
+    "generate_ch13_09_day13b_preemptive_timeline_and_framebuffer",
 ]

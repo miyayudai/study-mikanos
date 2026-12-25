@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-816%20passed-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-44.7%25%20(102%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-823%20passed-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-45.2%25%20(103%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -100,7 +100,7 @@ cmake --build build
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、シャドウバッファによるチラつき解消、ドラッグ移動 | [`10_Exercises.ipynb`](10/10_Exercises.ipynb) | `[x]` 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
-| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[-]` 進行中 (2/6) |
+| **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | `13_Exercises.ipynb` | `[-]` 進行中 (3/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
@@ -295,6 +295,7 @@ cmake --build build
 |---|---|:---:|
 | [`13.1_Multitasking_and_CPU_Context.ipynb`](13/13.1_Multitasking_and_CPU_Context.ipynb) | 13.1 マルチタスクとコンテキスト（`osbook_day12f` 単一イベントループ HoL ブロッキング数理・並行 vs 並列・時分割多重 $\eta$/$L_{\max}$ トレードオフ・協調的 vs プリエンプティブ・`TaskContext` 704B/`0x2C0`/`alignas(16)`/`FXSAVE` 512B/`MXCSR=0x1F80`/`RFLAGS=0x0202`・独立スタックと5状態遷移 FSM・5大 Fault Injection・300 DPI 図版3枚・C++20 検証コード） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.1_Multitasking_and_CPU_Context.ipynb) |
 | [`13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb`](13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb) | 13.2 コンテキストの切り替えに挑戦（`osbook_day13a`・全9コミット進化・3ファイル差分 `+161/-11`・`GetCR3`/`SwitchContext` 退避復帰と `o64 iret` 5ワードフレーム・`lea rax,[rsp+8]`・`rdi` 最終復元・`mov ax,cs` 上位48bit残骸・`alignas(16)` vs 64B & `MXCSR=0x1F80`・コラム 13.1 `RSP % 16 == 8` & `movaps` `#GP(0)` 回避・協調的ピンポン停止・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.2_Manual_Context_Switch_and_Stack_Alignment.ipynb) |
+| [`13.3_Preemptive_Multitasking_with_Timer.ipynb`](13/13.3_Preemptive_Multitasking_with_Timer.ipynb) | 13.3 コンテキストスイッチの自動化（`osbook_day13b`・全4コミット・8ファイル差分 `+100/-35`・`task.hpp/.cpp` 分離・`rsi=42→43`・20ms 周期タイマ `kTaskTimerPeriod=2`/`INT32_MIN`・`Tick()` 同刻消化・`EOI` 先行移動と `ISR[0x41]` デッドロック防止・`RFLAGS.IF` 二段ライフサイクル・`sti;hlt` 復帰・6大 Fault Injection・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.3_Preemptive_Multitasking_with_Timer.ipynb) |
 
 
 
