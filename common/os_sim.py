@@ -54755,3 +54755,824 @@ def generate_ch13_09_day13b_preemptive_timeline_and_framebuffer(output_path: Uni
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 13.4: Verifying Concurrent Execution (osbook_day13c)
+# =============================================================================
+
+
+class Day13cDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day13b -> osbook_day13c."""
+
+    TAG_FROM: str = "osbook_day13b"
+    TAG_TO: str = "osbook_day13c"
+    REVERTED_BY_COMMIT: str = "6bf6757"
+    COMMITS: list[dict[str, Any]] = [
+        {
+            "hash": "3744ab7",
+            "subject": "task timer 1 second",
+            "files": 1,
+            "added": 1,
+            "deleted": 1,
+        }
+    ]
+    FILES: list[dict[str, Any]] = [
+        {
+            "path": "kernel/timer.hpp",
+            "line": 48,
+            "old": "const int kTaskTimerPeriod = static_cast<int>(kTimerFreq * 0.02);",
+            "new": "const int kTaskTimerPeriod = static_cast<int>(kTimerFreq * 1.0);",
+            "old_ticks": 2,
+            "new_ticks": 100,
+            "old_ms": 20,
+            "new_ms": 1000,
+        }
+    ]
+
+    @classmethod
+    def totals(cls) -> dict[str, int]:
+        """Return total files changed, lines added, deleted, and net."""
+        added = sum(c["added"] for c in cls.COMMITS)
+        deleted = sum(c["deleted"] for c in cls.COMMITS)
+        return {
+            "files": len(cls.FILES),
+            "added": added,
+            "deleted": deleted,
+            "net": added - deleted,
+        }
+
+
+class ConcurrentExecutionVerifier:
+    """Simulates osbook_day13c 1-second quantum observation and concurrency hazards."""
+
+    TIMER_FREQ: int = 100
+    TICK_MS: int = 10
+    PERIOD_FAST_TICKS: int = 2
+    PERIOD_VERIFY_TICKS: int = 100
+    CURSOR_HALF_PERIOD_TICKS: int = 50
+
+    WINDOWS: dict[str, dict[str, int | str]] = {
+        "task_b": {"title": "TaskB Window", "x": 100, "y": 100, "w": 160, "h": 52},
+        "main": {"title": "Hello Window", "x": 300, "y": 100, "w": 160, "h": 52},
+        "text": {"title": "Text Box Test", "x": 350, "y": 200, "w": 160, "h": 52},
+    }
+
+    @classmethod
+    def inspect_window_geometry(cls, task_b_dx: int = 0, task_b_dy: int = 0) -> dict[str, Any]:
+        """Compute window bounding boxes and overlap between TaskB Window and Hello Window."""
+        tb = cls.WINDOWS["task_b"]
+        mn = cls.WINDOWS["main"]
+        tx = cls.WINDOWS["text"]
+
+        bx0, by0 = int(tb["x"]) + task_b_dx, int(tb["y"]) + task_b_dy
+        bx1, by1 = bx0 + int(tb["w"]), by0 + int(tb["h"])
+        mx0, my0 = int(mn["x"]), int(mn["y"])
+        mx1, my1 = mx0 + int(mn["w"]), my0 + int(mn["h"])
+        tx0, ty0 = int(tx["x"]), int(tx["y"])
+        tx1, ty1 = tx0 + int(tx["w"]), ty0 + int(tx["h"])
+
+        ox = max(0, min(bx1, mx1) - max(bx0, mx0))
+        oy = max(0, min(by1, my1) - max(by0, my0))
+        overlap_area = ox * oy
+
+        tox = max(0, min(bx1, tx1) - max(bx0, tx0))
+        toy = max(0, min(by1, ty1) - max(by0, ty0))
+
+        return {
+            "task_b_rect": (bx0, by0, int(tb["w"]), int(tb["h"])),
+            "main_rect": (mx0, my0, int(mn["w"]), int(mn["h"])),
+            "text_rect": (tx0, ty0, int(tx["w"]), int(tx["h"])),
+            "task_b_main_gap_x": mx0 - bx1,
+            "task_b_overlaps_main": overlap_area > 0,
+            "overlap_width_px": ox,
+            "overlap_height_px": oy,
+            "overlap_area_px": overlap_area,
+            "task_b_overlaps_text": (tox * toy) > 0,
+        }
+
+    @classmethod
+    def simulate_quantum_comparison(
+        cls,
+        total_ticks: int = 600,
+        quantum_ticks: int = 100,
+    ) -> dict[str, Any]:
+        """Simulate TaskA/TaskB scheduling, tick display steps, and 0.5s cursor timer aliasing."""
+        current_task = 0  # 0=TaskA, 1=TaskB
+        pending_cursor = 0
+        next_cursor_tick = cls.CURSOR_HALF_PERIOD_TICKS
+        last_displayed_tick = 0
+        first_display = True
+        consecutive_b = 0
+        max_wait_ticks = 0
+
+        timeline: list[dict[str, Any]] = []
+        tick_trace_ms: list[int] = []
+        displayed_ticks: list[int] = []
+        cursor_events: list[dict[str, Any]] = []
+        cursor_visible = False
+        cursor_burst_pairs = 0
+        cursor_fire_total = 0
+        total_switches = 0
+        seg_start = 0
+
+        for tick in range(1, total_ticks + 1):
+            while tick >= next_cursor_tick:
+                pending_cursor += 1
+                cursor_fire_total += 1
+                next_cursor_tick += cls.CURSOR_HALF_PERIOD_TICKS
+
+            if current_task == 0:
+                consecutive_b = 0
+                if first_display or (tick - last_displayed_tick >= quantum_ticks) or (tick % 10 == 0):
+                    tick_trace_ms.append(tick * cls.TICK_MS)
+                    displayed_ticks.append(tick)
+                    first_display = False
+                    last_displayed_tick = tick
+                if pending_cursor > 0:
+                    if pending_cursor >= 2:
+                        cursor_burst_pairs += 1
+                    for idx in range(pending_cursor):
+                        cursor_visible = not cursor_visible
+                        cursor_events.append(
+                            {
+                                "delivered_ms": tick * cls.TICK_MS,
+                                "burst_len": pending_cursor,
+                                "burst_idx": idx,
+                                "visible": cursor_visible,
+                            }
+                        )
+                    pending_cursor = 0
+            else:
+                consecutive_b += 1
+                max_wait_ticks = max(max_wait_ticks, consecutive_b)
+
+            if tick % quantum_ticks == 0:
+                timeline.append(
+                    {
+                        "task": "TaskA" if current_task == 0 else "TaskB",
+                        "start_ms": seg_start * cls.TICK_MS,
+                        "end_ms": tick * cls.TICK_MS,
+                        "duration_ms": (tick - seg_start) * cls.TICK_MS,
+                    }
+                )
+                seg_start = tick
+                current_task = 1 - current_task
+                total_switches += 1
+
+        if seg_start < total_ticks:
+            timeline.append(
+                {
+                    "task": "TaskA" if current_task == 0 else "TaskB",
+                    "start_ms": seg_start * cls.TICK_MS,
+                    "end_ms": total_ticks * cls.TICK_MS,
+                    "duration_ms": (total_ticks - seg_start) * cls.TICK_MS,
+                }
+            )
+
+        max_tick_jump = 0
+        for prev, curr in zip(displayed_ticks, displayed_ticks[1:]):
+            max_tick_jump = max(max_tick_jump, curr - prev)
+
+        return {
+            "quantum_ticks": quantum_ticks,
+            "quantum_ms": quantum_ticks * cls.TICK_MS,
+            "total_switches": total_switches,
+            "cursor_fire_total": cursor_fire_total,
+            "cursor_burst_pairs": cursor_burst_pairs,
+            "max_input_latency_ms": max_wait_ticks * cls.TICK_MS,
+            "avg_input_latency_ms": 0.5 * (max_wait_ticks * cls.TICK_MS) * 0.5,
+            "max_tick_jump": max_tick_jump,
+            "tick_trace_ms": tick_trace_ms,
+            "displayed_ticks": displayed_ticks,
+            "cursor_events": cursor_events,
+            "timeline": timeline,
+        }
+
+    @classmethod
+    def quantum_sweep(
+        cls,
+        quanta_ticks: tuple[int, ...] = (2, 5, 10, 20, 50, 100),
+        total_ticks: int = 600,
+    ) -> list[dict[str, Any]]:
+        """Evaluate responsiveness vs context-switch frequency across quantum lengths."""
+        rows: list[dict[str, Any]] = []
+        for q in quanta_ticks:
+            res = cls.simulate_quantum_comparison(total_ticks=total_ticks, quantum_ticks=q)
+            q_ms = q * cls.TICK_MS
+            rows.append(
+                {
+                    "quantum_ticks": q,
+                    "quantum_ms": q_ms,
+                    "switches_per_sec": 1000.0 / q_ms,
+                    "max_latency_ms": res["max_input_latency_ms"],
+                    "avg_latency_ms": res["avg_input_latency_ms"],
+                    "cursor_burst_pairs": res["cursor_burst_pairs"],
+                }
+            )
+        return rows
+
+    @classmethod
+    def simulate_shared_backbuffer_race(
+        cls,
+        num_rounds: int = 120,
+        overlapped: bool = True,
+        protect_mode: str = "none",
+    ) -> dict[str, Any]:
+        """Simulate mutable LayerManager::back_buffer_ tearing across protection strategies."""
+        width, height = 40, 20
+        draw_row_us = 25
+        xhci_budget_us = 250
+        color_a = np.array([21, 101, 192], dtype=np.uint8)   # TaskA blue
+        color_b = np.array([46, 125, 50], dtype=np.uint8)    # TaskB green
+
+        back_buffer = np.zeros((height, width, 3), dtype=np.uint8)
+        screen = np.zeros((height, width, 3), dtype=np.uint8)
+        torn_frames = 0
+        max_if_off_us = 0
+        dropped_xhci_irqs = 0
+        sample_torn_frame: Optional[np.ndarray] = None
+        sample_clean_frame: Optional[np.ndarray] = None
+
+        for r in range(num_rounds):
+            if protect_mode == "layer_msg_queue":
+                max_if_off_us = max(max_if_off_us, 1)
+                back_buffer[:, :] = color_b
+                screen[:, :] = back_buffer
+                if sample_clean_frame is None:
+                    sample_clean_frame = screen.copy()
+                continue
+
+            if protect_mode == "cli_sti_draw":
+                hold_us = height * draw_row_us
+                max_if_off_us = max(max_if_off_us, hold_us)
+                if hold_us > xhci_budget_us:
+                    dropped_xhci_irqs += 1
+                back_buffer[:, :] = color_b
+                screen[:, :] = back_buffer
+                if sample_clean_frame is None:
+                    sample_clean_frame = screen.copy()
+                continue
+
+            # protect_mode == "none" (osbook_day13c actual implementation)
+            max_if_off_us = max(max_if_off_us, 2)
+            preempt_mid_draw = overlapped and (r % 3 == 0)
+            split_row = height // 2
+
+            if preempt_mid_draw:
+                back_buffer[:split_row, :] = color_b
+                # TaskA preempts TaskB mid-Draw() and overwrites shared back_buffer_
+                back_buffer[:, :] = color_a
+                # TaskB resumes bottom half over TaskA's region!
+                back_buffer[split_row:, :] = color_b
+            else:
+                back_buffer[:, :] = color_b
+
+            screen[:, :] = back_buffer
+            is_uniform = bool(np.all(screen == screen[0, 0]))
+            if not is_uniform:
+                torn_frames += 1
+                if sample_torn_frame is None:
+                    sample_torn_frame = screen.copy()
+            elif sample_clean_frame is None:
+                sample_clean_frame = screen.copy()
+
+        return {
+            "protect_mode": protect_mode,
+            "overlapped": overlapped,
+            "rounds": num_rounds,
+            "torn_frames": torn_frames,
+            "torn_rate_pct": 100.0 * torn_frames / num_rounds,
+            "max_if_off_us": max_if_off_us,
+            "dropped_xhci_irqs": dropped_xhci_irqs,
+            "sample_torn_frame": sample_torn_frame,
+            "sample_clean_frame": sample_clean_frame,
+        }
+
+    @classmethod
+    def get_shared_resource_audit(cls) -> list[dict[str, str]]:
+        """Audit all shared kernel resources accessed in osbook_day13c."""
+        return [
+            {
+                "resource": "LayerManager::back_buffer_",
+                "writers": "TaskA & TaskB (Draw)",
+                "protection": "なし (mutable 非排他)",
+                "risk": "高",
+                "symptom": "重複時にティアリング・残像",
+            },
+            {
+                "resource": "console (printk / Log)",
+                "writers": "TaskB 初回 / TaskA Log",
+                "protection": "なし",
+                "risk": "中〜高",
+                "symptom": "文字混線・cursor_column_ 破壊",
+            },
+            {
+                "resource": "Window::shadow_buffer_",
+                "writers": "各タスク専有 (読取共有)",
+                "protection": "タスク分離 (描画読取非同期)",
+                "risk": "中",
+                "symptom": "ドラッグ時 Torn 文字列表示",
+            },
+            {
+                "resource": "timer_manager (timers_, tick_)",
+                "writers": "TaskA (cli) & IRQ",
+                "protection": "cli / sti 保護済",
+                "risk": "低",
+                "symptom": "保護漏れ時のみヒープ破損",
+            },
+            {
+                "resource": "main_queue (std::deque)",
+                "writers": "IRQ (push) & TaskA (pop)",
+                "protection": "cli / sti 保護済",
+                "risk": "低",
+                "symptom": "TaskB が直接触ると即破損",
+            },
+            {
+                "resource": "Newlib sprintf / sbrk",
+                "writers": "TaskA & TaskB (将来new)",
+                "protection": "ローカル str[128] のみ独立",
+                "risk": "中",
+                "symptom": "errno / ヒープ非リエントラント",
+            },
+        ]
+
+    @classmethod
+    def simulate_rmw_lost_updates(cls, pairs: int = 1000) -> dict[str, int]:
+        """Demonstrate classic MOV/ADD/MOV read-modify-write lost updates."""
+        unprotected = 0
+        protected = 0
+        for i in range(pairs):
+            if i % 2 == 0:
+                reg_a = unprotected
+                reg_b = unprotected
+                reg_b += 1
+                unprotected = reg_b
+                reg_a += 1
+                unprotected = reg_a
+            else:
+                unprotected += 1
+                unprotected += 1
+            protected += 2
+        return {
+            "expected_total": pairs * 2,
+            "unprotected_total": unprotected,
+            "lost_updates": pairs * 2 - unprotected,
+            "protected_total": protected,
+        }
+
+    @classmethod
+    def simulate_cli_sti_scenarios(cls) -> list[dict[str, Any]]:
+        """Compare 4 cli/sti critical-section patterns and deadlock risk."""
+        return [
+            {
+                "id": "short_cli_sti",
+                "label": "短区間 cli/sti\n(AddTimer/pop)",
+                "system_frozen": False,
+                "max_if_off_us": 2,
+                "dropped_irqs": 0,
+                "status": "安全 (推奨)",
+            },
+            {
+                "id": "forgotten_sti",
+                "label": "sti 忘れバグ\n(IF=0 残留)",
+                "system_frozen": True,
+                "max_if_off_us": 1_000_000,
+                "dropped_irqs": 100,
+                "status": "永久フリーズ",
+            },
+            {
+                "id": "cli_around_draw",
+                "label": "Draw() 全体\ncli/sti",
+                "system_frozen": False,
+                "max_if_off_us": 500,
+                "dropped_irqs": 120,
+                "status": "割込遅延大",
+            },
+            {
+                "id": "msg_queue_layer",
+                "label": "第15章方式\nkLayer キュー",
+                "system_frozen": False,
+                "max_if_off_us": 1,
+                "dropped_irqs": 0,
+                "status": "最適解",
+            },
+        ]
+
+
+def generate_ch13_10_day13c_quantum_1s_vs_20ms(output_path: Union[str, Path]) -> Path:
+    """Figure 13.10: osbook_day13c 1.0s vs 20ms quantum, cursor aliasing, and latency sweep."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import Patch
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fast = ConcurrentExecutionVerifier.simulate_quantum_comparison(total_ticks=600, quantum_ticks=2)
+    slow = ConcurrentExecutionVerifier.simulate_quantum_comparison(total_ticks=600, quantum_ticks=100)
+    sweep = ConcurrentExecutionVerifier.quantum_sweep()
+
+    fig = plt.figure(figsize=(18.4, 6.7), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.15, 1.05, 1.00], wspace=0.26)
+
+    # Panel A: Execution timeline + Hello Window tick jump
+    ax_a = fig.add_subplot(gs[0, 0])
+    cmap = {"TaskA": "#1565C0", "TaskB": "#2E7D32"}
+    for seg in fast["timeline"]:
+        ax_a.barh(1.05, seg["duration_ms"], left=seg["start_ms"], height=0.38, color=cmap[seg["task"]], edgecolor="none")
+    for seg in slow["timeline"]:
+        ax_a.barh(0.15, seg["duration_ms"], left=seg["start_ms"], height=0.38, color=cmap[seg["task"]], edgecolor="none")
+        if seg["duration_ms"] >= 500:
+            ax_a.text(
+                (seg["start_ms"] + seg["end_ms"]) / 2,
+                0.15,
+                seg["task"],
+                ha="center",
+                va="center",
+                color="#FFFFFF",
+                fontsize=7.3,
+                fontweight="bold",
+            )
+
+    # Secondary overlay showing Hello Window tick jumps on day13c
+    ax_a2 = ax_a.twinx()
+    ax_a2.step(
+        slow["tick_trace_ms"],
+        slow["displayed_ticks"],
+        where="post",
+        color="#D84315",
+        lw=2.0,
+        label="day13c Hello Window tick",
+    )
+    ax_a2.set_ylabel("表示 tick 値 (day13c)", fontsize=8.4, fontweight="bold", color="#D84315")
+    ax_a2.tick_params(axis="y", labelcolor="#D84315", labelsize=7.8)
+    ax_a2.set_ylim(-50, 720)
+
+    ax_a.set_yticks([0.15, 1.05])
+    ax_a.set_yticklabels(["day13c\n(1.0s = 100 ticks)", "day13b / 13d\n(20ms = 2 ticks)"], fontsize=8.2, fontweight="bold")
+    ax_a.set_xlim(0, 6000)
+    ax_a.set_ylim(-0.35, 1.65)
+    ax_a.set_xlabel("経過時間 [ms] (600 ticks = 6.0 秒)", fontsize=8.5, fontweight="bold")
+    ax_a.set_title("A. 切替周期 1.0s vs 20ms と tick 階段ジャンプ", fontsize=10.0, fontweight="bold", color="#1A237E")
+    handles = [
+        Patch(facecolor="#1565C0", label="TaskA (GUI/Event)"),
+        Patch(facecolor="#2E7D32", label="TaskB (Busy Loop)"),
+    ]
+    ax_a.legend(handles=handles, loc="upper left", fontsize=7.1, frameon=True, ncol=2)
+    ax_a.text(
+        3000,
+        1.34,
+        "day13b: 50回/秒で滑らか切替",
+        ha="center",
+        fontsize=6.9,
+        fontweight="bold",
+        color="#0D47A1",
+    )
+    ax_a.text(
+        3000,
+        -0.25,
+        f"day13c: 1回/秒 → 最大 +{slow['max_tick_jump']} ticks ジャンプ!",
+        ha="center",
+        fontsize=6.9,
+        fontweight="bold",
+        color="#B71C1C",
+    )
+
+    # Panel B: 0.5s cursor blinking aliasing under 1.0s quantum
+    ax_b = fig.add_subplot(gs[0, 1])
+    t_fast = [0] + [e["delivered_ms"] for e in fast["cursor_events"]]
+    v_fast = [0] + [1 if e["visible"] else 0 for e in fast["cursor_events"]]
+    t_slow = [0] + [e["delivered_ms"] for e in slow["cursor_events"]]
+    v_slow = [0] + [1 if e["visible"] else 0 for e in slow["cursor_events"]]
+
+    ax_b.step(t_fast, [v + 1.45 for v in v_fast], where="post", lw=2.2, color="#1565C0", label="20ms 周期: 正常な 0.5s 点滅")
+    ax_b.fill_between(t_fast, 1.45, [v + 1.45 for v in v_fast], step="post", color="#90CAF9", alpha=0.35)
+    ax_b.step(t_slow, v_slow, where="post", lw=2.2, color="#C62828", label="1.0s 周期: 二重反転バースト")
+    ax_b.fill_between(t_slow, 0.0, v_slow, step="post", color="#EF9A9A", alpha=0.38)
+
+    # Mark bursts where 2 cursor events fire back-to-back on TaskA wakeup
+    seen_burst_t: set[int] = set()
+    for ev in slow["cursor_events"]:
+        if ev["burst_len"] >= 2 and ev["delivered_ms"] not in seen_burst_t:
+            seen_burst_t.add(ev["delivered_ms"])
+            ax_b.axvline(ev["delivered_ms"], color="#E65100", ls="--", lw=1.0, alpha=0.7)
+            ax_b.annotate(
+                "2回連続反転\n(点滅消失!)",
+                xy=(ev["delivered_ms"], 0.95),
+                xytext=(ev["delivered_ms"] - 100, 1.15),
+                ha="center",
+                fontsize=6.4,
+                fontweight="bold",
+                color="#BF360C",
+            )
+
+    ax_b.set_yticks([0.0, 1.0, 1.45, 2.45])
+    ax_b.set_yticklabels(["OFF", "ON", "OFF", "ON"], fontsize=8.0, fontweight="bold")
+    ax_b.set_xlim(0, 6000)
+    ax_b.set_ylim(-0.22, 2.95)
+    ax_b.set_xlabel("経過時間 [ms]", fontsize=8.5, fontweight="bold")
+    ax_b.set_title("B. 0.5s カーソル点滅のエイリアシング (ストロボ現象)", fontsize=10.0, fontweight="bold", color="#1A237E")
+    ax_b.legend(loc="upper right", fontsize=7.0, frameon=True)
+
+    # Panel C: Quantum length sweep (max latency vs switches/sec)
+    ax_c = fig.add_subplot(gs[0, 2])
+    q_ms = [r["quantum_ms"] for r in sweep]
+    max_lat = [r["max_latency_ms"] for r in sweep]
+    sw_ps = [r["switches_per_sec"] for r in sweep]
+
+    l1 = ax_c.plot(q_ms, max_lat, "o-", color="#C62828", lw=2.3, ms=6.0, label="最大入力遅延 [ms]")
+    ax_c.set_xlabel("タイムクォンタム長 [ms]", fontsize=8.5, fontweight="bold")
+    ax_c.set_ylabel("最大入力遅延 [ms]", fontsize=8.5, fontweight="bold", color="#C62828")
+    ax_c.tick_params(axis="y", labelcolor="#C62828")
+    ax_c.set_xscale("log")
+    ax_c.set_xticks(q_ms)
+    ax_c.set_xticklabels([str(x) for x in q_ms], fontsize=7.7)
+    ax_c.set_ylim(0, 1180)
+
+    ax_c2 = ax_c.twinx()
+    l2 = ax_c2.plot(q_ms, sw_ps, "s--", color="#1565C0", lw=2.0, ms=5.5, label="切替頻度 [回/秒]")
+    ax_c2.set_ylabel("切替頻度 [回/秒]", fontsize=8.5, fontweight="bold", color="#1565C0")
+    ax_c2.tick_params(axis="y", labelcolor="#1565C0")
+    ax_c2.set_ylim(0, 60)
+
+    ax_c.annotate("day13b / 13d\n(20ms 復帰)", xy=(20, 20), xytext=(80, 290),
+                  fontsize=7.0, fontweight="bold", color="#1565C0",
+                  bbox=dict(boxstyle="round,pad=0.20", facecolor="#FFFFFF", edgecolor="#90CAF9", alpha=0.92),
+                  arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.2))
+    ax_c.annotate("day13c\n(検証用 1.0s)", xy=(1000, 1000), xytext=(220, 960),
+                  fontsize=7.0, fontweight="bold", color="#B71C1C",
+                  arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.2))
+    lines = l1 + l2
+    labels = [ln.get_label() for ln in lines]
+    ax_c.legend(lines, labels, loc="center left", fontsize=7.1, frameon=True)
+    ax_c.set_title("C. クォンタム長トレードオフ (Revert の理由)", fontsize=10.0, fontweight="bold", color="#1A237E")
+
+    fig.suptitle(
+        "図 13.10: osbook_day13c (kTimerFreq * 1.0) の切替可視化・カーソル点滅エイリアシング・応答遅延トレードオフ",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.07, right=0.95, top=0.86, bottom=0.12)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_11_shared_backbuffer_tearing_and_cli_sti(output_path: Union[str, Path]) -> Path:
+    """Figure 13.11: Window overlap geometry, back_buffer_ tearing, and protection modes."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.patches import Rectangle as MplRect
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ov_none = ConcurrentExecutionVerifier.simulate_shared_backbuffer_race(120, overlapped=True, protect_mode="none")
+    ov_cli = ConcurrentExecutionVerifier.simulate_shared_backbuffer_race(120, overlapped=True, protect_mode="cli_sti_draw")
+    ov_msg = ConcurrentExecutionVerifier.simulate_shared_backbuffer_race(120, overlapped=True, protect_mode="layer_msg_queue")
+
+    fig = plt.figure(figsize=(18.4, 6.7), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.12, 1.15, 1.05], wspace=0.25)
+
+    # Panel A: Window geometry (default 40px gap vs drag +80px overlap)
+    ax_g = fig.add_subplot(gs[0, 0])
+    ax_g.set_xlim(60, 540)
+    ax_g.set_ylim(290, 55)  # top-down screen coords
+    ax_g.set_facecolor("#EEF5FB")
+    ax_g.grid(True, alpha=0.25)
+
+    # Default TaskB Window
+    ax_g.add_patch(MplRect((100, 100), 160, 52, facecolor="#C8E6C9", edgecolor="#2E7D32", lw=2.0))
+    ax_g.text(180, 126, "TaskB Window\n(100, 100) 160×52", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#1B5E20")
+
+    # Dragged TaskB Window (+80 px, drawn slightly lower for visual clarity)
+    ax_g.add_patch(MplRect((180, 162), 160, 52, facecolor="#A5D6A7", edgecolor="#1B5E20", lw=1.8, ls="--", alpha=0.88))
+    ax_g.text(260, 188, "ドラッグ後 +80px\n(180, 100) [Y方向ずらし表示]", ha="center", va="center", fontsize=6.4, fontweight="bold", color="#1B5E20")
+
+    # Hello Window
+    ax_g.add_patch(MplRect((300, 100), 160, 52, facecolor="#BBDEFB", edgecolor="#1565C0", lw=2.0))
+    ax_g.text(380, 126, "Hello Window\n(300, 100) 160×52", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#0D47A1")
+
+    # Overlap region highlight
+    ax_g.add_patch(MplRect((300, 100), 40, 52, facecolor="#EF5350", edgecolor="#B71C1C", lw=1.6, alpha=0.45, hatch="///"))
+    ax_g.annotate("重複 40×52 px\n(dx ≥ 41px で競合!)", xy=(320, 100), xytext=(335, 70),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#B71C1C",
+                  arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.2))
+
+    # Gap arrow (40 px)
+    ax_g.annotate("", xy=(300, 146), xytext=(260, 146), arrowprops=dict(arrowstyle="<->", color="#E65100", lw=1.6))
+    ax_g.text(280, 138, "40px", ha="center", va="bottom", fontsize=6.8, fontweight="bold", color="#E65100")
+
+    # Text Box Test
+    ax_g.add_patch(MplRect((350, 200), 160, 52, facecolor="#E1BEE7", edgecolor="#6A1B9A", lw=1.8))
+    ax_g.text(430, 226, "Text Box Test\n(350, 200) 160×52", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#4A148C")
+
+    ax_g.set_xlabel("X [px]", fontsize=8.4, fontweight="bold")
+    ax_g.set_ylabel("Y [px] (画面下向き正)", fontsize=8.4, fontweight="bold")
+    ax_g.set_title("A. 実ウィンドウ配置とドラッグ重複競合の境界", fontsize=10.0, fontweight="bold", color="#1A237E")
+
+    # Panel B: 3-up visual comparison of shared mutable back_buffer_ output
+    gs_b = gs[0, 1].subgridspec(3, 1, hspace=0.48)
+    samples = [
+        ("正常フレーム (非競合 / 単独描画)", ov_msg["sample_clean_frame"], "#1B5E20"),
+        ("破壊フレーム (day13c 非保護 Draw 中に割込切替!)", ov_none["sample_torn_frame"], "#B71C1C"),
+        ("保護後フレーム (第15章 kLayer メッセージ集約)", ov_msg["sample_clean_frame"], "#0D47A1"),
+    ]
+    for i, (label, img, color) in enumerate(samples):
+        ax_s = fig.add_subplot(gs_b[i, 0])
+        ax_s.imshow(img, aspect="auto")
+        ax_s.set_title(label, fontsize=8.2, fontweight="bold", color=color, pad=3)
+        ax_s.set_xticks([])
+        ax_s.set_yticks([0, 10, 19])
+        ax_s.tick_params(axis="y", labelsize=6.5)
+        if i == 1:
+            ax_s.axhline(9.5, color="#FFEB3B", ls="--", lw=1.4)
+            ax_s.text(20, 4.5, "TaskA が上書き (青)", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#FFFFFF")
+            ax_s.text(20, 14.5, "TaskB 再開後半 (緑)", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#FFFFFF")
+
+    # Panel C: Quantified metrics across 3 protection strategies
+    ax_c = fig.add_subplot(gs[0, 2])
+    modes = ["非保護\n(day13c)", "Draw全体\ncli/sti", "kLayer\nキュー (15章)"]
+    x = np.arange(len(modes))
+    width = 0.26
+
+    torn_pct = [ov_none["torn_rate_pct"], ov_cli["torn_rate_pct"], ov_msg["torn_rate_pct"]]
+    if_off = [ov_none["max_if_off_us"] / 5.0, ov_cli["max_if_off_us"] / 5.0, ov_msg["max_if_off_us"] / 5.0]  # scale to 0..100 (500us=100)
+    dropped = [ov_none["dropped_xhci_irqs"], ov_cli["dropped_xhci_irqs"], ov_msg["dropped_xhci_irqs"]]
+
+    b1 = ax_c.bar(x - width, torn_pct, width, color="#C62828", label="画面破壊率 [%]")
+    b2 = ax_c.bar(x, if_off, width, color="#EF6C00", label="IF=0 保持 [×5 μs]")
+    b3 = ax_c.bar(x + width, dropped, width, color="#6A1B9A", label="xHCI 遅延/欠落 [回]")
+
+    for bars, fmt, raw_vals in (
+        (b1, "{:.1f}%", torn_pct),
+        (b2, "{:.0f}μs", [ov_none["max_if_off_us"], ov_cli["max_if_off_us"], ov_msg["max_if_off_us"]]),
+        (b3, "{:d}", dropped),
+    ):
+        for bar, rv in zip(bars, raw_vals):
+            ax_c.text(
+                bar.get_x() + bar.get_width() / 2,
+                bar.get_height() + 2.5,
+                fmt.format(rv),
+                ha="center",
+                va="bottom",
+                fontsize=6.5,
+                fontweight="bold",
+            )
+
+    ax_c.set_xticks(x)
+    ax_c.set_xticklabels(modes, fontsize=8.0, fontweight="bold")
+    ax_c.set_ylim(0, 142)
+    ax_c.set_ylabel("指標値 (120 フレーム実験)", fontsize=8.4, fontweight="bold")
+    ax_c.legend(loc="upper right", fontsize=7.0, frameon=True)
+    ax_c.set_title("C. 3方式の定量比較 (破壊率 vs 割込遅延)", fontsize=10.0, fontweight="bold", color="#1A237E")
+
+    fig.suptitle(
+        "図 13.11: 共有 mutable LayerManager::back_buffer_ によるティアリング再現と保護方式の比較",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.05, right=0.98, top=0.86, bottom=0.11)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch13_12_day13c_resource_audit_and_framebuffer(output_path: Union[str, Path]) -> Path:
+    """Figure 13.12: Faithful day13c framebuffer, resource risk audit, and RMW lost update."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    audit = ConcurrentExecutionVerifier.get_shared_resource_audit()
+    rmw = ConcurrentExecutionVerifier.simulate_rmw_lost_updates(pairs=1000)
+
+    fig = plt.figure(figsize=(18.4, 6.7), dpi=300)
+    gs = GridSpec(1, 3, width_ratios=[1.12, 1.24, 0.90], wspace=0.22)
+
+    # Panel A: Faithful osbook_day13c framebuffer snapshot
+    ax_fb = fig.add_subplot(gs[0, 0])
+    fb = FrameBufferSimulator(width=640, height=400)
+    fb.fill_rectangle(0, 0, 640, 372, (0, 78, 152))
+    fb.fill_rectangle(0, 372, 640, 28, (198, 198, 198))
+    fb.fill_rectangle(0, 372, 640, 2, (255, 255, 255))
+    fb.fill_rectangle(4, 376, 80, 20, (132, 132, 132))
+    fb.fill_rectangle(10, 12, 260, 44, (0, 45, 92))
+    for wx, wy, title_bg in ((300, 100, (0, 0, 128)), (350, 200, (0, 0, 128)), (100, 100, (27, 94, 32))):
+        fb.fill_rectangle(wx, wy, 160, 52, (198, 198, 198))
+        fb.fill_rectangle(wx + 2, wy + 2, 156, 18, title_bg)
+        fb.fill_rectangle(wx, wy, 160, 1, (255, 255, 255))
+        fb.fill_rectangle(wx, wy, 1, 52, (255, 255, 255))
+        fb.fill_rectangle(wx, wy + 51, 160, 1, (64, 64, 64))
+        fb.fill_rectangle(wx + 159, wy, 1, 52, (64, 64, 64))
+    fb.fill_rectangle(358, 224, 144, 22, (255, 255, 255))
+    fb.fill_rectangle(358, 224, 144, 2, (132, 132, 132))
+    fb.fill_rectangle(358, 224, 2, 22, (132, 132, 132))
+
+    ax_fb.imshow(fb.buffer)
+    ax_fb.text(18, 25, "Welcome to MikanOS!", fontsize=6.6, color="#FFFFFF", family="monospace", va="center")
+    ax_fb.text(18, 42, "TaskB: task_id=1, data=43", fontsize=6.6, color="#A5D6A7", family="monospace", fontweight="bold", va="center")
+    ax_fb.text(308, 111, "Hello Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(380, 136, "0000000400", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(358, 211, "Text Box Test", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(430, 236, "1s slice|", fontsize=8.0, color="#000000", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(108, 111, "TaskB Window", fontsize=7.0, color="#FFFFFF", fontweight="bold", va="center")
+    ax_fb.text(180, 136, "0002418902", fontsize=8.0, color="#1B5E20", family="monospace", fontweight="bold", ha="center", va="center")
+    ax_fb.text(180, 184, "1.0秒ごとに\n高速更新 ↔ 停止!", ha="center", va="center", fontsize=6.6, color="#FFFFFF", fontweight="bold",
+               bbox=dict(boxstyle="round,pad=0.22", facecolor="#1B5E20", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.text(380, 74, "tick が +100 ずつ\n階段ジャンプ", ha="center", va="center", fontsize=6.6, color="#FFFFFF", fontweight="bold",
+               bbox=dict(boxstyle="round,pad=0.20", facecolor="#D84315", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.text(430, 286, "カーソル 0.5s 点滅が\n1.0s 停止中に 2回滞留", ha="center", va="center", fontsize=6.6, color="#FFFFFF", fontweight="bold",
+               bbox=dict(boxstyle="round,pad=0.20", facecolor="#6A1B9A", edgecolor="#FFFFFF", lw=0.8))
+    ax_fb.set_title("A. osbook_day13c 画面再現 (t ≈ 4.0 秒)", fontsize=10.0, fontweight="bold", color="#1A237E")
+    ax_fb.set_xlabel("X [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_ylabel("Y [px]", fontsize=8.2, fontweight="bold")
+    ax_fb.set_xticks([0, 160, 320, 480, 640])
+    ax_fb.set_yticks([0, 100, 200, 300, 400])
+
+    # Panel B: Shared resource risk audit table rendered cleanly
+    ax_tbl = fig.add_subplot(gs[0, 1])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("B. osbook_day13c 共有リソース競合監査マトリクス", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+
+    col_labels = ["共有リソース", "現在の保護", "リスク", "顕在化する症状"]
+    cell_text = [[r["resource"], r["protection"], r["risk"], r["symptom"]] for r in audit]
+    risk_colors = {
+        "高": "#FFCDD2",
+        "中〜高": "#FFE0B2",
+        "中": "#FFF9C4",
+        "低": "#C8E6C9",
+    }
+    cell_colors = []
+    for r in audit:
+        bg = risk_colors[r["risk"]]
+        cell_colors.append(["#FFFFFF", "#F8FAFC", bg, "#FFFFFF"])
+
+    tbl = ax_tbl.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        cellColours=cell_colors,
+        colWidths=[0.28, 0.29, 0.09, 0.34],
+        loc="center",
+        cellLoc="left",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.9)
+    tbl.scale(1.0, 2.15)
+    for (row, col), cell in tbl.get_celld().items():
+        if row == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", ha="center")
+        elif col == 2:
+            cell.set_text_props(fontweight="bold", ha="center")
+
+    ax_tbl.text(
+        0.5,
+        0.06,
+        "次へのロードマップ:\n"
+        "13.5 TaskManager (3タスク以上) → 14章 Sleep/優先度 → 15章 kLayer メッセージ描画集約",
+        transform=ax_tbl.transAxes,
+        ha="center",
+        va="center",
+        fontsize=7.3,
+        fontweight="bold",
+        color="#0D47A1",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#E3F2FD", edgecolor="#1565C0"),
+    )
+
+    # Panel C: Non-atomic Read-Modify-Write lost update bar chart
+    ax_r = fig.add_subplot(gs[0, 2])
+    cats = ["理論値\n(期待合計)", "非保護 RMW\n(MOV/ADD/MOV)", "cli/sti\n保護済"]
+    vals = [rmw["expected_total"], rmw["unprotected_total"], rmw["protected_total"]]
+    colors = ["#455A64", "#C62828", "#2E7D32"]
+    bars = ax_r.bar(cats, vals, color=colors, width=0.58)
+    for bar, v in zip(bars, vals):
+        ax_r.text(bar.get_x() + bar.get_width() / 2, v + 45, f"{v:,}", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+    ax_r.annotate(
+        f"−{rmw['lost_updates']} 回消失!\n(−25.0%)",
+        xy=(1, rmw["unprotected_total"] + 125),
+        xytext=(1.0, 2240),
+        ha="center",
+        fontsize=7.4,
+        fontweight="bold",
+        color="#B71C1C",
+        arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.2),
+    )
+    ax_r.set_ylim(0, 2550)
+    ax_r.set_ylabel("共有カウンタ最終値 (1,000 ペア)", fontsize=8.4, fontweight="bold")
+    ax_r.set_title("C. 非原子的 RMW ロストアップデート", fontsize=10.0, fontweight="bold", color="#1A237E")
+    ax_r.tick_params(axis="x", labelsize=7.7)
+
+    fig.suptitle(
+        "図 13.12: osbook_day13c 画面再現・共有リソース監査マトリクス・非原子的更新の検証",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.86, bottom=0.11)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+

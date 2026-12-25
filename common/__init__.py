@@ -766,6 +766,11 @@ from common.os_sim import (
     generate_ch13_07_preemptive_timer_irq_architecture,
     generate_ch13_08_nested_interrupt_stack_and_if_lifecycle,
     generate_ch13_09_day13b_preemptive_timeline_and_framebuffer,
+    Day13cDiffCatalog,
+    ConcurrentExecutionVerifier,
+    generate_ch13_10_day13c_quantum_1s_vs_20ms,
+    generate_ch13_11_shared_backbuffer_tearing_and_cli_sti,
+    generate_ch13_12_day13c_resource_audit_and_framebuffer,
 )
 
 __all__ = [
@@ -1534,4 +1539,9 @@ __all__ = [
     "generate_ch13_07_preemptive_timer_irq_architecture",
     "generate_ch13_08_nested_interrupt_stack_and_if_lifecycle",
     "generate_ch13_09_day13b_preemptive_timeline_and_framebuffer",
+    "Day13cDiffCatalog",
+    "ConcurrentExecutionVerifier",
+    "generate_ch13_10_day13c_quantum_1s_vs_20ms",
+    "generate_ch13_11_shared_backbuffer_tearing_and_cli_sti",
+    "generate_ch13_12_day13c_resource_audit_and_framebuffer",
 ]
