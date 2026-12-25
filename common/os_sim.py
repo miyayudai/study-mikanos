@@ -51922,3 +51922,763 @@ def generate_ch12_18_day12f_cursor_framebuffer_sim(
 plot_fig12_16_cursor_geometry_and_max_chars_17 = generate_ch12_16_cursor_geometry_and_max_chars_17
 plot_fig12_17_timer_blink_drift_and_cli_sti = generate_ch12_17_timer_blink_drift_and_cli_sti
 plot_fig12_18_day12f_cursor_framebuffer_sim = generate_ch12_18_day12f_cursor_framebuffer_sim
+
+
+# =============================================================================
+# Chapter 12 Comprehensive Exercises (12.1 - 12.6, osbook_day12a - day12f)
+# =============================================================================
+
+class Chapter12Quiz:
+    """Comprehensive 12-question quiz engine covering Sections 12.1 to 12.6 (2 Qs each)."""
+
+    def __init__(self) -> None:
+        self.questions: list[QuizQuestion] = [
+            QuizQuestion(
+                question_id=1,
+                section="12.1",
+                topic="RSDP → XSDT → FADT 連鎖・36B DescriptionHeader と FACP 署名",
+                question=(
+                    "12.1節 (`osbook_day12a`) の `acpi::DescriptionHeader`（36B）および `FADT` 探索において、"
+                    "ヘッダ署名検証と FADT の識別署名として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`signature[4]` は NUL 終端を持たないため `strncmp(signature, expected_signature, 4) == 0` で比較し、"
+                        "FADT は歴史的経緯から `\"FADT\"` ではなく **`\"FACP\"`** を署名に持つ"
+                    ),
+                    (
+                        "`signature[4]` は常に NUL 終端を持つため `strcmp(signature, \"FADT\") == 0` で探索できる"
+                    ),
+                    (
+                        "FADT は UEFI `ConfigurationTable` から `gEfiFadtGuid` で直接取得するため `XSDT` 走査は不要である"
+                    ),
+                    (
+                        "`DescriptionHeader::IsValid()` は先頭 20 バイトだけを加算してチェックサム検証する"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "ACPI 共通ヘッダ `DescriptionHeader` (36B) の `signature[4]` は 4 文字固定長で NUL 終端を持たないため "
+                    "`strncmp(..., 4)` を使い、`length` バイト全体の `uint8_t` 剰余和が 0 か検証します。"
+                    "また FADT の署名は ACPI 1.0 時代の歴史的呼称（Fixed ACPI Table）に由来する `\"FACP\"` です。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=2,
+                section="12.1",
+                topic="XSDT 非整列 +36B アクセス (std::memcpy) と 276B FADT レイアウト",
+                question=(
+                    "12.1節 (`osbook_day12a`) で `XSDT::operator[](i)` が `uint64_t` エントリを読む際の注意点と、"
+                    "276 バイト `FADT` の主要フィールド配置として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`&header + 1` は先頭から **+36 バイト**（`36 % 8 == 4` で 8 バイト非整列）になるため、"
+                        "UBSan/厳密アライメント対策としては `std::memcpy` で 64bit アドレスを読み出すべきであり、"
+                        "`FADT` では **`pm_tmr_blk` が `+76`、`flags`（Bit 8 = `TMR_VAL_EXT`）が `+112`** に配置される"
+                    ),
+                    (
+                        "`&header + 1` は常に 8 バイト境界に揃うため、どんな環境でもパディングは一切発生しない"
+                    ),
+                    (
+                        "`XSDT::Count()` は `header.length / 8` で計算でき、ヘッダ長 36 バイトを引く必要はない"
+                    ),
+                    (
+                        "`flags` の Bit 8 (`TMR_VAL_EXT`) が `0` のとき ACPI PM タイマは 32 ビット、`1` のとき 24 ビットである"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`XSDT` は 36B `DescriptionHeader` 直後に 8B 物理アドレス配列が並ぶため、`Count() = (header.length - sizeof(header)) / sizeof(uint64_t)` "
+                    "かつ先頭エントリは `+36`（`36 % 8 == 4`）の非整列位置にあります。また `FADT` (276B) では `pm_tmr_blk` (+76) が PMIO ポート、"
+                    "`flags` (+112) の Bit 8 `TMR_VAL_EXT` が `0` なら 24bit カウンタ、`1` なら 32bit 拡張カウンタを示します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=3,
+                section="12.2",
+                topic="ACPI PM タイマ 3.579545 MHz と 24/32bit ラップアラウンド待機",
+                question=(
+                    "12.2節 (`osbook_day12b`) の `acpi::WaitMilliseconds(unsigned long msec)` で、"
+                    "24 ビット PM タイマ（約 4.687 秒で一周）の桁あふれ（Wrap-around）を正しく扱う方法はどれか？"
+                ),
+                options=[
+                    (
+                        "`uint64_t end = start + kPMTimerFreq * msec / 1000;` と 64bit で目標値を計算し、"
+                        "`!pm_timer_32bit` なら `end &= 0x00ffffffu;` でマスクする。"
+                        "`end < start` のときは「①`while (start <= IoIn32(pm_tmr_blk))` で一周待ち → ②`while (IoIn32(pm_tmr_blk) < end)`」の 2 段階で待機する"
+                    ),
+                    (
+                        "`end &= 0x00ffffffu;` は不要であり、`while (IoIn32(pm_tmr_blk) < end)` の 1 ループだけで 24bit ラップアラウンドも無限待ちにならない"
+                    ),
+                    (
+                        "`kPMTimerFreq * msec` は `uint32_t` で計算しても `msec = 1200` 以上でオーバーフローしない"
+                    ),
+                    (
+                        "24 ビット PM タイマは 100 ミリ秒ごとに自動で 0 にリセットされるハードウェア仕様である"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "24bit PM タイマ (`0x000000`〜`0xFFFFFF`) は `3,579,545 Hz` のため約 4.687 秒で 0 に戻ります。"
+                    "マスク忘れは永久ループ、ラップ時の `end < start` ガード忘れは即座に抜ける早抜けバグを引き起こすため、"
+                    "64bit 演算＋`0x00ffffffu` マスク＋2段階 `while` 待機が不可欠です（32bit 拡張時は約 1,199.9 秒周期）。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=4,
+                section="12.2",
+                topic="InitializeLAPICTimer() 100ms 較正と 100 Hz 正規化",
+                question=(
+                    "12.2節 (`osbook_day12b`) の `InitializeLAPICTimer()` が行う較正手順と正規化結果として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`lvt_timer = 0x00010000`（Masked One-shot）・`initial_count = 0xffffffff` で開始し、"
+                        "`acpi::WaitMilliseconds(100)` 後に `elapsed = 0xffffffff - current_count` を取得する。"
+                        "`lapic_timer_freq = static_cast<unsigned long>(elapsed) * 10;` と 64bit 拡張計算し、"
+                        "`initial_count = lapic_timer_freq / kTimerFreq`（`kTimerFreq = 100`）で全環境 **100 Hz（10ms/tick）** に正規化する"
+                    ),
+                    (
+                        "100ms 間の経過カウントを 10 で割れば 1 秒あたりの周波数 `lapic_timer_freq` が求まる"
+                    ),
+                    (
+                        "較正後は 24 MHz 環境と 1 GHz 環境で `initial_count` が全く同じ数値になる"
+                    ),
+                    (
+                        "`WaitMilliseconds(100)` 中もタイマ割り込みを有効（Unmasked）にしておく必要がある"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "100ms（0.1秒）間の LAPIC ダウンカウンタ減少量 `elapsed` を 10 倍すると 1 秒あたりの周波数になります。"
+                    "これを `kTimerFreq = 100` で割って `initial_count` に設定すれば、バス周波数が 24 MHz でも 1 GHz でも"
+                    "（41.7 倍差があっても）誤差約 `-1.4 ppm` の精密な 100 Hz（10ms/tick）タイマが得られます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=5,
+                section="12.3",
+                topic="USB HID Boot Protocol 8B レポートとスロットシフト耐性エッジ検出",
+                question=(
+                    "12.3節 (`osbook_day12c`) の USB HID キーボード（Boot Protocol: `Class=3, SubClass=1, Protocol=1`）と"
+                    "`HIDKeyboardDriver::OnDataReceived()` の挙動として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "入力レポートは固定 **8 バイト**（Byte 0: Modifier, Byte 1: Reserved, Bytes 2..7: 同時押し最大 6 キー `6KRO`）。"
+                        "直前レポート `prev_buf` 内に現在のキーコードが存在するかを線形検索（`std::find`）することで、"
+                        "先に押したキーを離してスロット位置が左へずれても誤った再押下イベントを出さない"
+                    ),
+                    (
+                        "前回と今回の同一インデックス `buf[i] != prev_buf[i]` を比較すれば、スロットシフト時でも誤発火は一切起きない"
+                    ),
+                    (
+                        "USB キーボードは 1 回のレポートで任意の ASCII 文字コードを直接ホストへ送信する"
+                    ),
+                    (
+                        "7 キー以上同時押しすると常に 6 バイトがゼロクリアされ、`0x01` (`ErrorRollOver`) は絶対に出ない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "HID Boot Protocol では最大 6 キー（6KRO）が Bytes 2..7 に詰められ、7 キー以上同時押し時は全スロットが `0x01` (`ErrorRollOver`) になります。"
+                    "インデックス比較では他のキーが離された際の左詰めで既存キーが新規押下に誤認されるため、"
+                    "`std::find` による集合差分（エッジ検出）が必須です。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=6,
+                section="12.3",
+                topic="keycode_map[256] (71キー)・Message::kKeyPush と初期化順序",
+                question=(
+                    "12.3節 (`osbook_day12c`) における `keycode_map[256]` の変換仕様、"
+                    "`Message::kKeyPush`、および `InitializeKeyboard(*main_queue)` の制約として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`keycode_map[256]` は **71 キー** を非ゼロ ASCII に写像し（`0x29` Escape と `0x2A` Backspace がともに `'\\b'` `0x08`）、"
+                        "`Message` 共用体は **24 バイト**（`alignof=8`）を維持する。"
+                        "また USB 割り込みが起きる前に `InitializeKeyboard(*main_queue)` でオブザーバ登録しておく必要がある"
+                    ),
+                    (
+                        "`Message::kKeyPush` を追加したことで `sizeof(Message)` は 24 バイトから 32 バイトに膨張した"
+                    ),
+                    (
+                        "`0x29` (Escape) は `0x1B` (`'\\x1b'`) に変換され、`0x2A` (Backspace) とは別扱いである"
+                    ),
+                    (
+                        "`InitializeKeyboard` は `usb::xhci::Initialize()` の直前ではなく必ずイベントループ完了後に呼び出す"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`day12c` の `keycode_map[256]` は英小文字・数字・記号・制御キー計 71 件を写像し、当時の仕様として `0x29` (Escape) も `0x2A` (Backspace) と同じ `'\\b'` (`0x08`) に割り当てられています。"
+                    "`arg.keyboard` は既存の `arg.timer` (16B) より小さいため、`sizeof(Message) == 24` のまま拡張されます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=7,
+                section="12.4",
+                topic="prev_buf.begin() + 2 修正による Byte 0 衝突バグの根治",
+                question=(
+                    "12.4節 (`osbook_day12d`) で `HIDKeyboardDriver::OnDataReceived()` の `std::find` 開始位置を"
+                    "`prev_buf.begin()` から **`prev_buf.begin() + 2`** へ修正した理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "Byte 0（Modifier ビットマスク）を誤ってキーコード配列として検索すると、"
+                        "例えば **`RShift` (`0x20`) 保持中の `'3'` (`0x20` → `'#'`)** や **`LAlt` (`0x04`) + `'a'` (`0x04`)** が"
+                        "「既に押下済み」と誤認されて握りつぶされるため、データ領域先頭の `+2` から検索する必要がある"
+                    ),
+                    (
+                        "Byte 0 と Byte 1 には常に `0xFF` が格納されているため、パフォーマンス向上のためだけにスキップした"
+                    ),
+                    (
+                        "`+2` ではなく `+1` にして Byte 1（Reserved）だけ除外すれば `RShift + '3'` の衝突は完全に防げる"
+                    ),
+                    (
+                        "修正後は `prev_buf` の最後の 2 バイト（Bytes 6..7）が検索対象から外れる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`day12c` の `std::find(prev_buf.begin(), ...)` は Byte 0 の Modifier ビットマスク値と"
+                    "Bytes 2..7 の Usage ID を混同していました。その結果、`LAlt(0x04)+'a'(0x04)`・`LGUI(0x08)+'e'(0x08)`・"
+                    "`RCtrl(0x10)+'m'(0x10)`・`RShift(0x20)+'3'(0x20)` が完全にドロップされていましたが、"
+                    "`prev_buf.begin() + 2` への修正で全 4 衝突が根治されます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=8,
+                section="12.4",
+                topic="8ビットマスク・keycode_map_shifted[256] と Message 24B 不変拡張",
+                question=(
+                    "12.4節 (`osbook_day12d`) のモディファイア判定、`keycode_map_shifted[256]`、および `Message` 拡張として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "Shift 押下判定は左右 Shift の OR マスク **`(modifier & (kLShiftBitMask | kRShiftBitMask)) != 0`（`0x22`）** で行い、"
+                        "`keycode_map_shifted[256]` は通常表から **48 キー**（英字26・数字10・記号12）が変化し **23 キー** は不変である。"
+                        "`arg.keyboard` に `uint8_t modifier;` を追加しても `sizeof(Message)` は **24 バイト不変** かつ `main.cpp` は無修正互換である"
+                    ),
+                    (
+                        "左 Shift のビットマスクは `0x01`、右 Shift は `0x10` なので `(modifier & 0x11) != 0` で判定する"
+                    ),
+                    (
+                        "`uint8_t modifier;` の追加で `sizeof(Message)` が 25 バイトになり、`main.cpp` の大規模書き換えが必要になった"
+                    ),
+                    (
+                        "Shift を押すと `keycode_map_shifted[256]` の全 71 キーすべてが別の文字に変化する"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "HID Boot Protocol の Byte 0 は bit0=`LCtrl(0x01)`, bit1=`LShift(0x02)`, bit2=`LAlt(0x04)`, bit3=`LGUI(0x08)`, "
+                    "bit4=`RCtrl(0x10)`, bit5=`RShift(0x20)`, bit6=`RAlt(0x40)`, bit7=`RGUI(0x80)` です。"
+                    "`keyboard.cpp` で Shift 変換後の `ascii` を `Message` へ詰めるため、`main.cpp` を 1 行も変えずに大文字・記号入力が可能になります。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=9,
+                section="12.5",
+                topic="constexpr ToColor 昇格と凹み 3D ベベル DrawTextbox 幾何",
+                question=(
+                    "12.5節 (`osbook_day12e`) での `ToColor(uint32_t)` 公開と `DrawTextbox()` の立体ベベル設計として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`ToColor` は `constexpr` 付きで `kernel/graphics.hpp` へ昇格させて ODR 違反を防ぎ、"
+                        "`DrawTextbox(writer, pos, size)` は白背景 (`0xffffff`) の上・左を暗色 (`0x848484`)、"
+                        "`pos + {0, size.y}` / `pos + {size.x, 0}` の下・右を **`0xc6c6c6`** とする**凹み 3D ベベル**で描画する"
+                    ),
+                    (
+                        "`ToColor` を非 `inline` 関数として `graphics.hpp` に置けば複数 `.cpp` から include してもリンクエラーにならない"
+                    ),
+                    (
+                        "`DrawTextbox` はウィンドウタイトルバーと同じ凸型ベベル（左上白・右下灰）で描画される"
+                    ),
+                    (
+                        "テキストボックスの内部背景色はデスクトップと同じ青色 (`#004e98`) で塗られる"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "C++ では `constexpr` 関数は暗黙的に `inline` 属性を持つためヘッダに定義しても ODR 違反になりません。"
+                    "`DrawTextbox` は `pos+{1,1}`・`size-{2,2}` を白 (`0xffffff`) で塗り、上・左を `0x848484`、"
+                    "`pos+{0,size.y}`・`pos+{size.x,0}` の下・右を `0xc6c6c6` で囲む凹み表現です。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=10,
+                section="12.5",
+                topic="InitializeTextWindow() と InputTextWindow(char) 制御ロジック",
+                question=(
+                    "12.5節 (`osbook_day12e`) のテキストボックスウィンドウ（`160×52` `\"Text Box Test\"`）と"
+                    "`InputTextWindow(char c)` の動作として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "テキストボックスは `{4, 24}`, `{152, 24}` に配置され、`InputTextWindow` は `c == '\\b'` で直前文字を白矩形で消去し、"
+                        "`c >= ' '` かつ文字数上限内（`day12e` 時点では `max_chars = 18`）でのみ描画して `Draw(text_window_layer_id)` で部分再描画する。"
+                        "なお `1ceef4e` で未使用になった `text_window_value[18]` 仮配列が削除された"
+                    ),
+                    (
+                        "改行 `\\n` や NUL 文字 `\\0` も `c >= ' '` 条件を通過してそのまま 8×16 グリフとして描画される"
+                    ),
+                    (
+                        "`InputTextWindow` は 1 文字打鍵するたびにデスクトップ背景を含む全画面を再描画する"
+                    ),
+                    (
+                        "`text_window_index` は文字数上限に達しても増え続け、ウィンドウ右端を超えても自動で止まらない"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`day12e` では `max_chars = (160 - 16) / 8 = 18` 文字分の幅を持ち（`12.6` でカーソル用に 1 枠減って 17 になる）、"
+                    "制御文字は `c >= ' '` (`0x20`) ガードで除外されます。`Draw(text_window_layer_id)` は変更レイヤのみを再合成します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=11,
+                section="12.6",
+                topic="DrawTextCursor 幾何 ({8+8*i,29}, {7,15}) と max_chars=17 境界",
+                question=(
+                    "12.6節 (`osbook_day12f`) の `DrawTextCursor(bool visible)` の描画設計と "
+                    "`max_chars` 変更理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "カーソルは **`{8 + 8*i, 29}`・サイズ `{7, 15}`** の非 XOR 矩形（`visible ? 0x000000 : 0xffffff`）で描画され、"
+                        "`y=29` を含む高さ 15px により白背景との調和を保ちつつ XOR 残像・同期破綻を防ぐ。"
+                        "またカーソル 1 枠を常に収めるため `max_chars` を **`(Width - 16) / 8 - 1 = 17`** へ縮小した（`18` だと右枠を破壊する）"
+                    ),
+                    (
+                        "カーソルは XOR 反転で描画されるため、非同期打鍵で `textbox_cursor_visible` がズレると文字が永久に化ける"
+                    ),
+                    (
+                        "`max_chars` は `12.5` と同じ `18` のままでよく、18 文字入力後のカーソルも白枠内に完全に収まる"
+                    ),
+                    (
+                        "文字入力時にカーソルを消さなくても、次の 0.5 秒タイマで古い位置のカーソルが自動消去される"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`WriteAscii` が `{8+8*i, 30}` (`8×16`) であるのに対し、`DrawTextCursor` は `{8+8*i, 29}` (`7×15`) で黒/白を直接上書きします。"
+                    "XOR でないため仮に状態がズレても 0.5 秒以内に収束しますが、入力時には移動前に `DrawTextCursor(false)` で消すことで残像（Ghosting）を防ぎます。"
+                    "`18` 枠目 (`x=8+8*18=152`) にカーソルを描くと右端ベベル枠（`x=154..155`）を壊すため `max_chars=17` が必須です。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=12,
+                section="12.6",
+                topic="0.5秒ゼロドリフト点滅タイマと cli/sti による TimerManager 保護",
+                question=(
+                    "12.6節 (`osbook_day12f`, `7c1d20c`・`d4cc19f`) におけるカーソル点滅タイマ登録と "
+                    "`cli` / `sti` 保護の理由として正しいものはどれか？"
+                ),
+                options=[
+                    (
+                        "`kTimerFreq = 100` Hz 下で `kTextboxCursorTimer = 1`, `kTimer05Sec = 50`（0.5秒）を使い、"
+                        "`msg.arg.timer.timeout + kTimer05Sec` で再登録して位相ドリフトをゼロに抑える。"
+                        "さらに `main_queue` 以外から呼ぶ **`timer_manager->AddTimer(...)` は割り込みハンドラ `Tick()` と `std::priority_queue` を共有するため、`cli`/`sti` で保護する**（`d4cc19f`）"
+                    ),
+                    (
+                        "`timer_manager->AddTimer(...)` は読み取り専用操作なので、割り込みハンドラの `Tick()` と同時実行されても競合は起きない"
+                    ),
+                    (
+                        "`CurrentTick() + kTimer05Sec` で再登録した方が、処理遅延が重なった際の累積ドリフトを完全に防げる"
+                    ),
+                    (
+                        "`cli` で割り込みを禁止した後は二度と `sti` を呼ばないのが MikanOS の流儀である"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`std::priority_queue<Timer>`（内部 `std::vector`）はメインループ側の `AddTimer`（`push`＋動的再確保の可能性あり）と"
+                    "タイマ割り込みハンドラ側の `Tick()`（`top`/`pop`）から同時アクセスされます。"
+                    "そのため `d4cc19f` で `AddTimer` 呼び出しの前後を `cli` / `sti` で囲み、データ競合・ヒープ破損を根絶しました。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[int, int]) -> dict[str, Any]:
+        """Evaluate submitted answers and return score, percentage, and section-wise mastery rates."""
+        return _evaluate_chapter_quiz(self.questions, user_answers)
+
+
+class Chapter12TheoryValidator:
+    """Validation helper for Chapter 12 (ACPI FADT, PM Timer, USB HID Keyboard, Modifiers, Textbox & Cursor)."""
+
+    @staticmethod
+    def validate_acpi_fadt_and_xsdt(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 36B DescriptionHeader, XSDT +36B unaligned layout, and 276B FADT (12.1)."""
+        errors: list[str] = []
+        if data.get("header_size") != DescriptionHeaderLayoutAnalyzer.HEADER_SIZE:
+            errors.append(f"DescriptionHeaderサイズ: 期待値=36, 入力値={data.get('header_size')}")
+        if data.get("fadt_size") != FADTLayoutAnalyzer.TOTAL_SIZE:
+            errors.append(f"FADTサイズ: 期待値=276, 入力値={data.get('fadt_size')}")
+        if data.get("fadt_signature") != b"FACP":
+            errors.append(f"FADT署名: 期待値=b'FACP', 入力値={data.get('fadt_signature')!r}")
+        if data.get("pm_tmr_blk_offset") != FADTLayoutAnalyzer.OFFSET_PM_TMR_BLK:
+            errors.append(f"pm_tmr_blkオフセット: 期待値=76, 入力値={data.get('pm_tmr_blk_offset')}")
+        if data.get("flags_offset") != FADTLayoutAnalyzer.OFFSET_FLAGS:
+            errors.append(f"flagsオフセット: 期待値=112, 入力値={data.get('flags_offset')}")
+        if data.get("tmr_val_ext_bit") != FADTLayoutAnalyzer.TMR_VAL_EXT_BIT:
+            errors.append(f"TMR_VAL_EXTビット位置: 期待値=8, 入力値={data.get('tmr_val_ext_bit')}")
+        if data.get("xsdt_first_entry_offset") != DescriptionHeaderLayoutAnalyzer.XSDT_FIRST_ENTRY_OFFSET:
+            errors.append(f"XSDT先頭エントリオフセット: 期待値=36, 入力値={data.get('xsdt_first_entry_offset')}")
+        if data.get("xsdt_unaligned_mod8") != 4:
+            errors.append(f"XSDT先頭エントリ%8: 期待値=4 (非整列), 入力値={data.get('xsdt_unaligned_mod8')}")
+        if data.get("day12a_boot_ok") is not True:
+            errors.append("MikanOSDay12aSim の boot_ok が True である必要があります")
+
+        if not errors:
+            return True, "正解！12.1 36B DescriptionHeader・XSDT非整列+36B・276B FADT ('FACP', +76/+112) を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_pm_timer_and_lapic_calibration(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 3.579545MHz PM timer, 24/32bit wrap wait, and 100Hz LAPIC normalization (12.2)."""
+        q100 = PMTimerHardwareSim.quantization_metrics(100)
+        errors: list[str] = []
+        if data.get("pm_timer_freq_hz") != PMTimerHardwareSim.ACPI_PM_FREQ_HZ:
+            errors.append(f"kPMTimerFreq: 期待値=3579545, 入力値={data.get('pm_timer_freq_hz')}")
+        if data.get("ticks_100ms") != q100["int_ticks"]:
+            errors.append(f"100msあたりPMティック: 期待値={q100['int_ticks']}, 入力値={data.get('ticks_100ms')}")
+        wrap24 = data.get("wrap_24bit_s")
+        if wrap24 is None or abs(wrap24 - 4.68696887453573) > 1e-3:
+            errors.append(f"24bitラップ周期(s): 期待値≈4.687, 入力値={wrap24}")
+        if data.get("wrap_test_passed") is not True:
+            errors.append("24bitラップ境界での WaitMilliseconds が wrapped=True で完走している必要があります")
+        if data.get("k_timer_freq") != LAPICCalibratorSim.K_TIMER_FREQ:
+            errors.append(f"kTimerFreq: 期待値=100, 入力値={data.get('k_timer_freq')}")
+        if data.get("env_ratio_before") is None or abs(data.get("env_ratio_before") - (1000 / 24)) > 0.2:
+            errors.append(f"較正前環境差倍率 (1GHz/24MHz): 期待値≈41.67, 入力値={data.get('env_ratio_before')}")
+        max_err = data.get("max_tick_ms_after_error")
+        if max_err is None or max_err > 0.01:
+            errors.append(f"較正後の全環境10ms誤差は 0.01ms 未満であるべきです (入力値={max_err})")
+
+        if not errors:
+            return True, "正解！12.2 3.579545MHz PMIO・24bitラップ2段階待機・41.7x環境差の100Hz正規化を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_hid_keyboard_and_message(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate USB HID Boot Protocol 8B report, 71-key map, slot-shift diff, and 24B Message (12.3)."""
+        errors: list[str] = []
+        if data.get("boot_report_bytes") != HidBootKeyboardReport.PACKET_SIZE:
+            errors.append(f"HID Bootレポート長: 期待値=8, 入力値={data.get('boot_report_bytes')}")
+        if data.get("mapped_count") != HidKeycodeMapper.mapped_count():
+            errors.append(f"keycode_map非ゼロ件数: 期待値=71, 入力値={data.get('mapped_count')}")
+        if data.get("esc_ascii") != 0x08 or data.get("bs_ascii") != 0x08:
+            errors.append(f"day12c 0x29(Esc)/0x2A(BS) ASCII値: 期待値=(0x08, 0x08), 入力値=({data.get('esc_ascii')}, {data.get('bs_ascii')})")
+        if data.get("sizeof_message") != KeyMessageLayoutAnalyzer.SIZEOF_MESSAGE:
+            errors.append(f"sizeof(Message): 期待値=24, 入力値={data.get('sizeof_message')}")
+        if data.get("alignof_message") != KeyMessageLayoutAnalyzer.ALIGNOF_MESSAGE:
+            errors.append(f"alignof(Message): 期待値=8, 入力値={data.get('alignof_message')}")
+        if data.get("slot_shift_false_presses") != 0:
+            errors.append(f"スロットシフト誤押下数: 期待値=0, 入力値={data.get('slot_shift_false_presses')}")
+        if data.get("rollover_error_detected") is not True:
+            errors.append("7キー同時押しの ErrorRollOver(0x01) 検出が True である必要があります")
+
+        if not errors:
+            return True, "正解！12.3 HID Boot 8B(6KRO)・71キー写像・スロットシフト耐性・24B Message を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_modifier_keys_and_collision_fix(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate begin()+2 collision fix, 8-bit modifier masks, shifted map, and 24B layout (12.4)."""
+        diff = ShiftedKeycodeMapper.diff_summary()
+        errors: list[str] = []
+        if data.get("shift_mask") != ModifierBitMaskCatalog.SHIFT_MASK:
+            errors.append(f"Shiftマスク (L|R): 期待値=0x22 (34), 入力値={data.get('shift_mask')}")
+        if data.get("changed_count") != diff["changed_count"]:
+            errors.append(f"keycode_map_shifted変化数: 期待値={diff['changed_count']}, 入力値={data.get('changed_count')}")
+        if data.get("invariant_count") != diff["invariant_nonzero_count"]:
+            errors.append(f"keycode_map_shifted不変数: 期待値={diff['invariant_nonzero_count']}, 入力値={data.get('invariant_count')}")
+        if data.get("buggy_dropped_collisions") != 4:
+            errors.append(f"修正前begin()で落ちる衝突数: 期待値=4 (LAlt+a,LGUI+e,RCtrl+m,RShift+3), 入力値={data.get('buggy_dropped_collisions')}")
+        if data.get("fixed_dropped_collisions") != 0:
+            errors.append(f"修正後begin()+2で落ちる衝突数: 期待値=0, 入力値={data.get('fixed_dropped_collisions')}")
+        if data.get("sizeof_message") != ModifierMessageLayoutAnalyzer.SIZEOF_MESSAGE:
+            errors.append(f"sizeof(Message): 期待値=24 (不変), 入力値={data.get('sizeof_message')}")
+        if data.get("rshift_3_char") != "#":
+            errors.append(f"RShift+'3'変換結果: 期待値='#', 入力値={data.get('rshift_3_char')!r}")
+
+        if not errors:
+            return True, "正解！12.4 begin()+2 衝突4件根治・Shiftマスク0x22・48キー変化/23不変・24B不変拡張を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_textbox_bevel_and_input_fsm(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate constexpr ToColor, DrawTextbox bevel geometry, and InputTextWindow FSM (12.5)."""
+        errors: list[str] = []
+        if data.get("to_color_848484") != (0x84, 0x84, 0x84):
+            errors.append(f"ToColor(0x848484): 期待値=(132,132,132), 入力値={data.get('to_color_848484')}")
+        if data.get("window_size") != (TextboxWindowSim.WIN_W, TextboxWindowSim.WIN_H):
+            errors.append(f"ウィンドウサイズ: 期待値=(160, 52), 入力値={data.get('window_size')}")
+        if data.get("textbox_pos") != TextboxWindowSim.TEXTBOX_POS:
+            errors.append(f"textbox pos: 期待値=(4, 24), 入力値={data.get('textbox_pos')}")
+        if data.get("textbox_size") != TextboxWindowSim.TEXTBOX_SIZE:
+            errors.append(f"textbox size: 期待値=(152, 24), 入力値={data.get('textbox_size')}")
+        if data.get("max_chars_day12e") != 18:
+            errors.append(f"day12e max_chars: 期待値=18, 入力値={data.get('max_chars_day12e')}")
+        if data.get("ctrl_char_ignored") is not True:
+            errors.append("制御文字 (c < ' ') の描画スキップ検証が True である必要があります")
+        if data.get("bs_erased_white") is not True:
+            errors.append("'\\b' による白塗り消去検証が True である必要があります")
+        if data.get("final_text") != "Hi!":
+            errors.append(f"テスト打鍵後のテキスト: 期待値='Hi!', 入力値={data.get('final_text')!r}")
+
+        if not errors:
+            return True, "正解！12.5 constexpr ToColor・凹み3Dベベル・160x52 TextBox・InputTextWindow FSM を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_cursor_geometry_blink_and_cli_sti(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate DrawTextCursor geometry, max_chars=17, 0.5s zero-drift blink, and cli/sti (12.6)."""
+        errors: list[str] = []
+        if data.get("cursor_rect_0") != (8, 29, 7, 15):
+            errors.append(f"slot=0 カーソル矩形: 期待値=(8, 29, 7, 15), 入力値={data.get('cursor_rect_0')}")
+        if data.get("max_chars_day12f") != 17:
+            errors.append(f"day12f max_chars: 期待値=17, 入力値={data.get('max_chars_day12f')}")
+        if data.get("cursor_timer_id") != MikanOSDay12fSim.K_TEXTBOX_CURSOR_TIMER:
+            errors.append(f"kTextboxCursorTimer: 期待値=1, 入力値={data.get('cursor_timer_id')}")
+        if data.get("half_period_ticks") != MikanOSDay12fSim.K_TIMER_05SEC:
+            errors.append(f"kTimer05Sec: 期待値=50, 入力値={data.get('half_period_ticks')}")
+        if data.get("zero_drift_ticks") != 0:
+            errors.append(f"ゼロドリフト再登録時の累積誤差: 期待値=0, 入力値={data.get('zero_drift_ticks')}")
+        if data.get("naive_drift_ticks", 0) <= 0:
+            errors.append("ナイーブ再登録では正の累積ドリフトが観測される必要があります")
+        if data.get("cli_sti_protected") is not True:
+            errors.append("cli/sti 保護時の競合回避検証が True である必要があります")
+        if data.get("ghosting_detected_when_omitted") is not True:
+            errors.append("消去省略Fault時の残像検出が True である必要があります")
+
+        if not errors:
+            return True, "正解！12.6 カーソル{8+8*i,29}{7,15}・max_chars=17・0.5sゼロドリフト・cli/sti保護を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+
+def plot_chapter12_exercises_summary(
+    output_path: Path | str = "12/result/fig12_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 12 comprehensive exercises curriculum & ACPI/HID/GUI summary (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_plot_style()
+    fig, axes = plt.subplots(2, 2, figsize=(15.6, 10.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第12章 キー入力 — 総合演習問題カリキュラム & ACPI較正・USB HID・テキストボックス検証マップ\n"
+        "(Chapter 12 Comprehensive Exercises: FADT, PM Timer, HID Keyboard, Modifiers, Textbox & Blinking Cursor)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.98,
+    )
+
+    # Panel 1 (Top-Left): 第12章 6節の技術スタック構造
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第12章 キー入力・基準時計・GUI入力 6大技術ステージ", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("12.1 FADT を探す (day12a)", "36B DescHdr・XSDT非整列+36B・276B FADT 'FACP' (+76/+112)", "#FCE4EC", "#AD1457"),
+        ("12.2 ACPI PMタイマ較正 (day12b)", "3.579545MHz PMIO・24/32bitラップ待機・100Hz正規化", "#FFF3E0", "#E65100"),
+        ("12.3 USBキーボード (day12c)", "HID Boot 8B 6KRO・スロットシフト差分・71キー写像・24B Msg", "#E3F2FD", "#1565C0"),
+        ("12.4 モディファイアキー (day12d)", "begin()+2衝突根治・8bitマスク(0x22)・48キー変化・互換拡張", "#E8F5E9", "#2E7D32"),
+        ("12.5 テキストボックス (day12e)", "constexpr ToColor・凹み3Dベベル・160x52・InputTextWindow FSM", "#F3E5F5", "#6A1B9A"),
+        ("12.6 点滅カーソル (day12f)", "{8+8*i,29} {7,15}・max_chars=17・0.5sゼロドリフト・cli/sti", "#E0F7FA", "#00695C"),
+    ]
+    y_pos = 0.89
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.052), 0.95, 0.118,
+            boxstyle="round,pad=0.010", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.024, title, fontsize=8.4, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.026, desc, fontsize=7.3, color="#263238")
+        y_pos -= 0.160
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): 総合演習・自動検証スコープ配分
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 第12章 総合演習・自動検証スコープ配分 (全12問 + C++20)", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "12.1 FADT/XSDT\n(2問)",
+        "12.2 PMタイマ較正\n(2問)",
+        "12.3 USB HID\n(2問)",
+        "12.4 Modifier\n(2問)",
+        "12.5 TextBox\n(2問)",
+        "12.6 点滅カーソル\n(2問)",
+    ]
+    weights = [2, 2, 2, 2, 2, 2]
+    colors = ["#C2185B", "#F57C00", "#1976D2", "#2E7D32", "#7B1FA2", "#00796B"]
+    wedges, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.1f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.69,
+        labeldistance=1.14,
+        textprops=dict(fontsize=8.2, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.52, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+        at.set_fontsize(7.6)
+    ax2.text(0, 0, "Chapter 12\n6 Sections\n12 Quiz Qs", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): E2E 統合データフロー
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. ACPI較正 → USB HID入力 → TextBox点滅カーソル E2Eフロー", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    stages = [
+        ("1. RSDP → XSDT → FADT", "DescHdr/SumBytes検証 & std::memcpy → pm_tmr_blk, TMR_VAL_EXT", "#FCE4EC", "#AD1457"),
+        ("2. ACPI PM → LAPIC 較正", "WaitMilliseconds(100) (24/32bitラップ保護) → kTimerFreq=100 Hz", "#FFF3E0", "#E65100"),
+        ("3. USB HID Boot (8B 6KRO)", "prev_buf.begin()+2差分 → Shift(0x22)変換 → Message::kKeyPush(24B)", "#E3F2FD", "#1565C0"),
+        ("4. InputTextWindow FSM", "160x52凹みベベル・max_chars=17・'\\b'白消去・DrawTextCursor(false/true)", "#F3E5F5", "#6A1B9A"),
+        ("5. 0.5s タイマ & cli/sti", "kTimer05Sec=50 ゼロドリフト再登録・AddTimer データ競合保護", "#E0F7FA", "#00695C"),
+    ]
+    for idx, (name, detail, bg, border) in enumerate(stages):
+        y = 0.89 - idx * 0.195
+        box = FancyBboxPatch(
+            (0.03, y - 0.055), 0.94, 0.125,
+            boxstyle="round,pad=0.012", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax3.add_patch(box)
+        ax3.text(0.055, y + 0.025, name, fontsize=8.5, fontweight="bold", color=border)
+        ax3.text(0.055, y - 0.026, detail, fontsize=7.3, color="#37474F")
+        if idx < len(stages) - 1:
+            next_y_top = (0.89 - (idx + 1) * 0.195) + 0.07 + 0.012
+            curr_y_bot = (y - 0.055) - 0.012
+            ax3.annotate(
+                "", xy=(0.5, next_y_top), xytext=(0.5, curr_y_bot),
+                arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.6),
+            )
+    ax3.set_xlim(0, 1.0)
+    ax3.set_ylim(0, 1.0)
+    ax3.axis("off")
+
+    # Panel 4 (Bottom-Right): 12.2 較正前後の環境間 tick 周期収束
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. ACPI PM 較正による 1 tick 周期正規化 (day12a → day12b, 対数軸)", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    envs = MikanOSDay12bSim.compare_environments()
+    labels = ["24 MHz\n(Core Crystal)", "100 MHz\n(Legacy FSB)", "250 MHz\n(Server)", "1.0 GHz\n(QEMU)"]
+    before_ms = [e["day12a_tick_ms"] for e in envs]
+    after_ms = [e["day12b_tick_ms"] for e in envs]
+
+    x = np.arange(len(labels))
+    w = 0.36
+    b1 = ax4.bar(x - w / 2, before_ms, width=w, color="#EF5350", edgecolor="#37474F", lw=1.0, label="day12a 固定カウント (最大41.7x差)")
+    b2 = ax4.bar(x + w / 2, after_ms, width=w, color="#26A69A", edgecolor="#37474F", lw=1.0, label="day12b PM較正後 (100Hz = 10ms)")
+    ax4.set_yscale("log")
+    ax4.axhline(10.0, color="#1565C0", linestyle="--", lw=1.2, label="目標周期 10.0 ms")
+    ax4.set_xticks(x)
+    ax4.set_xticklabels(labels, fontsize=8.4, fontweight="bold")
+    ax4.set_ylabel("1 tick 実時間周期 [ms] (log scale)", fontsize=8.8, fontweight="bold")
+    ax4.set_ylim(5, 1600)
+    for bar, val in zip(b1, before_ms):
+        ax4.text(bar.get_x() + bar.get_width() / 2, val * 1.12, f"{val:.1f}", ha="center", va="bottom", fontsize=7.5, fontweight="bold", color="#B71C1C")
+    for bar, val in zip(b2, after_ms):
+        ax4.text(bar.get_x() + bar.get_width() / 2, val * 1.12, f"{val:.2f}", ha="center", va="bottom", fontsize=7.4, fontweight="bold", color="#004D40")
+    ax4.legend(loc="upper right", fontsize=7.7, framealpha=0.92)
+    ax4.grid(True, linestyle="--", alpha=0.45, axis="y")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path
+
+
+def plot_chapter12_mastery_radar(
+    output_path: Path | str = "12/result/fig12_ex2_ch12_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 12 6-axis section-wise mastery radar chart (12.1 to 12.6, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rates = mastery_rates if mastery_rates is not None else {f"12.{i}": 100.0 for i in range(1, 7)}
+
+    setup_plot_style()
+
+    sections = ["12.1", "12.2", "12.3", "12.4", "12.5", "12.6"]
+    labels = [
+        "12.1 FADT探索\n(XSDT非整列・FACP)",
+        "12.2 PMタイマ較正\n(ラップ・100Hz正規化)",
+        "12.3 USB HID\n(8B 6KRO・71キー)",
+        "12.4 Modifier\n(begin()+2・48変化)",
+        "12.5 TextBox\n(凹みベベル・FSM)",
+        "12.6 点滅カーソル\n(max17・cli/sti)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(9.8, 8.9), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#00796B", linewidth=2.5, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#26A69A", alpha=0.30)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 105)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 115, lbl,
+            fontsize=9.1, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(r_label_angle, r + 3, f"{r}%", color="#607D8B", fontsize=8.0, ha="center", va="center")
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第12章 キー入力 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13,
+        fontweight="bold",
+        color=title_color,
+        y=0.98,
+    )
+
+    plt.tight_layout(rect=[0.02, 0.02, 0.98, 0.86])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return output_path

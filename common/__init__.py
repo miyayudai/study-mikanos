@@ -745,6 +745,10 @@ from common.os_sim import (
     plot_fig12_17_timer_blink_drift_and_cli_sti,
     generate_ch12_18_day12f_cursor_framebuffer_sim,
     plot_fig12_18_day12f_cursor_framebuffer_sim,
+    Chapter12Quiz,
+    Chapter12TheoryValidator,
+    plot_chapter12_exercises_summary,
+    plot_chapter12_mastery_radar,
 )
 
 __all__ = [
@@ -1492,4 +1496,8 @@ __all__ = [
     "plot_fig12_17_timer_blink_drift_and_cli_sti",
     "generate_ch12_18_day12f_cursor_framebuffer_sim",
     "plot_fig12_18_day12f_cursor_framebuffer_sim",
+    "Chapter12Quiz",
+    "Chapter12TheoryValidator",
+    "plot_chapter12_exercises_summary",
+    "plot_chapter12_mastery_radar",
 ]

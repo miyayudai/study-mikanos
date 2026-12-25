@@ -315,6 +315,9 @@ add_test(NAME test_ch12_textbox COMMAND ch12_textbox)
 add_executable(ch12_cursor src/ch12/os_chapter12_cursor.cpp)
 add_test(NAME test_ch12_cursor COMMAND ch12_cursor)
 
+add_executable(ch12_os_chapter12_exercises src/ch12/os_chapter12_exercises.cpp)
+add_test(NAME test_ch12_os_chapter12_exercises COMMAND ch12_os_chapter12_exercises --test)
+
 
 
 

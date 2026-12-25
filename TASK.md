@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第12章 12.6 カーソル (`osbook_day12f`) (`12/12.6_Blinking_Text_Cursor_with_Timer.ipynb`) (Issue #100)
+- **直前完了タスク**: 第12章 演習問題 (`12/12_Exercises.ipynb`) (Issue #101)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -32,7 +32,7 @@
 | **第9章** | 重ね合わせ処理 | 7 | `day09a`–`09e` | `new`演算子とヒープ、`Layer`と`LayerManager`、TSC時間計測と差分描画最適化 | あり | 完了 (8/8) |
 | **第10章** | ウィンドウ | 7 | `day10a`–`10g` | ウィンドウ描画、ダブルバッファリング（`ShadowBuffer`）によるチラつき解消、ドラッグ移動 | あり | 完了 (8/8) |
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
-| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 進行中 (6/7) |
+| **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 未着手 (0/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 未着手 (0/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **99 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **100 / 228 ユニット完了** |
 
 ---
 
@@ -279,7 +279,8 @@
   - `osbook_day12d` → `osbook_day12e` 全7ファイル差分 (`+80 / -29`、実コード `+68 / -11`・タグ整理 `-18 / +12`)、`ToColor(uint32_t)` の `kernel/graphics.hpp` 昇格と `constexpr` ODR 回避、`DrawTextbox(writer, pos, size)` の凹み 3D ベベル (`0x848484` / `0xc6c6c6` / `0xffffff`) と `{0, size.y}` / `{size.x, 0}` 1px 境界幾何、`InitializeTextWindow()` (`160×52` `"Text Box Test"`, `{350, 200}`, `SetDraggable(true)`, 左右 3px パディング対称)、`InputTextWindow(char)` (`max_chars=18`, `'\b'` 白塗り消去, `c >= ' '` 制御文字ガード, `1ceef4e` `text_window_value[18]` 削除, `Draw(text_window_layer_id)` 部分再描画) を C++20 (`static_assert` 28件・ASan/UBSan)・Python・300 DPI 図版 3 枚で検証完了
 - [x] **12.6 カーソル (`osbook_day12f`)** (`12/12.6_Blinking_Text_Cursor_with_Timer.ipynb`) (Issue #100)
   - `osbook_day12e` → `osbook_day12f` 3コミット（`cb8a4b2`, `7c1d20c`, `d4cc19f`）・3ファイル差分 (`+36 / -13`, 実コード `+28 / -1`)、`DrawTextCursor(bool)` (`{8+8*i, 29}`, `{7, 15}`, 非XOR黒/白描画と `y=29` 1pxはみ出し残像防止)、`max_chars=(Width-16)/8-1=17` 境界と `18` 枠破壊Fault、0.5秒周期 `kTextboxCursorTimer=1`/`kTimer05Sec=50` ゼロドリフト再登録 (`msg.arg.timer.timeout + kTimer05Sec`)、`textbox_cursor_visible` 非同期状態の無害性、`cli`/`sti` による `TimerManager::AddTimer` 競合保護を C++20 検証ソース (`static_assert`・CMake登録)・Python・300 DPI 図版 3 枚で検証完了（※ホスト `g++`/ASan/UBSan/`cmake` 実行コマンドは権限プロンプトのタイムアウトにより未実行）
-- [ ] **第12章 演習問題** (`12/12_Exercises.ipynb`)
+- [x] **第12章 演習問題** (`12/12_Exercises.ipynb`) (Issue #101)
+  - 第12章全6節（`osbook_day12a`〜`12f`）総合演習：36B `DescriptionHeader`・XSDT非整列+36B (`std::memcpy`)・276B `FADT` `'FACP'`、3.579545MHz PMタイマ24/32bitラップ2段階待機と4環境100Hz正規化、USB HID Boot 8B 6KRO・スロットシフト耐性・71キー写像・24B `Message`、`prev_buf.begin()+2` 衝突4件根治・8bitマスク・48キー変化、`constexpr ToColor`・凹み3Dベベル `DrawTextbox`・`InputTextWindow` FSM、`DrawTextCursor` `{8+8*i,29}` `{7,15}`・`max_chars=17`・0.5sゼロドリフト・`cli`/`sti` 保護、E2E統合、C++20/ASan/UBSan検証、12問自己採点テスト・6軸レーダーチャート
 
 ### 第13章 マルチタスク(1) (`13/`)
 - [ ] **13.1 マルチタスクとコンテキスト** (`13/13.1_Multitasking_and_CPU_Context.ipynb`)
