@@ -785,6 +785,11 @@ from common.os_sim import (
     generate_ch14_01_run_queue_and_sleep_wakeup,
     generate_ch14_02_double_pop_bug_vs_fix,
     generate_ch14_03_sleep_timeline_cpu_and_fb,
+    Day14bDiffCatalog,
+    PerTaskEventQueueSimulator,
+    generate_ch14_04_per_task_event_queue_arch,
+    generate_ch14_05_lost_wakeup_and_init_order,
+    generate_ch14_06_event_driven_sleep_timeline,
 )
 
 __all__ = [
@@ -1572,4 +1577,9 @@ __all__ = [
     "generate_ch14_01_run_queue_and_sleep_wakeup",
     "generate_ch14_02_double_pop_bug_vs_fix",
     "generate_ch14_03_sleep_timeline_cpu_and_fb",
+    "Day14bDiffCatalog",
+    "PerTaskEventQueueSimulator",
+    "generate_ch14_04_per_task_event_queue_arch",
+    "generate_ch14_05_lost_wakeup_and_init_order",
+    "generate_ch14_06_event_driven_sleep_timeline",
 ]

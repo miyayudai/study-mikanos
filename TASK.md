@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第14章 14.1 スリープしてみる (`14/14.1_Task_Sleep_and_Run_Queue.ipynb`) (Issue #108)
+- **直前完了タスク**: 第14章 14.2 イベントが来たら起床する (`14/14.2_Per_Task_Event_Queue_and_Wakeup.ipynb`) (Issue #109)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -34,7 +34,7 @@
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
-| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (1/6) |
+| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (2/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **107 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **108 / 228 ユニット完了** |
 
 ---
 
@@ -299,8 +299,8 @@
 ### 第14章 マルチタスク(2) (`14/`)
 - [x] **14.1 スリープしてみる (`osbook_day14a`)** (`14/14.1_Task_Sleep_and_Run_Queue.ipynb`) (Issue #108)
   - `osbook_day13d` → `osbook_day14a` 全5コミット（`216e3e2`, `e790ec9`, `4a22c5f`, `fae3c5d`, `591b74c`）・4ファイル差分 (`+108 / -33`, 正味 `+75`)、`tasks_` 所有プールと `running_` (`std::deque<Task*>`) 分離、`Error::kNoSuchTask` (22)、`Task::ID()`/`Sleep()`/`Wakeup()` Fluent Interface (`Task&`)、`SwitchTask(bool current_sleep = false)`、`Sleep` 3分岐・`Wakeup` 冪等性、`e790ec9` 先頭スリープ・ダブルポップバグ vs `4a22c5f` 修正 (`N=1..4`)、`fae3c5d` `taskb_id` 動的取得、4タスク 80ms→3タスク 60ms / TaskB 25%→0% / HLT 50%→66.7%、6大落とし穴監査を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（警告ゼロ）・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全 11 セル実行エラーゼロ・`pytest`（`tests/test_ch14_task_sleep.py` 5/5 & 関連26/26パス）で完了
-- [ ] **14.2 イベントが来たら起床する (`osbook_day14b`)** (`14/14.2_Per_Task_Event_Queue_and_Wakeup.ipynb`)
-  - タスク固有のイベントキュー（`msgs_`）と `SendMessage` による自動ウェイクアップ機構
+- [x] **14.2 イベントが来たら起床する (`osbook_day14b`)** (`14/14.2_Per_Task_Event_Queue_and_Wakeup.ipynb`) (Issue #109)
+  - `osbook_day14a` → `osbook_day14b` 全6コミット（`fb32b7a`, `cc6d2fd`, `ffe05c3`, `f43c13b`, `9a850e6`, `69c48c9`）・9ファイル差分 (`+93 / -62`, 正味 `+31`)、グローバル `::main_queue = new std::deque<Message>(32)` 廃止（起動時偽 `kInterruptXHCI` `32→0` 件解消）とタスク固有 `Task::msgs_{}` (`std::deque<Message>{}`)、`Task::SendMessage(msg)` (`push_back` + 自動 `Wakeup()` 冪等性) / `ReceiveMessage()` (`std::optional<Message>`)、`TaskManager::SendMessage(id, msg)` (`Error::kNoSuchTask`) / `CurrentTask()`、3 通知元（`IntHandlerXHCI` / `HIDKeyboardDriver` ステートレスラムダ / `TimerManager::Tick`）の `SendMessage(1, ...)` 統一と初期化シグネチャ簡素化、`cli`〜`ReceiveMessage()`〜`main_task.Sleep()`〜復帰後 `sti` による Lost Wakeup 防止と `hlt` 不要化、初期化順序 4 コミット進化（`f43c13b` xHCI 後置 / `69c48c9` 冗長 `sti` 削除）、500 ms 25 スロット比較（Main 無駄ポーリング `7→0`, TaskB `6→9`, HLT `12→16`）と 6 大落とし穴監査を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（警告ゼロ・LP64 `sizeof(Message)==24` 検証）・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全 11 セル実行エラーゼロ・`pytest`（`tests/test_ch14_per_task_event_queue.py` 5/5 & Ch14 全 10/10 パス）で完了
 - [ ] **14.3 性能測定** (`14/14.3_Benchmarking_Task_Sleep_Efficiency.ipynb`)
   - ビジーループ時とスリープ導入時のカウンタ性能比較検証
 - [ ] **14.4 タスクに優先度を付ける (`osbook_day14c`)** (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`)

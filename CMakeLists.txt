@@ -340,6 +340,9 @@ add_test(NAME test_ch13_os_chapter13_exercises COMMAND ch13_os_chapter13_exercis
 add_executable(ch14_task_sleep src/ch14/os_chapter14_task_sleep.cpp)
 add_test(NAME test_ch14_task_sleep COMMAND ch14_task_sleep)
 
+add_executable(ch14_per_task_event_queue src/ch14/os_chapter14_per_task_event_queue.cpp)
+add_test(NAME test_ch14_per_task_event_queue COMMAND ch14_per_task_event_queue)
+
 
 
 

@@ -57756,3 +57756,816 @@ def generate_ch14_03_sleep_timeline_cpu_and_fb(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+
+# =============================================================================
+# Chapter 14.2: Per-Task Event Queue and Automatic Wakeup (osbook_day14b)
+# =============================================================================
+
+
+class Day14bDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day14a -> osbook_day14b."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day14a"
+    TAG_TO: ClassVar[str] = "osbook_day14b"
+
+    COMMITS: ClassVar[list[dict[str, Any]]] = [
+        {
+            "hash": "fb32b7a",
+            "date": "2019-09-13",
+            "message": "remove review tags",
+            "summary": "書籍レビュー用 `#@@range_begin/end` コメントを一旦整理",
+        },
+        {
+            "hash": "cc6d2fd",
+            "date": "2019-09-13",
+            "message": "wakeup on message reception",
+            "added": 70,
+            "deleted": 39,
+            "summary": "グローバル `main_queue` を廃止し、`Task::msgs_` / `SendMessage` / `ReceiveMessage` / `CurrentTask` を導入。3 つの通知元を `task_manager->SendMessage(1, ...)` に統一",
+        },
+        {
+            "hash": "ffe05c3",
+            "date": "2019-09-13",
+            "message": "add review tags",
+            "summary": "第14.2節の引用範囲 `#@@range_begin/end` を再配置",
+        },
+        {
+            "hash": "f43c13b",
+            "date": "2019-10-08",
+            "message": "initialize xhci after task system initialization",
+            "added": 4,
+            "deleted": 4,
+            "summary": "`task_manager == nullptr` による xHCI 割り込み時の NULL 参照クラッシュを防ぐため、`usb::xhci::Initialize()` / `InitializeKeyboard()` / `InitializeMouse()` を `InitializeTask()` の直後へ移動",
+        },
+        {
+            "hash": "9a850e6",
+            "date": "2019-10-08",
+            "message": "initialize xhci after sti",
+            "added": 1,
+            "deleted": 2,
+            "summary": "`__asm__(\"sti\")` を `usb::xhci::Initialize()` の前へ移動",
+        },
+        {
+            "hash": "69c48c9",
+            "date": "2019-10-09",
+            "message": "sti isn't necessary",
+            "added": 0,
+            "deleted": 1,
+            "summary": "`InitializeTask()` の末尾で既に `__asm__(\"sti\")` を実行しているため、冗長な `sti` を削除",
+        },
+    ]
+
+    FILES: ClassVar[list[dict[str, Any]]] = [
+        {
+            "path": "kernel/interrupt.cpp",
+            "additions": 7,
+            "deletions": 6,
+            "role": "`IntHandlerXHCI` が `task_manager->SendMessage(1, ...)` を呼ぶよう変更、`msg_queue` 引数廃止",
+        },
+        {
+            "path": "kernel/interrupt.hpp",
+            "additions": 1,
+            "deletions": 1,
+            "role": "`InitializeInterrupt()` のシグネチャ簡素化",
+        },
+        {
+            "path": "kernel/keyboard.cpp",
+            "additions": 4,
+            "deletions": 3,
+            "role": "`HIDKeyboardDriver::default_observer` ラムダから `msg_queue` 捕捉を削除し `SendMessage(1, msg)` 化",
+        },
+        {
+            "path": "kernel/keyboard.hpp",
+            "additions": 1,
+            "deletions": 1,
+            "role": "`InitializeKeyboard()` のシグネチャ簡素化",
+        },
+        {
+            "path": "kernel/main.cpp",
+            "additions": 24,
+            "deletions": 26,
+            "role": "`main_queue` 廃止、`main_task = CurrentTask()`、`ReceiveMessage()`→`Sleep()`、`usb::xhci::Initialize()` 後置",
+        },
+        {
+            "path": "kernel/task.cpp",
+            "additions": 39,
+            "deletions": 15,
+            "role": "`Task::SendMessage` / `ReceiveMessage`、`TaskManager::SendMessage` / `CurrentTask` 実装",
+        },
+        {
+            "path": "kernel/task.hpp",
+            "additions": 9,
+            "deletions": 2,
+            "role": "`<optional>`・`message.hpp` 追加、`Task::msgs_` と 4 メソッド宣言追加",
+        },
+        {
+            "path": "kernel/timer.cpp",
+            "additions": 6,
+            "deletions": 5,
+            "role": "`TimerManager::Tick()` が `task_manager->SendMessage(1, m)` を呼ぶよう変更、`msg_queue_` 廃止",
+        },
+        {
+            "path": "kernel/timer.hpp",
+            "additions": 2,
+            "deletions": 3,
+            "role": "`InitializeLAPICTimer()` / `TimerManager()` 簡素化、`msg_queue_` 参照メンバ削除",
+        },
+    ]
+
+    @classmethod
+    def totals(cls) -> dict[str, int]:
+        """Return compare totals across osbook_day14a...osbook_day14b."""
+        added = sum(f["additions"] for f in cls.FILES)
+        deleted = sum(f["deletions"] for f in cls.FILES)
+        return {
+            "files": len(cls.FILES),
+            "added": added,
+            "deleted": deleted,
+            "net": added - deleted,
+        }
+
+
+class PerTaskEventQueueSimulator:
+    """Faithful host simulation of osbook_day14b per-task msgs_, SendMessage, ReceiveMessage, and wakeup."""
+
+    QUANTUM_MS: ClassVar[int] = 20
+    TIMER_FREQ_HZ: ClassVar[int] = 100
+    CURSOR_TIMEOUT_TICK: ClassVar[int] = 50
+    PHANTOM_DEQUE_32_COUNT: ClassVar[int] = 32
+
+    def __init__(self) -> None:
+        self.tasks: dict[int, dict[str, Any]] = {}
+        self.latest_id: int = 0
+        self.running: list[int] = []
+        self.if_enabled: bool = False
+        self.task_initialized: bool = False
+        self.null_task_mgr_faults: int = 0
+        self.empty_queue_faults: int = 0
+        self.lost_wakeups: int = 0
+
+        # Task #1 (Main) created in TaskManager ctor and pushed into running_
+        main_task = self.new_task(name="Main", func="KernelMainNewStack", data=0)
+        self.running.append(main_task["id"])
+        self.task_initialized = True
+        self.if_enabled = True
+
+    def new_task(
+        self,
+        name: str = "",
+        func: str = "TaskFunc",
+        data: int = 0,
+        is_idle: bool = False,
+    ) -> dict[str, Any]:
+        """Allocate a new Task with an EMPTY per-task deque (msgs_ = [])."""
+        self.latest_id += 1
+        tid = self.latest_id
+        task = {
+            "id": tid,
+            "name": name or f"Task{tid}",
+            "func": func,
+            "data": data,
+            "is_idle": is_idle,
+            "msgs": [],
+        }
+        self.tasks[tid] = task
+        return task
+
+    def current_task(self) -> dict[str, Any]:
+        """Mirror TaskManager::CurrentTask() (*running_.front())."""
+        if not self.running:
+            self.empty_queue_faults += 1
+            raise RuntimeError("CurrentTask() called with empty running_ queue")
+        return self.tasks[self.running[0]]
+
+    def switch_task(self, current_sleep: bool = False) -> tuple[int, int] | None:
+        """Mirror TaskManager::SwitchTask(bool current_sleep = false)."""
+        if not self.running:
+            self.empty_queue_faults += 1
+            return None
+        cur_id = self.running.pop(0)
+        if not current_sleep:
+            self.running.append(cur_id)
+        if not self.running:
+            self.empty_queue_faults += 1
+            return None
+        return (cur_id, self.running[0])
+
+    def sleep(self, task_id: int) -> str:
+        """Mirror TaskManager::Sleep(uint64_t id) & Sleep(Task*)."""
+        if task_id not in self.tasks:
+            return "kNoSuchTask"
+        if task_id not in self.running:
+            return "kSuccess"
+        if self.running[0] == task_id:
+            self.switch_task(current_sleep=True)
+        else:
+            self.running.remove(task_id)
+        return "kSuccess"
+
+    def wakeup(self, task_id: int) -> str:
+        """Mirror TaskManager::Wakeup(uint64_t id) & Wakeup(Task*) with idempotency."""
+        if task_id not in self.tasks:
+            return "kNoSuchTask"
+        if task_id not in self.running:
+            self.running.append(task_id)
+        return "kSuccess"
+
+    def send_message(self, task_id: int, msg: dict[str, Any]) -> str:
+        """Mirror TaskManager::SendMessage(id, msg) -> Task::SendMessage(msg) (push_back + Wakeup)."""
+        if task_id not in self.tasks:
+            return "kNoSuchTask"
+        self.tasks[task_id]["msgs"].append(dict(msg))
+        self.wakeup(task_id)
+        return "kSuccess"
+
+    def receive_message(self, task_id: int) -> dict[str, Any] | None:
+        """Mirror Task::ReceiveMessage() returning std::optional<Message>."""
+        msgs = self.tasks[task_id]["msgs"]
+        if not msgs:
+            return None
+        return msgs.pop(0)
+
+    @classmethod
+    def simulate_lost_wakeup(cls, use_cli: bool) -> dict[str, Any]:
+        """Compare unprotected ReceiveMessage->Sleep (Lost Wakeup) vs cli-protected sequence."""
+        sim = cls()
+        sim.new_task(name="TaskB", func="TaskB", data=45)
+        sim.wakeup(2)
+        sim.new_task(name="TaskIdle1", func="TaskIdle", data=0xDEADBEEF, is_idle=True)
+        sim.wakeup(3)
+
+        events: list[dict[str, Any]] = []
+        # 1. Main calls ReceiveMessage() -> None
+        got = sim.receive_message(1)
+        events.append({"step": 1, "actor": "Main", "action": f"ReceiveMessage() -> {got}", "running": list(sim.running), "qlen": len(sim.tasks[1]["msgs"])})
+
+        if not use_cli:
+            # 2. Async IRQ preempts between ReceiveMessage() and Sleep()
+            sim.send_message(1, {"type": "kInterruptXHCI"})
+            events.append({"step": 2, "actor": "IRQ", "action": "SendMessage(1, kInterruptXHCI) -> Wakeup() NO-OP", "running": list(sim.running), "qlen": len(sim.tasks[1]["msgs"])})
+            # 3. Main executes Sleep() anyway -> Lost Wakeup!
+            sim.sleep(1)
+            events.append({"step": 3, "actor": "Main", "action": "main_task.Sleep() -> 1 を削除!", "running": list(sim.running), "qlen": len(sim.tasks[1]["msgs"])})
+            lost = (1 not in sim.running) and (len(sim.tasks[1]["msgs"]) == 1)
+            return {"use_cli": False, "events": events, "lost_wakeup": lost, "main_running": 1 in sim.running, "pending_msgs": len(sim.tasks[1]["msgs"])}
+
+        # Protected with cli: Sleep() completes before deferred IRQ runs after sti
+        sim.sleep(1)
+        events.append({"step": 2, "actor": "Main", "action": "cli 下で main_task.Sleep() 完了", "running": list(sim.running), "qlen": len(sim.tasks[1]["msgs"])})
+        sim.send_message(1, {"type": "kInterruptXHCI"})
+        events.append({"step": 3, "actor": "IRQ (sti後)", "action": "SendMessage(1, kInterruptXHCI) -> Wakeup() で再登録", "running": list(sim.running), "qlen": len(sim.tasks[1]["msgs"])})
+        lost = (1 not in sim.running) and (len(sim.tasks[1]["msgs"]) == 1)
+        return {"use_cli": True, "events": events, "lost_wakeup": lost, "main_running": 1 in sim.running, "pending_msgs": len(sim.tasks[1]["msgs"])}
+
+    @classmethod
+    def simulate_init_order_evolution(cls) -> list[dict[str, Any]]:
+        """Return exact 4-commit evolution of xHCI / Task / sti boot order in day14b."""
+        return [
+            {
+                "commit": "cc6d2fd",
+                "status": "Buggy (Crash Risk)",
+                "order": ["InitializeInterrupt()", "usb::xhci::Initialize()", "InitializeMouse()", "InitializeLAPICTimer()", "InitializeKeyboard()", "InitializeTask()"],
+                "if_at_xhci": "0/不定 (task_manager == nullptr)",
+                "note": "task_manager 未生成中に xHCI 割り込みが来ると IntHandlerXHCI の SendMessage(1, ...) で NULL 参照 #PF",
+            },
+            {
+                "commit": "f43c13b",
+                "status": "Safe Order",
+                "order": ["InitializeInterrupt()", "InitializeLAPICTimer()", "InitializeTask()", "usb::xhci::Initialize()", "InitializeKeyboard()", "InitializeMouse()", 'asm("sti")'],
+                "if_at_xhci": "1 (InitializeTask 末尾で既に sti 済)",
+                "note": "xHCI/Keyboard/Mouse を InitializeTask() 後へ移動。末尾の sti は二重実行",
+            },
+            {
+                "commit": "9a850e6",
+                "status": "Redundant sti",
+                "order": ["InitializeInterrupt()", "InitializeLAPICTimer()", "InitializeTask()", 'asm("sti")', "usb::xhci::Initialize()", "InitializeKeyboard()", "InitializeMouse()"],
+                "if_at_xhci": "1",
+                "note": "xHCI 初期化を sti の後へ移動（まだ冗長な sti が残存）",
+            },
+            {
+                "commit": "69c48c9",
+                "status": "Final (day14b)",
+                "order": ["InitializeInterrupt()", "InitializeLAPICTimer()", "InitializeTask() [末尾でsti]", "usb::xhci::Initialize()", "InitializeKeyboard()", "InitializeMouse()"],
+                "if_at_xhci": "1 (InitializeTask 内 sti により保証)",
+                "note": "InitializeTask() が既に __asm__(\"sti\") を呼ぶため冗長な sti を削除",
+            },
+        ]
+
+    @classmethod
+    def simulate_500ms_sleep_comparison(cls) -> dict[str, Any]:
+        """Compare 25 slots (500 ms = 50 ticks) with 0 events until tick 50: day14a vs day14b."""
+        # day14a: 4 tasks always runnable [1, 2, 3, 4]
+        s_a = cls()
+        s_a.new_task(name="TaskB", func="TaskB", data=45)
+        s_a.wakeup(2)
+        s_a.new_task(name="TaskIdle1", func="TaskIdle", data=0xDEADBEEF, is_idle=True)
+        s_a.wakeup(3)
+        s_a.new_task(name="TaskIdle2", func="TaskIdle", data=0xCAFEBABE, is_idle=True)
+        s_a.wakeup(4)
+
+        day14a_slots: list[int] = []
+        for _ in range(25):
+            day14a_slots.append(s_a.running[0])
+            s_a.switch_task(False)
+
+        # day14b: Main sleeps after empty check on boot slot 0; auto-wakes on tick 50 (slot 25 boundary)
+        s_b = cls()
+        s_b.new_task(name="TaskB", func="TaskB", data=45)
+        s_b.wakeup(2)
+        s_b.new_task(name="TaskIdle1", func="TaskIdle", data=0xDEADBEEF, is_idle=True)
+        s_b.wakeup(3)
+        s_b.new_task(name="TaskIdle2", func="TaskIdle", data=0xCAFEBABE, is_idle=True)
+        s_b.wakeup(4)
+
+        assert s_b.receive_message(1) is None
+        s_b.sleep(1)  # yields slot 0 immediately to TaskB
+
+        day14b_slots: list[int] = []
+        for slot in range(25):
+            cur = s_b.running[0]
+            day14b_slots.append(cur)
+            s_b.switch_task(False)
+            if slot == 24:
+                s_b.send_message(1, {"type": "kTimerTimeout", "timeout": 50, "value": 1})
+
+        # Queue depth & running trace across burst scenario (slots 0..10)
+        sb_burst = cls()
+        sb_burst.new_task(name="TaskB", func="TaskB", data=45)
+        sb_burst.wakeup(2)
+        sb_burst.new_task(name="TaskIdle1", func="TaskIdle", data=0xDEADBEEF, is_idle=True)
+        sb_burst.wakeup(3)
+        burst_trace: list[dict[str, Any]] = []
+        event_schedule = {
+            2: [{"type": "kInterruptXHCI"}],
+            4: [{"type": "kKeyPush", "ascii": "s"}, {"type": "kTimerTimeout", "value": 1}],
+        }
+        for slot in range(11):
+            # Inject scheduled async events before executing slot
+            if slot in event_schedule:
+                for ev in event_schedule[slot]:
+                    sb_burst.send_message(1, ev)
+            cur = sb_burst.running[0]
+            action = "run"
+            if cur == 1:
+                m = sb_burst.receive_message(1)
+                if m is None:
+                    action = "sleep"
+                else:
+                    action = f"recv:{m['type']}"
+            if action == "sleep":
+                sb_burst.sleep(1)
+            else:
+                sb_burst.switch_task(False)
+            burst_trace.append({
+                "slot": slot,
+                "tick": slot * 2,
+                "cur_task": cur,
+                "action": action,
+                "qlen_after": len(sb_burst.tasks[1]["msgs"]),
+                "main_in_running": 1 in sb_burst.running,
+                "main_count": sb_burst.running.count(1),
+            })
+
+        return {
+            "day14a_slots": day14a_slots,
+            "day14b_slots": day14b_slots,
+            "day14a_counts": {
+                "Main": day14a_slots.count(1),
+                "TaskB": day14a_slots.count(2),
+                "Idle": day14a_slots.count(3) + day14a_slots.count(4),
+            },
+            "day14b_counts": {
+                "Main": day14b_slots.count(1),
+                "TaskB": day14b_slots.count(2),
+                "Idle": day14b_slots.count(3) + day14b_slots.count(4),
+            },
+            "day14b_woke_at_tick50": 1 in s_b.running,
+            "phantom_msgs_day14a": cls.PHANTOM_DEQUE_32_COUNT,
+            "phantom_msgs_day14b": 0,
+            "burst_trace": burst_trace,
+        }
+
+    @classmethod
+    def audit_day14b_pitfalls(cls) -> list[dict[str, str]]:
+        """Audit the 6 key technical pitfalls of osbook_day14b."""
+        return [
+            {
+                "pitfall": "SendMessage(1, ...) ID ハードコード",
+                "severity": "Critical",
+                "location": "interrupt/keyboard/timer.cpp",
+                "detail": "全 3 通知元が宛先 ID 1 を固定指定。複数タスク（第15章 Terminal 等）へのイベント配送には動的登録が必要。",
+            },
+            {
+                "pitfall": "cli 欠落による Lost Wakeup",
+                "severity": "Critical",
+                "location": "kernel/main.cpp (Receive/Sleep)",
+                "detail": "ReceiveMessage() と Sleep() の間に割り込みが入ると Wakeup() が空振りし、未読メッセージを残したまま永久睡眠する。",
+            },
+            {
+                "pitfall": "LAPIC〜InitializeTask 間の早期 IRQ",
+                "severity": "High",
+                "location": "kernel/main.cpp (Init order)",
+                "detail": "kTimer05Sec=50 より早く割り込みが起きる設定だと task_manager==nullptr 参照でクラッシュし得る。",
+            },
+            {
+                "pitfall": "TaskB ビジーループと hlt 不在",
+                "severity": "High",
+                "location": "kernel/main.cpp (TaskB / Main)",
+                "detail": "Main の hlt を削れたのは TaskIdle があるから。TaskB は依然メッセージ待機せず CPU 1/3 を消費（14.3 で測定）。",
+            },
+            {
+                "pitfall": "CurrentTask()/SwitchTask() 空キュー UB",
+                "severity": "Medium",
+                "location": "kernel/task.cpp",
+                "detail": "全タスクがスリープすると running_.front() が空 deque を参照する。14.5 の常駐最低優先度アイドルで根治する。",
+            },
+            {
+                "pitfall": "<algorithm>/<memory> 未明示 include",
+                "severity": "Medium",
+                "location": "kernel/task.hpp / task.cpp",
+                "detail": "std::find/find_if と std::unique_ptr を推移的 include に依存して使用。ホスト GCC 環境では明示 include が必須。",
+            },
+        ]
+
+
+def generate_ch14_04_per_task_event_queue_arch(
+    output_path: Path | str = "14/result/fig14_4_per_task_event_queue_arch.png",
+) -> Path:
+    """Generate Fig 14.4: Global main_queue -> per-task msgs_ architecture diagram (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    fig = plt.figure(figsize=(15.4, 8.8), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.4: グローバル main_queue 廃止とタスク固有イベントキュー (Task::msgs_) への転換 (osbook_day14b)",
+        fontsize=13.2,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.965,
+    )
+
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.08], left=0.025, right=0.975, top=0.895, bottom=0.09, wspace=0.08)
+
+    # ---- Left: Before (osbook_day14a) ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_xlim(0, 10)
+    ax_l.set_ylim(0, 10)
+    ax_l.axis("off")
+    ax_l.add_patch(FancyBboxPatch((0.15, 0.25), 9.7, 9.45, boxstyle="round,pad=0.12", facecolor="#FFF7ED", edgecolor="#EA580C", linewidth=1.6))
+    ax_l.text(5.0, 9.25, "Before: osbook_day14a（グローバル単一キュー・密結合）", ha="center", va="center", fontsize=10.6, fontweight="bold", color="#9A3412")
+
+    producers_l = [
+        (7.75, "IntHandlerXHCI", "InitializeInterrupt(main_queue*)"),
+        (6.40, "HIDKeyboardDriver", "InitializeKeyboard(main_queue&)"),
+        (5.05, "TimerManager::Tick", "InitializeLAPICTimer(main_queue&)"),
+    ]
+    for y, title, sig in producers_l:
+        ax_l.add_patch(FancyBboxPatch((0.55, y - 0.48), 3.65, 0.96, boxstyle="round,pad=0.06", facecolor="#FFFFFF", edgecolor="#C2410C", linewidth=1.2))
+        ax_l.text(2.37, y + 0.14, title, ha="center", va="center", fontsize=8.3, fontweight="bold", color="#7C2D12")
+        ax_l.text(2.37, y - 0.22, sig, ha="center", va="center", fontsize=6.4, color="#475569", family="monospace")
+        ax_l.annotate("", xy=(5.15, 6.4), xytext=(4.25, y), arrowprops=dict(arrowstyle="->", color="#EA580C", lw=1.4))
+
+    # Global main_queue box with 32 phantom msgs warning
+    ax_l.add_patch(FancyBboxPatch((5.2, 4.95), 4.25, 2.95, boxstyle="round,pad=0.08", facecolor="#FEE2E2", edgecolor="#DC2626", linewidth=1.6))
+    ax_l.text(7.32, 7.42, "::main_queue", ha="center", va="center", fontsize=9.6, fontweight="bold", color="#991B1B", family="monospace")
+    ax_l.text(7.32, 6.95, "new std::deque<Message>(32)", ha="center", va="center", fontsize=7.6, color="#7F1D1D", family="monospace")
+    for k in range(5):
+        ax_l.add_patch(Rectangle((5.48 + k * 0.75, 5.95), 0.66, 0.58, facecolor="#FCA5A5", edgecolor="#DC2626", lw=0.9))
+        ax_l.text(5.81 + k * 0.75, 6.24, "msg0", ha="center", va="center", fontsize=6.2, color="#7F1D1D", fontweight="bold")
+    ax_l.text(7.32, 5.42, "起動時に偽 kInterruptXHCI ×32 件!\n(fill-constructor バグ残存)", ha="center", va="center", fontsize=7.1, color="#B91C1C", fontweight="bold")
+
+    # Main loop polling box
+    ax_l.add_patch(FancyBboxPatch((0.65, 2.15), 8.7, 1.95, boxstyle="round,pad=0.08", facecolor="#FFFFFF", edgecolor="#64748B", linewidth=1.3))
+    ax_l.text(5.0, 3.68, "KernelMainNewStack ループ（常に running_ に居座る）", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#1E293B")
+    ax_l.text(0.95, 2.86, 'cli;\nif (main_queue->size() == 0) {\n    __asm__("sti\\n\\thlt");  // stays in running_!\n    continue;\n}', fontsize=7.1, family="monospace", color="#0F172A", va="center")
+    ax_l.annotate("", xy=(5.0, 4.18), xytext=(7.32, 4.90), arrowprops=dict(arrowstyle="<-", color="#DC2626", lw=1.5))
+
+    ax_l.add_patch(FancyBboxPatch((0.65, 0.62), 8.7, 1.12, boxstyle="round,pad=0.06", facecolor="#FFEDD5", edgecolor="#F97316", linewidth=1.1))
+    ax_l.text(5.0, 1.18, "課題: ① 初期化関数すべてに queue 引き回しが必要　② 起動時 32 件のダミー通知\n③ 他タスクへイベント配送不可　④ Main が空キューでもラウンドロビン枠を消費", ha="center", va="center", fontsize=7.3, color="#9A3412", linespacing=1.45)
+
+    # ---- Right: After (osbook_day14b) ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_xlim(0, 10)
+    ax_r.set_ylim(0, 10)
+    ax_r.axis("off")
+    ax_r.add_patch(FancyBboxPatch((0.15, 0.25), 9.7, 9.45, boxstyle="round,pad=0.12", facecolor="#F0FDF4", edgecolor="#16A34A", linewidth=1.6))
+    ax_r.text(5.0, 9.25, "After: osbook_day14b（タスク固有キュー・疎結合＆自動起床）", ha="center", va="center", fontsize=10.6, fontweight="bold", color="#166534")
+
+    producers_r = [
+        (7.75, "IntHandlerXHCI", "InitializeInterrupt()  引数なし!"),
+        (6.40, "HIDKeyboardDriver", "InitializeKeyboard()  捕捉なし!"),
+        (5.05, "TimerManager::Tick", "InitializeLAPICTimer() 参照なし!"),
+    ]
+    for y, title, sig in producers_r:
+        ax_r.add_patch(FancyBboxPatch((0.48, y - 0.48), 3.45, 0.96, boxstyle="round,pad=0.06", facecolor="#FFFFFF", edgecolor="#15803D", linewidth=1.2))
+        ax_r.text(2.20, y + 0.14, title, ha="center", va="center", fontsize=8.3, fontweight="bold", color="#14532D")
+        ax_r.text(2.20, y - 0.22, sig, ha="center", va="center", fontsize=6.4, color="#475569")
+        ax_r.annotate("", xy=(4.75, 6.42), xytext=(3.98, y), arrowprops=dict(arrowstyle="->", color="#16A34A", lw=1.4))
+
+    ax_r.text(4.35, 8.62, "SendMessage(1, msg)", ha="center", va="center", fontsize=6.8, family="monospace", fontweight="bold", color="#166534", bbox=dict(boxstyle="round,pad=0.18", facecolor="#DCFCE7", edgecolor="#16A34A", lw=0.9))
+
+    # TaskManager container
+    ax_r.add_patch(FancyBboxPatch((4.78, 4.55), 4.78, 3.85, boxstyle="round,pad=0.08", facecolor="#EFF6FF", edgecolor="#2563EB", linewidth=1.5))
+    ax_r.text(7.17, 8.08, "TaskManager", ha="center", va="center", fontsize=9.4, fontweight="bold", color="#1E3A8A")
+    ax_r.text(7.17, 7.66, "SendMessage(id, msg) → kNoSuchTask / (*it)->SendMessage", ha="center", va="center", fontsize=5.8, color="#1D4ED8", family="monospace")
+
+    # Task #1 with msgs_
+    ax_r.add_patch(FancyBboxPatch((5.02, 5.88), 4.30, 1.48, boxstyle="round,pad=0.06", facecolor="#FFFFFF", edgecolor="#1D4ED8", linewidth=1.3))
+    ax_r.text(5.20, 7.05, "Task #1 (Main)", fontsize=8.1, fontweight="bold", color="#1E3A8A", va="center")
+    ax_r.text(9.16, 7.05, "msgs_{} 初期0件!", fontsize=6.6, fontweight="bold", color="#15803D", va="center", ha="right")
+    ax_r.text(5.20, 6.56, "std::deque<Message> msgs_;", fontsize=6.6, family="monospace", color="#334155", va="center")
+    ax_r.text(5.20, 6.14, "SendMessage(): push_back(m); Wakeup();", fontsize=6.3, family="monospace", color="#0F766E", va="center")
+
+    # Task #2 & Idle tasks
+    ax_r.add_patch(FancyBboxPatch((5.02, 4.80), 2.05, 0.88, boxstyle="round,pad=0.05", facecolor="#F8FAFC", edgecolor="#64748B", linewidth=1.0))
+    ax_r.text(6.04, 5.36, "Task #2 (TaskB)", ha="center", va="center", fontsize=6.8, fontweight="bold", color="#334155")
+    ax_r.text(6.04, 5.02, "msgs_{} (将来拡張)", ha="center", va="center", fontsize=6.0, color="#64748B")
+    ax_r.add_patch(FancyBboxPatch((7.25, 4.80), 2.07, 0.88, boxstyle="round,pad=0.05", facecolor="#F8FAFC", edgecolor="#64748B", linewidth=1.0))
+    ax_r.text(8.28, 5.36, "Task #3, #4 (Idle)", ha="center", va="center", fontsize=6.8, fontweight="bold", color="#334155")
+    ax_r.text(8.28, 5.02, "msgs_{} / hlt", ha="center", va="center", fontsize=6.0, color="#64748B")
+
+    # Main loop event-driven Sleep
+    ax_r.add_patch(FancyBboxPatch((0.55, 2.00), 8.98, 2.15, boxstyle="round,pad=0.08", facecolor="#FFFFFF", edgecolor="#0F766E", linewidth=1.4))
+    ax_r.text(5.04, 3.80, "KernelMainNewStack ループ（空なら即 Sleep() で running_ から離脱）", ha="center", va="center", fontsize=8.6, fontweight="bold", color="#0F766E")
+    ax_r.text(0.85, 2.86, 'cli;\nauto msg = main_task.ReceiveMessage(); // std::optional\nif (!msg) {\n    main_task.Sleep();  // SwitchTask(true), no hlt!\n    __asm__("sti"); continue;\n}\n__asm__("sti");', fontsize=6.85, family="monospace", color="#0F172A", va="center", linespacing=1.35)
+    ax_r.annotate("", xy=(7.14, 4.18), xytext=(7.14, 5.86), arrowprops=dict(arrowstyle="->", color="#0F766E", lw=1.6, linestyle="--"))
+    ax_r.text(7.14, 4.37, "ReceiveMessage()", ha="center", va="center", fontsize=6.2, family="monospace", color="#0F766E", fontweight="bold",
+              bbox=dict(boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="#0F766E", lw=0.8))
+
+    ax_r.add_patch(FancyBboxPatch((0.55, 0.62), 8.98, 1.10, boxstyle="round,pad=0.06", facecolor="#DCFCE7", edgecolor="#16A34A", linewidth=1.1))
+    ax_r.text(5.04, 1.17, "成果: ① 3 通知元から queue 引数を全廃　② 起動時ダミー 32 件→0 件\n③ 通知と同時に Wakeup() で自動起床　④ アイドル中は running_ 枠を一切消費しない", ha="center", va="center", fontsize=7.3, color="#166534", linespacing=1.45)
+
+    # Bottom footer summarizing diff totals
+    totals = Day14bDiffCatalog.totals()
+    fig.text(
+        0.5,
+        0.032,
+        f"uchan-nos/mikanos  osbook_day14a → osbook_day14b : 全 6 コミット・{totals['files']} ファイル変更 (+{totals['added']} / -{totals['deleted']} 行, 正味 +{totals['net']} 行)  |  sizeof(Message) = 24B (LP64)",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        color="#334155",
+        fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#E2E8F0", edgecolor="#94A3B8", lw=1.0),
+    )
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_05_lost_wakeup_and_init_order(
+    output_path: Path | str = "14/result/fig14_5_lost_wakeup_and_init_order.png",
+) -> Path:
+    """Generate Fig 14.5: Lost Wakeup vs cli protection + 4-commit init order evolution (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    fig = plt.figure(figsize=(15.4, 9.2), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.5: Lost Wakeup 競合シーケンス vs cli 保護と、初期化順序の進化 (cc6d2fd → f43c13b → 9a850e6 → 69c48c9)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.18, 0.92], left=0.03, right=0.97, top=0.90, bottom=0.055, wspace=0.10, hspace=0.22)
+
+    def _draw_sequence(ax: Any, title: str, bg: str, border: str, title_col: str, safe: bool) -> None:
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 10)
+        ax.axis("off")
+        ax.add_patch(FancyBboxPatch((0.1, 0.2), 9.8, 9.5, boxstyle="round,pad=0.1", facecolor=bg, edgecolor=border, linewidth=1.5))
+        ax.text(5.0, 9.22, title, ha="center", va="center", fontsize=10.1, fontweight="bold", color=title_col)
+
+        # Lanes: Main (x=1.8), IRQ (x=5.0), running_ (x=8.2)
+        lanes = [(1.8, "Main Task\n(ID=1)"), (5.0, "IRQ / Handler\n(IF=1 時発火)"), (8.2, "running_ & msgs_\n状態")]
+        for lx, label in lanes:
+            ax.add_patch(FancyBboxPatch((lx - 1.15, 7.85), 2.3, 0.85, boxstyle="round,pad=0.05", facecolor="#FFFFFF", edgecolor=border, linewidth=1.1))
+            ax.text(lx, 8.27, label, ha="center", va="center", fontsize=7.4, fontweight="bold", color="#1E293B")
+            ax.plot([lx, lx], [1.7, 7.80], color="#94A3B8", lw=1.2, linestyle="--", zorder=1)
+
+        if not safe:
+            steps = [
+                (7.05, 1.8, "ReceiveMessage()\n→ std::nullopt", "#FFFFFF", "#64748B", "running=[1,2,3], msgs=0"),
+                (5.65, 5.0, "割り込み侵入! (IF=1)\nSendMessage(1, m)", "#FEE2E2", "#DC2626", "msgs=1, Wakeup→空振り!"),
+                (4.15, 1.8, "main_task.Sleep()\n1 を削除し切替", "#FECACA", "#B91C1C", "running=[2,3], msgs=1"),
+                (2.65, 5.0, "以降の通知がない限り\nMain は起床不能!", "#FEF2F2", "#DC2626", "Lost Wakeup 確定!"),
+            ]
+            for y, x, txt, fc, ec, state in steps:
+                ax.add_patch(FancyBboxPatch((x - 1.4, y - 0.50), 2.8, 1.0, boxstyle="round,pad=0.05", facecolor=fc, edgecolor=ec, linewidth=1.3, zorder=3))
+                ax.text(x, y, txt, ha="center", va="center", fontsize=6.7, color="#0F172A", fontweight="bold", zorder=4)
+                ax.add_patch(FancyBboxPatch((6.75, y - 0.42), 2.95, 0.84, boxstyle="round,pad=0.04", facecolor="#FFFFFF", edgecolor=ec, linewidth=1.0, zorder=3))
+                ax.text(8.22, y, state, ha="center", va="center", fontsize=6.4, color=ec, fontweight="bold", zorder=4)
+                ax.annotate("", xy=(6.72, y), xytext=(x + 1.42, y), arrowprops=dict(arrowstyle="->", color=ec, lw=1.2))
+            ax.annotate("", xy=(4.65, 6.18), xytext=(2.85, 6.53), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.4))
+            ax.text(5.0, 0.92, "NG: 確認と Sleep() が非原子的 → 1 件未読のまま永久スリープする恐れ", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#991B1B",
+                    bbox=dict(boxstyle="round,pad=0.25", facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.1))
+        else:
+            steps = [
+                (7.05, 1.8, 'cli (IF=0)\nReceiveMessage()→空', "#DCFCE7", "#16A34A", "running=[1,2,3], msgs=0"),
+                (5.65, 1.8, "main_task.Sleep()\nSwitchTask(true) 完了", "#DCFCE7", "#15803D", "running=[2,3], msgs=0"),
+                (4.15, 5.0, "IF=0 中は保留\n(sti 後に IRQ 発火)", "#FEF9C3", "#CA8A04", "running=[2,3], msgs=0"),
+                (2.65, 5.0, "SendMessage(1, m)\npush + Wakeup() 成功", "#BBF7D0", "#16A34A", "running=[2,3,1], msgs=1"),
+            ]
+            for y, x, txt, fc, ec, state in steps:
+                ax.add_patch(FancyBboxPatch((x - 1.4, y - 0.50), 2.8, 1.0, boxstyle="round,pad=0.05", facecolor=fc, edgecolor=ec, linewidth=1.3, zorder=3))
+                ax.text(x, y, txt, ha="center", va="center", fontsize=6.7, color="#0F172A", fontweight="bold", zorder=4)
+                ax.add_patch(FancyBboxPatch((6.75, y - 0.42), 2.95, 0.84, boxstyle="round,pad=0.04", facecolor="#FFFFFF", edgecolor=ec, linewidth=1.0, zorder=3))
+                ax.text(8.22, y, state, ha="center", va="center", fontsize=6.4, color="#14532D", fontweight="bold", zorder=4)
+                ax.annotate("", xy=(6.72, y), xytext=(x + 1.42, y), arrowprops=dict(arrowstyle="->", color=ec, lw=1.2))
+            ax.annotate("", xy=(3.55, 3.10), xytext=(2.4, 5.10), arrowprops=dict(arrowstyle="->", color="#15803D", lw=1.5, linestyle="--"))
+            ax.text(2.65, 3.92, "sti 復帰\ncontinue;", fontsize=6.2, color="#166534", fontweight="bold", ha="center",
+                    bbox=dict(boxstyle="round,pad=0.15", facecolor="#ECFDF5", edgecolor="#16A34A", lw=0.8))
+            ax.text(5.0, 0.92, "OK: cli で原子性を確保 → Main 離脱後に Wakeup() が確実に再登録", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#166534",
+                    bbox=dict(boxstyle="round,pad=0.25", facecolor="#DCFCE7", edgecolor="#16A34A", lw=1.1))
+
+    _draw_sequence(fig.add_subplot(gs[0, 0]), "① 危険: cli 欠落時の Lost Wakeup 競合", "#FFF5F5", "#DC2626", "#991B1B", safe=False)
+    _draw_sequence(fig.add_subplot(gs[0, 1]), "② 安全: osbook_day14b の cli 保護シーケンス", "#F0FDF4", "#16A34A", "#166534", safe=True)
+
+    # ---- Bottom: 4-commit init order evolution ----
+    ax_b = fig.add_subplot(gs[1, :])
+    ax_b.set_xlim(0, 16)
+    ax_b.set_ylim(0, 6.0)
+    ax_b.axis("off")
+    ax_b.set_title("③ 初期化順序の 4 コミット進化（なぜ usb::xhci::Initialize() を後置し、最後に sti を消したのか？）", fontsize=10.8, fontweight="bold", color="#1E293B", pad=6)
+
+    evo = PerTaskEventQueueSimulator.simulate_init_order_evolution()
+    palette = [
+        ("#FEE2E2", "#DC2626", "#991B1B"),
+        ("#FEF3C7", "#D97706", "#92400E"),
+        ("#E0F2FE", "#0284C7", "#075985"),
+        ("#DCFCE7", "#16A34A", "#166534"),
+    ]
+    import textwrap
+    for i, item in enumerate(evo):
+        x0 = 0.25 + i * 3.95
+        fc, ec, tc = palette[i]
+        ax_b.add_patch(FancyBboxPatch((x0, 0.35), 3.62, 5.15, boxstyle="round,pad=0.08", facecolor=fc, edgecolor=ec, linewidth=1.5))
+        ax_b.text(x0 + 1.81, 5.12, f"{item['commit']}  [{item['status']}]", ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        for j, line in enumerate(item["order"]):
+            yy = 4.48 - j * 0.49
+            hi_bg = "#FFFFFF"
+            hi_ec = "#94A3B8"
+            if "xhci" in line:
+                hi_bg = "#FFE4E6" if i == 0 else "#ECFDF5"
+                hi_ec = "#DC2626" if i == 0 else "#16A34A"
+            elif "sti" in line:
+                hi_bg = "#FEF08A" if i in (1, 2) else "#BBF7D0"
+                hi_ec = "#CA8A04" if i in (1, 2) else "#15803D"
+            elif "InitializeTask" in line:
+                hi_bg = "#DBEAFE"
+                hi_ec = "#2563EB"
+            ax_b.add_patch(Rectangle((x0 + 0.16, yy - 0.19), 3.30, 0.38, facecolor=hi_bg, edgecolor=hi_ec, lw=0.9))
+            use_mono = all(ord(ch) < 128 for ch in line)
+            ax_b.text(x0 + 1.81, yy, line, ha="center", va="center", fontsize=6.15, family=("monospace" if use_mono else "sans-serif"), color="#0F172A", fontweight="bold")
+        wrapped = "\n".join(textwrap.wrap(item["note"], width=25))
+        ax_b.text(x0 + 1.81, 0.90, wrapped, ha="center", va="center", fontsize=6.15, color=tc, linespacing=1.30)
+        if i < 3:
+            ax_b.annotate("", xy=(x0 + 3.92, 2.95), xytext=(x0 + 3.66, 2.95), arrowprops=dict(arrowstyle="->", color="#475569", lw=1.8))
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_06_event_driven_sleep_timeline(
+    output_path: Path | str = "14/result/fig14_6_event_driven_sleep_timeline.png",
+) -> Path:
+    """Generate Fig 14.6: 500ms sleep timeline, slot breakdown, burst queue trace, and 6 pitfalls (DPI 300)."""
+    from matplotlib.patches import Patch
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    sim_data = PerTaskEventQueueSimulator.simulate_500ms_sleep_comparison()
+    fig = plt.figure(figsize=(15.4, 9.6), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.6: イベント駆動スリープ／自動起床タイムライン（500 ms・25 スロット）と day14b の 6 大落とし穴",
+        fontsize=13.2,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.08], width_ratios=[1.22, 1.0], left=0.05, right=0.97, top=0.895, bottom=0.06, wspace=0.18, hspace=0.30)
+
+    # ---- Top-Left: 25-slot Gantt comparison ----
+    ax_g = fig.add_subplot(gs[0, 0])
+    task_colors = {1: "#2563EB", 2: "#EA580C", 3: "#16A34A", 4: "#0D9488"}
+    task_labels = {1: "Main (ID=1)", 2: "TaskB (ID=2)", 3: "Idle1 (ID=3)", 4: "Idle2 (ID=4)"}
+
+    for row_y, key, rlabel in [(1.0, "day14a_slots", "day14a\n(常駐RR)"), (0.0, "day14b_slots", "day14b\n(Main睡眠)")]:
+        for s_idx, tid in enumerate(sim_data[key]):
+            ax_g.add_patch(Rectangle((s_idx * 20, row_y - 0.30), 19.2, 0.60, facecolor=task_colors[tid], edgecolor="#FFFFFF", lw=0.7))
+            ax_g.text(s_idx * 20 + 9.6, row_y, f"T{tid}", ha="center", va="center", fontsize=6.4, color="#FFFFFF", fontweight="bold")
+    ax_g.annotate("tick=50\nCursorタイマで\nMain自動起床!", xy=(498, -0.32), xytext=(415, -0.82),
+                  fontsize=6.9, fontweight="bold", color="#1E3A8A", ha="center",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#DBEAFE", edgecolor="#2563EB", lw=1.0),
+                  arrowprops=dict(arrowstyle="->", color="#2563EB", lw=1.3))
+    ax_g.set_xlim(0, 515)
+    ax_g.set_ylim(-1.12, 1.62)
+    ax_g.set_yticks([0.0, 1.0])
+    ax_g.set_yticklabels(["day14b\n(Main睡眠)", "day14a\n(常駐RR)"], fontsize=8.4, fontweight="bold", color="#1E293B")
+    ax_g.set_xlabel("経過時間 [ms]（1 スロット = 20 ms = 2 ticks）", fontsize=8.8, color="#334155")
+    ax_g.set_title("① 500 ms（イベントなし区間）の CPU 割当比較", fontsize=10.5, fontweight="bold", color="#1E293B", pad=8)
+    ax_g.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax_g.spines[spine].set_visible(False)
+    handles = [Patch(facecolor=task_colors[i], label=task_labels[i]) for i in (1, 2, 3, 4)]
+    ax_g.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=4, fontsize=7.0, frameon=False)
+
+    # ---- Top-Right: Slot breakdown & phantom messages ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    cats = ["Main\n(無駄ポーリング)", "TaskB\n(ビジーループ)", "Idle1+2\n(HLT省電力)"]
+    va = [sim_data["day14a_counts"]["Main"], sim_data["day14a_counts"]["TaskB"], sim_data["day14a_counts"]["Idle"]]
+    vb = [sim_data["day14b_counts"]["Main"], sim_data["day14b_counts"]["TaskB"], sim_data["day14b_counts"]["Idle"]]
+    xs = np.arange(len(cats))
+    w = 0.35
+    b1 = ax_b.bar(xs - w / 2, va, width=w, color="#94A3B8", label="day14a (計25枠)")
+    b2 = ax_b.bar(xs + w / 2, vb, width=w, color="#2563EB", label="day14b (計25枠)")
+    for rect in b1:
+        ax_b.text(rect.get_x() + rect.get_width() / 2, rect.get_height() + 0.35, f"{int(rect.get_height())}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#475569")
+    for rect in b2:
+        ax_b.text(rect.get_x() + rect.get_width() / 2, rect.get_height() + 0.35, f"{int(rect.get_height())}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#1E3A8A")
+    ax_b.text(
+        0.03, 0.77,
+        f"起動時ダミー通知 (fill-ctor):\nday14a: {sim_data['phantom_msgs_day14a']} 件  →  day14b: {sim_data['phantom_msgs_day14b']} 件",
+        transform=ax_b.transAxes, ha="left", va="top", fontsize=7.4, fontweight="bold", color="#166534",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#DCFCE7", edgecolor="#16A34A", lw=1.0),
+    )
+    ax_b.set_xticks(xs)
+    ax_b.set_xticklabels(cats, fontsize=8.0, color="#1E293B")
+    ax_b.set_ylabel("実行スロット数（20 ms 単位）", fontsize=8.6, color="#334155")
+    ax_b.set_ylim(0, 21.5)
+    ax_b.set_title("② 500 ms 間のタスク別スロット配分 & 偽メッセージ削減", fontsize=10.5, fontweight="bold", color="#1E293B", pad=8)
+    ax_b.legend(loc="upper left", fontsize=7.6, frameon=False)
+    ax_b.grid(axis="y", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax_b.spines[spine].set_visible(False)
+
+    # ---- Bottom-Left: Queue depth & Wakeup idempotency trace ----
+    ax_q = fig.add_subplot(gs[1, 0])
+    trace = sim_data["burst_trace"]
+    slots = [r["slot"] for r in trace]
+    qlens = [r["qlen_after"] for r in trace]
+    in_run = [r["main_count"] for r in trace]
+
+    ax_q.step(slots, qlens, where="post", color="#2563EB", lw=2.3, label="Main.msgs_.size()（未読数）")
+    ax_q.fill_between(slots, qlens, step="post", color="#BFDBFE", alpha=0.45)
+    ax_q.step(slots, in_run, where="post", color="#16A34A", lw=2.0, linestyle="--", label="running_ 内 Main 個数（冪等性≤1）")
+    ax_q.scatter([2, 4], [1, 2], color="#DC2626", zorder=5, s=46)
+    ax_q.annotate("Slot 0: 空確認\n即 Sleep() → 0", xy=(0, 0), xytext=(0.15, 1.38),
+                  fontsize=6.5, fontweight="bold", color="#334155",
+                  bbox=dict(boxstyle="round,pad=0.18", facecolor="#F1F5F9", edgecolor="#64748B", lw=0.8),
+                  arrowprops=dict(arrowstyle="->", color="#64748B", lw=1.0))
+    ax_q.annotate("Slot 2: xHCI 到着\n(Sleep中→Wakeup!)", xy=(2, 1), xytext=(0.45, 2.38),
+                  fontsize=6.8, fontweight="bold", color="#991B1B",
+                  bbox=dict(boxstyle="round,pad=0.2", facecolor="#FEE2E2", edgecolor="#DC2626", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
+    ax_q.annotate("Slot 4: 2件到着 / 1件受信\n(qlen=2, count=1 維持!)", xy=(4, 2), xytext=(5.45, 2.48),
+                  fontsize=6.7, fontweight="bold", color="#166534",
+                  bbox=dict(boxstyle="round,pad=0.2", facecolor="#DCFCE7", edgecolor="#16A34A", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#16A34A", lw=1.2))
+    ax_q.set_xlim(-0.2, 10.2)
+    ax_q.set_ylim(-0.15, 3.15)
+    ax_q.set_xticks(slots)
+    ax_q.set_yticks([0, 1, 2, 3])
+    ax_q.set_xlabel("スロット番号（1 スロット = 20 ms）", fontsize=8.8, color="#334155")
+    ax_q.set_ylabel("件数 / running_ 個数", fontsize=8.8, color="#334155")
+    ax_q.set_title("③ バースト受信時の FIFO キュー深さ & Wakeup 冪等性トレース", fontsize=10.5, fontweight="bold", color="#1E293B", pad=8)
+    ax_q.legend(loc="lower right", fontsize=7.2, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax_q.grid(True, linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax_q.spines[spine].set_visible(False)
+
+    # ---- Bottom-Right: 6 Pitfalls summary ----
+    ax_p = fig.add_subplot(gs[1, 1])
+    ax_p.set_xlim(0, 10)
+    ax_p.set_ylim(0, 10)
+    ax_p.axis("off")
+    ax_p.set_title("④ day14b の 6 大落とし穴・次節（14.3〜14.5）への接続", fontsize=10.5, fontweight="bold", color="#1E293B", pad=8)
+
+    pitfalls = PerTaskEventQueueSimulator.audit_day14b_pitfalls()
+    sev_color = {"Critical": "#DC2626", "High": "#EA580C", "Medium": "#D97706", "Low": "#2563EB"}
+    sev_bg = {"Critical": "#FEE2E2", "High": "#FFEDD5", "Medium": "#FEF3C7", "Low": "#DBEAFE"}
+
+    import textwrap
+    for idx, p in enumerate(pitfalls):
+        y0 = 8.38 - idx * 1.62
+        sc = sev_color[p["severity"]]
+        ax_p.add_patch(FancyBboxPatch((0.10, y0), 9.8, 1.38, boxstyle="round,pad=0.06", facecolor=sev_bg[p["severity"]], edgecolor=sc, linewidth=1.15))
+        ax_p.text(0.28, y0 + 1.12, f"[{p['severity']}] {p['pitfall']}", fontsize=7.1, fontweight="bold", color=sc, va="center")
+        ax_p.text(9.72, y0 + 1.12, p["location"], fontsize=5.8, color="#475569", ha="right", va="center", family="monospace")
+        wrapped = "\n".join(textwrap.wrap(p["detail"], width=48))
+        ax_p.text(0.32, y0 + 0.44, wrapped, fontsize=6.25, color="#1E293B", va="center", linespacing=1.24)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
