@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第14章 14.4 タスクに優先度を付ける (`osbook_day14c`) (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`) (Issue #111)
+- **直前完了タスク**: 第14章 14.5 アイドルタスク (`osbook_day14d`) (`14/14.5_Idle_Task_with_HLT.ipynb`) (Issue #112)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -34,7 +34,7 @@
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
-| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (4/6) |
+| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (5/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **110 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **111 / 228 ユニット完了** |
 
 ---
 
@@ -305,8 +305,8 @@
   - 新規タグなし（`osbook_day13d` 常駐RR vs `osbook_day14b` `Main` イベント駆動スリープの定量比較・`14.4`/`14.5` 優先度上限プレビュー）、$S_{\text{13d}}(N_{\text{idle}})=1/(2+N_{\text{idle}})$ vs $S_{\text{14b}}(N_{\text{idle}})=1/(1+N_{\text{idle}})$ 導出（`N_idle=2` で `0 Hz` 理論 `4/3=1.333×` / `2 Hz` カーソル込 `160/125=1.280×` / 優先度上限 `480/125=3.840×`）、4指標分離（スケジューラ枠% vs HW稼働% `50%→36%`/`4%` vs 有効仕事 vs `Main` 起床レイテンシ `40〜60 ms`）、`Main` 再描画トラフィック `208.00→0.67 MB` (`312.5×` 削減)・ポアソン到着率臨界 `14.38 Hz`・`TaskB` 反復コスト分解（`Draw(160×52)` `66,560 B`）・6大落とし穴 M1〜M6（100ms量子化最大40% vs 10s 0.40%・`printk` 30.8倍・`int32` 0.60h・`HLT` 10ms tick起床）を C++20/GCC 15.2 `-Wall -Wextra -Wpedantic`/CMake/`ctest`（警告ゼロ・ホストマイクロベンチマーク `4.01 ms` vs `6.27 ms` 実測）・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全 12 セル実行エラーゼロ・`pytest`（`tests/test_ch14_benchmark_sleep.py` 5/5 & Ch14 全 15/15 パス）で完了
 - [x] **14.4 タスクに優先度を付ける (`osbook_day14c`)** (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`) (Issue #111)
   - `osbook_day14b` → `osbook_day14c` 全5コミット（`a6d2e58`, `3b5d0c8`, `bd8f004`, `b859136`, `60cbd9a`）・5ファイル差分 (`+122 / -41`, 正味 `+81`・`kernel/main.cpp` は機能変更ゼロで `Main=lv3`, `TaskB/Idle1/Idle2=lv1`)、`Task::kDefaultLevel=1` / `TaskManager::kMaxLevel=3`、`std::array<std::deque<Task*>, 4> running_`・`current_level_`・`level_changed_`、`SwitchTask()` 定常 $\mathcal{O}(1)$ / 再探索 $\mathcal{O}(L)$、`Sleep()` 冪等化 & C++17 互換 `Erase()` (`b859136`)、`Wakeup(level=-1)` レベル保持と `ChangeLevelRunning()` 3分岐（自己降格 `push_front` + `current_level_` 即時更新）、`3b5d0c8` 実バグ2件（実行中 `Wakeup` キュー未移動 / `empty()` 誤判定）と 6大落とし穴 P1〜P6（`level > kMaxLevel` 上限欠落・餓死・全タスク睡眠 UB）、`Main` 起床遅延 `40〜60 ms → 0〜20 ms`（平均 `10 ms`）・`TaskB` `day14c=32.0%` vs `day14d` 予告 `96.0%` (`3.00×` / `day13d` 比 `3.84×`) を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（警告ゼロ）・Python・300 DPI 図版 3 枚（`fig14_10`〜`fig14_12` 視覚検収済）・Notebook 全 12 セル実行エラーゼロ・`pytest`（`tests/test_ch14_priority_scheduling.py` 5/5 & Ch14 全 20/20 パス）で完了
-- [ ] **14.5 アイドルタスク (`osbook_day14d`)** (`14/14.5_Idle_Task_with_HLT.ipynb`)
-  - 全タスクがスリープした際の番兵となる最低優先度 `TaskIdle`（`hlt` ループ）の導入
+- [x] **14.5 アイドルタスク (`osbook_day14d`)** (`14/14.5_Idle_Task_with_HLT.ipynb`) (Issue #112)
+  - `osbook_day14c` → `osbook_day14d`（1コミット `67b7722` `2019-09-17`・3ファイル生差分 `+14/-21` / 純機能差分 `+10/-7`、`kernel/task.hpp` 機能変更なし）、`TaskIdle` の `kernel/task.cpp` 無名名前空間移設（`printk` 削除で共有 `console` 競合と 4KiB スタック浪費回避）と `TaskManager()` での最低優先度 `level 0` 番兵常駐登録（`task_manager == nullptr` 回避 & `kDefaultLevel=1` 誤登録防止のため `SetLevel(0).SetRunning(true)` + `running_[0].push_back(&idle)`）、`TaskID` 採番シフト（`Main=1`, `Idle=2`, `TaskB=3`）と 14.1 `fae3c5d` 動的 `taskb_id` の伏線回収、`TaskContext` 704B（`align=16`, `RSP%16==8`, `RFLAGS=0x0202`, `MXCSR=0x1F80`, `rdi=2`, `rsi=0`）、10s 500スロット（2Hz カーソル）`TaskB` 稼働時 `96.0%`（`day14c` 比 `3.00×` / `day13d` 比 `3.84×`）・`'s'` 睡眠時 `Idle(HLT)` `96.0%`（非 HLT 稼働 `4.0%`）・動的 `'s'→HLT→'w'`（`19/19/19`）・100Hz 周期ティック起床（`1,000` vs Tickless `20`, `50×`）・6大落とし穴 I1〜I6 を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（ch14 5/5 パス）・Python・300 DPI 図版 3 枚（`fig14_13`〜`fig14_15` 視覚検収済）・Notebook 全 12 セル（コード 6 セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch14_idle_task.py` 5/5 & Ch14 全 25/25 パス）で完了
 - [ ] **第14章 演習問題** (`14/14_Exercises.ipynb`)
 
 ### 第15章 ターミナル (`15/`)

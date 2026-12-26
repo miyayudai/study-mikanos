@@ -349,6 +349,9 @@ add_test(NAME test_ch14_benchmark_sleep COMMAND ch14_benchmark_sleep)
 add_executable(ch14_priority_scheduling src/ch14/os_chapter14_priority_scheduling.cpp)
 add_test(NAME test_ch14_priority_scheduling COMMAND ch14_priority_scheduling)
 
+add_executable(ch14_idle_task src/ch14/os_chapter14_idle_task.cpp)
+add_test(NAME test_ch14_idle_task COMMAND ch14_idle_task)
+
 
 
 

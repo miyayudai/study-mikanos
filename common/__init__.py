@@ -801,6 +801,11 @@ from common.os_sim import (
     generate_ch14_10_multilevel_run_queue_architecture,
     generate_ch14_11_change_level_and_bug_fixes,
     generate_ch14_12_priority_timeline_latency_and_starvation,
+    Day14dDiffCatalog,
+    IdleTaskSchedulerSimulator,
+    generate_ch14_13_idle_task_sentinel_architecture,
+    generate_ch14_14_idle_task_hlt_lifecycle_and_faults,
+    generate_ch14_15_day14d_timeline_cpu_and_power,
 )
 
 __all__ = [
@@ -1604,4 +1609,9 @@ __all__ = [
     "generate_ch14_10_multilevel_run_queue_architecture",
     "generate_ch14_11_change_level_and_bug_fixes",
     "generate_ch14_12_priority_timeline_latency_and_starvation",
+    "Day14dDiffCatalog",
+    "IdleTaskSchedulerSimulator",
+    "generate_ch14_13_idle_task_sentinel_architecture",
+    "generate_ch14_14_idle_task_hlt_lifecycle_and_faults",
+    "generate_ch14_15_day14d_timeline_cpu_and_power",
 ]

@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-864%20(ch14%2020%2F20%20passed)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-48.2%25%20(110%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-869%20(ch14%2025%2F25%20passed)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-48.7%25%20(111%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -101,7 +101,7 @@ cmake --build build
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | [`13_Exercises.ipynb`](13/13_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[-]` 進行中 (4/6) |
+| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[-]` 進行中 (5/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
@@ -308,6 +308,7 @@ cmake --build build
 | [`14.2_Per_Task_Event_Queue_and_Wakeup.ipynb`](14/14.2_Per_Task_Event_Queue_and_Wakeup.ipynb) | 14.2 イベントが来たら起床する（`osbook_day14b`・全6コミット・9ファイル差分 `+93/-62`・`main_queue = deque(32)` 廃止（偽通知 `32→0`）と `Task::msgs_{}`・`SendMessage`/`ReceiveMessage` (`std::optional<Message>`)・`CurrentTask()`・3通知元 `SendMessage(1,...)` 統一・`cli`〜`Sleep()`〜復帰後 `sti` による Lost Wakeup 防止と `hlt` 不要化・初期化順序 4コミット進化 (`f43c13b`/`69c48c9`)・500ms 25スロット比較（Main `7→0`/TaskB `6→9`/HLT `12→16`）・6大落とし穴・C++20/GCC 15.2 `-Werror`/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/14/14.2_Per_Task_Event_Queue_and_Wakeup.ipynb) |
 | [`14.3_Benchmarking_Task_Sleep_Efficiency.ipynb`](14/14.3_Benchmarking_Task_Sleep_Efficiency.ipynb) | 14.3 性能測定（新規タグなし・`osbook_day13d` vs `osbook_day14b` 比較・$S_{\text{13d}}=1/(2+N_{\text{idle}})$ vs $S_{\text{14b}}=1/(1+N_{\text{idle}})$・`0 Hz` 理論 `4/3=1.333×` / `2 Hz` カーソル込 `160/125=1.280×` / 14.4-14.5 優先度上限 `3.840×`・4指標分離（枠% vs HW稼働% vs 有効仕事 vs 起床レイテンシ `40〜60 ms`）・`Main` 再描画転送量 `208.00→0.67 MB` (`312.5×` 削減)・ポアソン到着率臨界 `14.38 Hz`・`Draw(160×52)` `66,560 B` コスト分解・6大落とし穴 M1〜M6（100ms 40% vs 10s 0.40%・`printk` 30.8倍・`int32` 0.60h）・C++20/GCC 15.2 マイクロベンチマーク実測・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/14/14.3_Benchmarking_Task_Sleep_Efficiency.ipynb) |
 | [`14.4_Multi_Level_Priority_Scheduling.ipynb`](14/14.4_Multi_Level_Priority_Scheduling.ipynb) | 14.4 タスクに優先度を付ける（`osbook_day14c`・全5コミット・5ファイル差分 `+122/-41`・`main.cpp` 無変更で `Main=lv3`/`TaskB,Idle=lv1`・4段 `running_` 配列と `current_level_`/`level_changed_`・定常 $\mathcal{O}(1)$/再探索 $\mathcal{O}(L)$・C++17 `Erase()` (`b859136`)・`Sleep()` 冪等化と `ChangeLevelRunning()` 自己降格 `push_front`・`3b5d0c8` 実バグ2件と6大落とし穴 P1〜P6・起床遅延 `40〜60→0〜20 ms`（平均 `10 ms`）・`TaskB` `32%` vs `14.5` 予告 `96%` (`3.00×`/`3.84×`)・餓死実証・C++20/GCC 15.2 `-Werror`/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/14/14.4_Multi_Level_Priority_Scheduling.ipynb) |
+| [`14.5_Idle_Task_with_HLT.ipynb`](14/14.5_Idle_Task_with_HLT.ipynb) | 14.5 アイドルタスク（`osbook_day14d`・commit `67b7722`・3ファイル生差分 `+14/-21`/純機能 `+10/-7`・無名名前空間 `TaskIdle` 移設と `printk` 削除・`TaskManager()` 内 `level 0` 番兵常駐登録（`nullptr`/`kDefaultLevel=1` 回避）・`TaskID` 採番シフト `Main=1`/`Idle=2`/`TaskB=3` と `fae3c5d` 伏線回収・704B `TaskContext` (`IF=1`/`RSP%16==8`)・`TaskB` 稼働 `96%` (`3.00×`/`3.84×`) vs `'s'` 睡眠 `HLT` `96%`（非 HLT 稼働 `4%`）・動的 `'s'→HLT→'w'`・100Hz 周期ティック起床（`1,000` vs `20`）・6大落とし穴 I1〜I6・C++20/GCC 15.2 `-Werror`/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/14/14.5_Idle_Task_with_HLT.ipynb) |
 
 
 

@@ -60199,3 +60199,677 @@ def generate_ch14_12_priority_timeline_latency_and_starvation(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+
+# =============================================================================
+# Chapter 14.5: Idle Task with HLT (osbook_day14d, commit 67b7722)
+# =============================================================================
+
+
+class Day14dDiffCatalog:
+    """Exact upstream diff metadata for osbook_day14c -> osbook_day14d (uchan-nos/mikanos)."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day14c"
+    TAG_TO: ClassVar[str] = "osbook_day14d"
+
+    COMMITS: ClassVar[list[dict[str, Any]]] = [
+        {
+            "hash": "67b7722",
+            "date": "2019-09-17",
+            "message": "register idle task at lowest level",
+            "added": 14,
+            "deleted": 21,
+            "func_added": 10,
+            "func_deleted": 7,
+        }
+    ]
+
+    FILES: ClassVar[list[dict[str, Any]]] = [
+        {"path": "kernel/main.cpp", "added": 2, "deleted": 7, "func_added": 0, "func_deleted": 7},
+        {"path": "kernel/task.cpp", "added": 12, "deleted": 10, "func_added": 10, "func_deleted": 0},
+        {"path": "kernel/task.hpp", "added": 0, "deleted": 4, "func_added": 0, "func_deleted": 0},
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        added = sum(f["added"] for f in cls.FILES)
+        deleted = sum(f["deleted"] for f in cls.FILES)
+        func_added = sum(f["func_added"] for f in cls.FILES)
+        func_deleted = sum(f["func_deleted"] for f in cls.FILES)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "file_count": len(cls.FILES),
+            "additions": added,
+            "deletions": deleted,
+            "net": added - deleted,
+            "func_additions": func_added,
+            "func_deletions": func_deleted,
+            "func_net": func_added - func_deleted,
+        }
+
+    @classmethod
+    def id_shift_table(cls) -> list[dict[str, Any]]:
+        return [
+            {"task": "Main", "day14c_id": 1, "day14c_level": 3, "day14d_id": 1, "day14d_level": 3},
+            {"task": "Idle (TaskIdle)", "day14c_id": "3, 4 (2個)", "day14c_level": 1, "day14d_id": 2, "day14d_level": 0},
+            {"task": "TaskB", "day14c_id": 2, "day14c_level": 1, "day14d_id": 3, "day14d_level": 1},
+        ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "I1",
+                "severity": "Critical",
+                "title": "コンストラクタ内 idle.Wakeup() の null 参照",
+                "location": "TaskManager::TaskManager()",
+                "detail": "task_manager = new TaskManager 代入前はグローバルが nullptr。SetLevel(0).SetRunning(true) + push_back が必須。",
+            },
+            {
+                "id": "I2",
+                "severity": "High",
+                "title": "TaskIdle を既定 level 1 で登録すると性能半減",
+                "location": "SetLevel(0) 欠落",
+                "detail": "kDefaultLevel=1 のままだと TaskB とラウンドロビンになり割当率が 96% → 48% へ半減する。",
+            },
+            {
+                "id": "I3",
+                "severity": "Critical",
+                "title": "旧 Sleep(2) ハードコード再発で Idle が眠る",
+                "location": "main.cpp 's' キー",
+                "detail": "day14d では ID=2 が Idle に移動。fae3c5d の taskb_id 動的取得が無いと Idle を眠らせ全空キュー UB になる。",
+            },
+            {
+                "id": "I4",
+                "severity": "High",
+                "title": "Idle の誤 Sleep / 誤昇格 (保護機構なし)",
+                "location": "day14d Sleep/Wakeup",
+                "detail": "TaskIdle は Sleep(2) や Wakeup(2, 3) から保護されていない。誤昇格すると Main(lv3) の応答枠を奪う。",
+            },
+            {
+                "id": "I5",
+                "severity": "Critical",
+                "title": "RFLAGS.IF=0 での HLT 永久停止",
+                "location": "InitContext(TaskIdle, 0)",
+                "detail": "IF=0 で hlt するとタイマ/xHCI 割り込みで復帰できない。rflags=0x202 (IF=1) 維持が絶対条件。",
+            },
+            {
+                "id": "I6",
+                "severity": "Medium",
+                "title": "level > kMaxLevel 上限欠落と未使用引数警告",
+                "location": "day14d Wakeup / TaskIdle",
+                "detail": "Wakeup は level=4 を拒否せず OOB UB。TaskIdle(task_id, data) は -Wextra で -Wunused-parameter 警告が出る。",
+            },
+        ]
+
+
+class IdleTaskSchedulerSimulator(PrioritySchedulerSimulator):
+    """Exact Python mirror of osbook_day14d TaskManager with sentinel TaskIdle at level 0."""
+
+    def __init__(self, idle_level: int = 0, register_idle: bool = True) -> None:
+        self.idle_id: int | None = None
+        super().__init__()
+        if register_idle:
+            idle = self.new_task("Idle")
+            idle.level = idle_level
+            idle.running = True
+            self.running[idle_level].append(idle)
+            self.idle_id = idle.task_id
+
+    def idle_sentinel_present(self) -> bool:
+        if self.idle_id is None:
+            return False
+        idle = self._find_task(self.idle_id)
+        if idle is None or not idle.running or idle.level != 0:
+            return False
+        return any(t is idle for t in self.running[0])
+
+    @classmethod
+    def simulate_day14d_workload(
+        cls,
+        total_slots: int = 500,
+        cursor_period_slots: int = 25,
+        taskb_starts_asleep: bool = False,
+        idle_level: int = 0,
+    ) -> dict[str, Any]:
+        """Simulate day14d boot (TaskB active) or 's' state (TaskB sleeping -> HLT)."""
+        mgr = cls(idle_level=idle_level, register_idle=True)
+        task_b = mgr.new_task("TaskB")
+        mgr.wakeup(task_b)  # default level = 1
+        assert task_b.task_id == 3 and mgr.idle_id == 2
+        if taskb_starts_asleep:
+            mgr.sleep(task_b)
+
+        timeline: list[str] = []
+        counts = {"Main": 0, "Idle": 0, "TaskB": 0}
+        pending_slot: int | None = None
+        latencies_slots: list[int] = []
+
+        for slot in range(total_slots):
+            if slot > 0 and slot % cursor_period_slots == 0:
+                mgr.send_message(1, "kTimerTimeout")
+                pending_slot = slot
+                mgr.switch_task(False)
+
+            cur = mgr.current_task()
+            timeline.append(cur.name)
+            counts[cur.name] += 1
+            if cur.name == "Main":
+                if pending_slot is not None:
+                    latencies_slots.append(slot - pending_slot)
+                    pending_slot = None
+                cur.msgs.clear()
+                mgr.sleep(cur)
+            else:
+                mgr.switch_task(False)
+            assert mgr.check_invariants()
+
+        active_slots = counts["Main"] + counts["TaskB"]
+        return {
+            "total_slots": total_slots,
+            "idle_level": idle_level,
+            "taskb_starts_asleep": taskb_starts_asleep,
+            "counts": counts,
+            "main_pct": 100.0 * counts["Main"] / total_slots,
+            "taskb_pct": 100.0 * counts["TaskB"] / total_slots,
+            "idle_hlt_pct": 100.0 * counts["Idle"] / total_slots,
+            "hw_active_pct": 100.0 * active_slots / total_slots,
+            "max_latency_ms": (max(latencies_slots) + 1) * 20.0 if latencies_slots else 0.0,
+            "timeline": timeline,
+        }
+
+    @classmethod
+    def simulate_dynamic_toggle(
+        cls,
+        total_slots: int = 60,
+        sleep_slot: int = 20,
+        wake_slot: int = 40,
+    ) -> dict[str, Any]:
+        """Simulate pressing 's' (sleep TaskB -> HLT) and 'w' (wakeup TaskB)."""
+        mgr = cls(idle_level=0, register_idle=True)
+        task_b = mgr.new_task("TaskB")
+        mgr.wakeup(task_b)
+        taskb_id = task_b.task_id
+
+        timeline: list[str] = []
+        levels: list[int] = []
+        for slot in range(total_slots):
+            if slot == sleep_slot:
+                mgr.send_message(1, "key:s")
+                mgr.switch_task(False)
+            elif slot == wake_slot:
+                mgr.send_message(1, "key:w")
+                mgr.switch_task(False)
+
+            cur = mgr.current_task()
+            timeline.append(cur.name)
+            levels.append(mgr.current_level)
+            if cur.name == "Main":
+                while cur.msgs:
+                    ev = cur.msgs.pop(0)
+                    if ev == "key:s":
+                        mgr.sleep(taskb_id)
+                    elif ev == "key:w":
+                        mgr.wakeup(taskb_id)
+                mgr.sleep(cur)
+            else:
+                mgr.switch_task(False)
+            assert mgr.idle_sentinel_present()
+            assert mgr.check_invariants()
+
+        return {
+            "total_slots": total_slots,
+            "sleep_slot": sleep_slot,
+            "wake_slot": wake_slot,
+            "timeline": timeline,
+            "levels": levels,
+            "before_s_taskb": timeline[:sleep_slot].count("TaskB"),
+            "during_s_idle": timeline[sleep_slot:wake_slot].count("Idle"),
+            "after_w_taskb": timeline[wake_slot:].count("TaskB"),
+        }
+
+    @classmethod
+    def chapter14_evolution_table(cls) -> list[dict[str, Any]]:
+        """Consistent 10 s (500 x 20 ms slots, 2 Hz cursor) comparison across Chapter 14."""
+        return [
+            {"stage": "day13d\n(常駐RR)", "main_pct": 25.0, "taskb_pct": 25.0, "idle_pct": 50.0, "max_lat_ms": 80.0},
+            {"stage": "day14a\n(B手動睡眠)", "main_pct": 33.3, "taskb_pct": 0.0, "idle_pct": 66.7, "max_lat_ms": 60.0},
+            {"stage": "day14b\n(単一RR+睡眠)", "main_pct": 4.0, "taskb_pct": 32.0, "idle_pct": 64.0, "max_lat_ms": 60.0},
+            {"stage": "day14c\n(Main=lv3)", "main_pct": 4.0, "taskb_pct": 32.0, "idle_pct": 64.0, "max_lat_ms": 20.0},
+            {"stage": "day14d\n(稼働時)", "main_pct": 4.0, "taskb_pct": 96.0, "idle_pct": 0.0, "max_lat_ms": 20.0},
+            {"stage": "day14d\n('s'睡眠時)", "main_pct": 4.0, "taskb_pct": 0.0, "idle_pct": 96.0, "max_lat_ms": 20.0},
+        ]
+
+    @classmethod
+    def tick_wakeup_metrics(cls, window_sec: int = 10, tick_hz: int = 100, cursor_hz: int = 2) -> dict[str, Any]:
+        """Compare ticked (MikanOS 100 Hz) vs tickless (NO_HZ concept) idle wakeups."""
+        return {
+            "window_sec": window_sec,
+            "tick_hz": tick_hz,
+            "cursor_hz": cursor_hz,
+            "ticked_wakeups": window_sec * tick_hz,
+            "tickless_wakeups": window_sec * cursor_hz,
+            "wakeup_ratio": tick_hz / cursor_hz,
+        }
+
+
+def generate_ch14_13_idle_task_sentinel_architecture(
+    output_path: str | Path = "14/result/fig14_13_idle_task_sentinel_architecture.png",
+) -> Path:
+    """Figure 14.13: osbook_day14d level-0 sentinel architecture, ID shift, and commit 67b7722 diff."""
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.6, 7.8), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.28, 1.0], height_ratios=[1.05, 1.0], hspace=0.38, wspace=0.22)
+    fig.suptitle(
+        "図 14.13  最低優先度アイドルタスク番兵構造 (osbook_day14d) と commit 67b7722 差分",
+        fontsize=13.4,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    # ---- Left (spanning 2 rows): 4-level running_ with TaskIdle sentinel ----
+    ax_q = fig.add_subplot(gs[:, 0])
+    ax_q.set_xlim(0, 10)
+    ax_q.set_ylim(0, 10)
+    ax_q.axis("off")
+    ax_q.set_title("① running_ 4 段優先度キュー (osbook_day14d 起動直後)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=8)
+
+    ax_q.add_patch(FancyBboxPatch((0.20, 1.55), 9.60, 7.80, boxstyle="round,pad=0.10", facecolor="#F8FAFC", edgecolor="#94A3B8", lw=1.2))
+    ax_q.text(0.42, 9.00, "TaskManager::running_  (Main=1@lv3, Idle=2@lv0 常駐, TaskB=3@lv1)", fontsize=7.0, fontweight="bold", color="#334155")
+
+    level_specs = [
+        (3, 7.25, "Highest (kMaxLevel)", "#EFF6FF", "#2563EB", [("Main (ID=1)", "イベント駆動・GUI", "#1D4ED8", "#DBEAFE")]),
+        (2, 5.50, "High", "#F8FAFC", "#64748B", []),
+        (1, 3.75, "Default (kDefaultLevel)", "#FFFBEB", "#D97706", [("TaskB (ID=3)", "カウンタ 96% 占有!", "#B45309", "#FEF3C7")]),
+        (0, 2.00, "Lowest (Sentinel)", "#F0FDF4", "#16A34A", [("Idle (ID=2)", "while(true) hlt;", "#15803D", "#DCFCE7")]),
+    ]
+    for lv, y0, role, bg, ec, items in level_specs:
+        ax_q.add_patch(FancyBboxPatch((0.45, y0), 8.05, 1.30, boxstyle="round,pad=0.06", facecolor=bg, edgecolor=ec, lw=1.6 if lv in (3, 1, 0) else 1.0))
+        ax_q.text(0.65, y0 + 0.86, f"level {lv}", fontsize=8.8, fontweight="bold", color=ec, va="center")
+        ax_q.text(0.65, y0 + 0.36, role, fontsize=6.4, color="#475569", va="center")
+        if items:
+            label, sub, tc, ibg = items[0]
+            ax_q.add_patch(FancyBboxPatch((3.10, y0 + 0.20), 4.85, 0.90, boxstyle="round,pad=0.05", facecolor=ibg, edgecolor=tc, lw=1.35))
+            ax_q.text(5.52, y0 + 0.80, label, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+            ax_q.text(5.52, y0 + 0.42, sub, ha="center", va="center", fontsize=6.7, color="#1E293B", family="monospace" if lv == 0 else "sans-serif")
+        else:
+            ax_q.text(5.52, y0 + 0.65, "(empty deque)", ha="center", va="center", fontsize=7.6, color="#94A3B8", style="italic")
+
+    # Top-down scan arrow stopping at sentinel
+    ax_q.annotate("", xy=(8.92, 2.25), xytext=(8.92, 8.35), arrowprops=dict(arrowstyle="->", color="#16A34A", lw=2.3))
+    ax_q.text(9.40, 5.30, "3→2→1→0 走査\nlv0 番兵で必ず停止\n(空キュー UB 根絶)", ha="center", va="center", fontsize=6.1, fontweight="bold", color="#15803D", rotation=90, linespacing=1.32)
+
+    ax_q.add_patch(FancyBboxPatch((0.20, 0.18), 9.60, 1.12, boxstyle="round,pad=0.08", facecolor="#F0FDF4", edgecolor="#16A34A", lw=1.2))
+    ax_q.text(
+        5.00,
+        0.74,
+        "★ コンストラクタ不変条件: TaskManager() 内で SetLevel(0).SetRunning(true) + running_[0].push_back(&idle)\n"
+        "   （まだ task_manager == nullptr のため Wakeup() 呼び出し禁止・kDefaultLevel=1 への誤登録防止）",
+        ha="center",
+        va="center",
+        fontsize=6.65,
+        color="#14532D",
+        linespacing=1.45,
+    )
+
+    # ---- Top-right: Migration from main.cpp to task.cpp + ID shift ----
+    ax_m = fig.add_subplot(gs[0, 1])
+    ax_m.set_xlim(0, 10)
+    ax_m.set_ylim(0, 10)
+    ax_m.axis("off")
+    ax_m.set_title("② 責務移設と TaskID 採番シフト (67b7722, 2019-09-17)", fontsize=9.8, fontweight="bold", color="#1E293B", pad=8)
+
+    ax_m.add_patch(FancyBboxPatch((0.20, 5.75), 4.35, 3.35, boxstyle="round,pad=0.08", facecolor="#FEF2F2", edgecolor="#DC2626", lw=1.25))
+    ax_m.text(2.38, 8.60, "day14c: main.cpp に混在", ha="center", fontsize=7.6, fontweight="bold", color="#B91C1C")
+    ax_m.text(2.38, 7.15, "Main: ID=1 (lv3)\nTaskB: ID=2 (lv1)\nIdle1: ID=3 (lv1, printk有)\nIdle2: ID=4 (lv1, printk有)", ha="center", va="center", fontsize=6.6, color="#7F1D1D", linespacing=1.55)
+
+    ax_m.annotate("", xy=(5.40, 7.42), xytext=(4.62, 7.42), arrowprops=dict(arrowstyle="->", color="#2563EB", lw=2.3))
+    ax_m.text(5.01, 7.98, "移設", ha="center", fontsize=6.7, fontweight="bold", color="#1D4ED8")
+
+    ax_m.add_patch(FancyBboxPatch((5.45, 5.75), 4.35, 3.35, boxstyle="round,pad=0.08", facecolor="#EFF6FF", edgecolor="#2563EB", lw=1.25))
+    ax_m.text(7.62, 8.60, "day14d: task.cpp 無名名前空間", ha="center", fontsize=7.4, fontweight="bold", color="#1D4ED8")
+    ax_m.text(7.62, 7.15, "Main: ID=1 (lv3)\nIdle: ID=2 (lv0, HLTのみ)\nTaskB: ID=3 (lv1) ← 移動!\n(data=0, printk 完全削除)", ha="center", va="center", fontsize=6.6, color="#1E3A8A", linespacing=1.55)
+
+    # ID shift warning table
+    ax_m.add_patch(FancyBboxPatch((0.20, 0.45), 9.60, 4.45, boxstyle="round,pad=0.08", facecolor="#FFFBEB", edgecolor="#D97706", lw=1.2))
+    ax_m.text(5.00, 4.30, "commit fae3c5d (14.1) の伏線回収: 動的 taskb_id の威力", ha="center", fontsize=7.7, fontweight="bold", color="#92400E")
+    rows = [
+        ("タスク名", "day14c ID (lv)", "day14d ID (lv)", "備考"),
+        ("Main", "1 (lv3)", "1 (lv3)", "不変"),
+        ("Idle", "3, 4 (lv1)", "2 (lv0)", "TaskManager 生成時に採番"),
+        ("TaskB", "2 (lv1)", "3 (lv1)", "旧 Sleep(2) なら誤爆!"),
+    ]
+    col_x = [0.42, 2.25, 4.32, 6.40]
+    col_w = [1.76, 1.98, 1.98, 3.16]
+    for r_idx, row in enumerate(rows):
+        ry = 3.20 - r_idx * 0.80
+        for c_idx, (cx, cw, val) in enumerate(zip(col_x, col_w, row)):
+            bg = "#92400E" if r_idx == 0 else ("#FEE2E2" if r_idx == 3 and c_idx == 3 else "white")
+            tc = "white" if r_idx == 0 else ("#B91C1C" if r_idx == 3 and c_idx == 3 else "#1E293B")
+            ax_m.add_patch(FancyBboxPatch((cx, ry), cw, 0.66, boxstyle="round,pad=0.02", facecolor=bg, edgecolor="#F59E0B" if r_idx > 0 else "#92400E", lw=0.7))
+            ax_m.text(cx + cw / 2, ry + 0.33, val, ha="center", va="center", fontsize=6.25, fontweight="bold" if r_idx == 0 or (r_idx == 3 and c_idx == 3) else "normal", color=tc)
+
+    # ---- Bottom-right: Raw vs Functional diff bar chart ----
+    ax_f = fig.add_subplot(gs[1, 1])
+    files = Day14dDiffCatalog.FILES[::-1]
+    labels = [f["path"].replace("kernel/", "") for f in files]
+    y = np.arange(len(files))
+    h = 0.28
+
+    raw_add = [f["added"] for f in files]
+    raw_del = [-f["deleted"] for f in files]
+    fn_add = [f["func_added"] for f in files]
+    fn_del = [-f["func_deleted"] for f in files]
+
+    ax_f.barh(y + h / 2, raw_add, height=h, color="#16A34A", alpha=0.45, label="生差分 追加 (+14)")
+    ax_f.barh(y + h / 2, raw_del, height=h, color="#DC2626", alpha=0.45, label="生差分 削除 (-21)")
+    ax_f.barh(y - h / 2, fn_add, height=h, color="#15803D", alpha=0.95, label="純機能 追加 (+10)")
+    ax_f.barh(y - h / 2, fn_del, height=h, color="#B91C1C", alpha=0.95, label="純機能 削除 (-7)")
+    ax_f.axvline(0, color="#334155", lw=1.0)
+
+    for i in range(len(files)):
+        if raw_add[i]:
+            ax_f.text(raw_add[i] + 0.4, y[i] + h / 2, f"+{raw_add[i]}", va="center", fontsize=6.7, color="#166534")
+        if raw_del[i]:
+            ax_f.text(raw_del[i] - 0.4, y[i] + h / 2, f"{raw_del[i]}", va="center", ha="right", fontsize=6.7, color="#991B1B")
+        if fn_add[i]:
+            ax_f.text(fn_add[i] + 0.4, y[i] - h / 2, f"+{fn_add[i]}", va="center", fontsize=6.7, fontweight="bold", color="#14532D")
+        if fn_del[i]:
+            ax_f.text(fn_del[i] - 0.4, y[i] - h / 2, f"{fn_del[i]}", va="center", ha="right", fontsize=6.7, fontweight="bold", color="#7F1D1D")
+
+    ax_f.set_yticks(y)
+    ax_f.set_yticklabels(labels, fontsize=8.2, family="monospace")
+    ax_f.set_xlim(-14.5, 16.5)
+    ax_f.set_xlabel("変更行数（#@@range_* 書籍コメントを分離表示）", fontsize=8.4, color="#334155")
+    ax_f.set_title("③ ファイル別差分: 生差分 (+14/-21) vs 純機能 (+10/-7)", fontsize=9.8, fontweight="bold", color="#1E293B", pad=8)
+    ax_f.legend(loc="lower right", fontsize=6.6, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_f.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax_f.spines[spine].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_14_idle_task_hlt_lifecycle_and_faults(
+    output_path: str | Path = "14/result/fig14_14_idle_task_hlt_lifecycle_and_faults.png",
+) -> Path:
+    """Figure 14.14: HLT wakeup lifecycle, Sleep(2) trap table, TaskContext layout, and 6 pitfalls."""
+    import textwrap
+
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.8, 8.8), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, hspace=0.33, wspace=0.20, height_ratios=[0.95, 1.15])
+    fig.suptitle(
+        "図 14.14  TaskIdle の HLT 省電力ライフサイクル・Sleep(2) 誤爆比較・6 大落とし穴監査",
+        fontsize=13.3,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    # ---- Panel 1: HLT hardware wakeup lifecycle ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title("① HLT 省電力停止と割り込み起床シーケンス (IF=1)", fontsize=9.9, fontweight="bold", color="#1E293B", pad=6)
+
+    nodes = [
+        (0.35, 6.25, 2.75, 2.35, "Main / TaskB\n全員 Sleep()", "running_[1..3] 空\n3→2→1→0 走査", "#EFF6FF", "#2563EB"),
+        (3.62, 6.25, 2.75, 2.35, "TaskIdle (lv0)\nwhile(true) hlt;", "IF=1 (RFLAGS=0x202)\nCPU C1 停止状態", "#F0FDF4", "#16A34A"),
+        (6.90, 6.25, 2.75, 2.35, "外部割り込み\n(IRQ 発生)", "LAPIC 10ms / xHCI\nHLT から即起床", "#FEF3C7", "#D97706"),
+        (6.90, 1.55, 2.75, 2.35, "ISR 実行 &\nSendMessage(1)", "EOI 発行・Wakeup\nlevel_changed_=true", "#FFEDD5", "#EA580C"),
+        (3.62, 1.55, 2.75, 2.35, "iretq 復帰 →\n次切替 (0〜20ms)", "20ms タスクタイマで\nMain (lv3) に切替", "#EDE9FE", "#7C3AED"),
+        (0.35, 1.55, 2.75, 2.35, "Main (lv3)\nイベント処理", "処理完了後 Sleep()\n→ 再び Idle へ", "#DBEAFE", "#1D4ED8"),
+    ]
+    for x0, y0, w, h, title, sub, bg, ec in nodes:
+        ax1.add_patch(FancyBboxPatch((x0, y0), w, h, boxstyle="round,pad=0.07", facecolor=bg, edgecolor=ec, lw=1.4))
+        ax1.text(x0 + w / 2, y0 + h * 0.68, title, ha="center", va="center", fontsize=7.0, fontweight="bold", color=ec, linespacing=1.25)
+        ax1.text(x0 + w / 2, y0 + h * 0.25, sub, ha="center", va="center", fontsize=6.0, color="#1E293B", linespacing=1.25)
+
+    arrows = [
+        ((3.15, 7.42), (3.57, 7.42)),
+        ((6.42, 7.42), (6.85, 7.42)),
+        ((8.27, 6.18), (8.27, 3.98)),
+        ((6.85, 2.72), (6.42, 2.72)),
+        ((3.57, 2.72), (3.15, 2.72)),
+        ((1.72, 3.98), (1.72, 6.18)),
+    ]
+    for p0, p1 in arrows:
+        ax1.annotate("", xy=p1, xytext=p0, arrowprops=dict(arrowstyle="->", color="#475569", lw=1.7))
+
+    ax1.text(5.0, 0.55, "※ SendMessage(1) 自体は即時 SwitchContext しないため、起床まで最大 20 ms（平均 10 ms）は Idle が HLT 待機。", ha="center", va="center", fontsize=6.3, color="#475569")
+
+    # ---- Panel 2: Hard-coded Sleep(2) vs taskb_id truth table ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title("② 操作別影響マトリクス: ID 採番シフトと番兵破壊", fontsize=9.9, fontweight="bold", color="#1E293B", pad=6)
+
+    headers = ["呼び出し操作", "day14c での結果", "day14d での結果", "安全性"]
+    col_x = [0.22, 2.55, 5.15, 7.75]
+    col_w = [2.25, 2.50, 2.50, 2.02]
+    rows = [
+        ("Sleep(taskb_id)", "TaskB(2) 停止", "TaskB(3) 停止", "安全 ✓"),
+        ("Sleep(2) 旧記述", "TaskB(2) 停止", "Idle(2) が停止!", "危険 ✗ (UB)"),
+        ("Wakeup(2, 1)", "TaskB(2) lv1", "Idle(2) が lv1!", "性能半減 ✗"),
+        ("Wakeup(2, 3)", "TaskB(2) lv3", "Idle(2) が lv3!", "応答悪化 ✗"),
+        ("Wakeup(3) 既定", "Idle1(3) lv1", "TaskB(3) lv1", "安全 ✓"),
+    ]
+    for cx, cw, h in zip(col_x, col_w, headers):
+        ax2.add_patch(FancyBboxPatch((cx, 7.70), cw, 1.32, boxstyle="round,pad=0.04", facecolor="#1E293B", edgecolor="#1E293B", lw=1.0))
+        ax2.text(cx + cw / 2, 8.36, h, ha="center", va="center", fontsize=6.9, fontweight="bold", color="white")
+
+    for r_idx, row in enumerate(rows):
+        y0 = 6.12 - r_idx * 1.42
+        bad = r_idx in (1, 2, 3)
+        for c_idx, (cx, cw, val) in enumerate(zip(col_x, col_w, row)):
+            bg = "#FEF2F2" if (bad and c_idx in (2, 3)) else ("#F0FDF4" if (not bad and c_idx == 3) else "#F8FAFC")
+            ec = "#DC2626" if (bad and c_idx == 3) else ("#16A34A" if (not bad and c_idx == 3) else "#CBD5E1")
+            tc = "#B91C1C" if (bad and c_idx in (2, 3)) else ("#15803D" if (not bad and c_idx == 3) else "#1E293B")
+            ax2.add_patch(FancyBboxPatch((cx, y0), cw, 1.18, boxstyle="round,pad=0.03", facecolor=bg, edgecolor=ec, lw=1.0))
+            ax2.text(cx + cw / 2, y0 + 0.59, val, ha="center", va="center", fontsize=6.5, fontweight="bold" if c_idx in (0, 3) else "normal", color=tc)
+
+    # ---- Panel 3: TaskIdle TaskContext & stack memory budget ----
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.set_xlim(0, 10)
+    ax3.set_ylim(0, 10)
+    ax3.axis("off")
+    ax3.set_title("③ TaskIdle の初期レジスタ (704 B) と 4 KiB スタック余裕", fontsize=9.9, fontweight="bold", color="#1E293B", pad=6)
+
+    # Left sub-card: TaskContext key fields
+    ax3.add_patch(FancyBboxPatch((0.20, 0.50), 4.70, 8.65, boxstyle="round,pad=0.08", facecolor="#F8FAFC", edgecolor="#64748B", lw=1.2))
+    ax3.text(2.55, 8.68, "InitContext(TaskIdle, 0)", ha="center", fontsize=7.6, fontweight="bold", color="#0F172A", family="monospace")
+    fields = [
+        ("0x00 cr3", "GetCR3() (同一空間)"),
+        ("0x08 rip", "&TaskIdle (無名空間)"),
+        ("0x10 rflags", "0x0202 (IF=1 必須!)"),
+        ("0x20 cs / ss", "kKernelCS / kKernelSS"),
+        ("0x60 rdi", "2 (TaskIdle ID)"),
+        ("0x68 rsi", "0 (data 未使用)"),
+        ("0x70 rsp", "(end & ~0xF) - 8"),
+        ("0xD8 MXCSR", "0x1F80 (例外マスク)"),
+    ]
+    for i, (k, v) in enumerate(fields):
+        fy = 7.45 - i * 0.90
+        hi = k in ("0x10 rflags", "0x70 rsp")
+        ax3.add_patch(FancyBboxPatch((0.40, fy), 4.30, 0.72, boxstyle="round,pad=0.02", facecolor="#DCFCE7" if hi else "white", edgecolor="#16A34A" if hi else "#CBD5E1", lw=0.9))
+        ax3.text(0.55, fy + 0.36, k, va="center", fontsize=6.4, fontweight="bold", color="#14532D" if hi else "#334155", family="monospace")
+        ax3.text(4.55, fy + 0.36, v, va="center", ha="right", fontsize=6.2, color="#1E293B")
+
+    # Right sub-card: Stack bar comparison (printk removed!)
+    ax3.add_patch(FancyBboxPatch((5.25, 0.50), 4.55, 8.65, boxstyle="round,pad=0.08", facecolor="#F8FAFC", edgecolor="#64748B", lw=1.2))
+    ax3.text(7.52, 8.68, "4,096 B スタック使用量比較", ha="center", fontsize=7.6, fontweight="bold", color="#0F172A")
+    # Capacity line
+    ax3.plot([5.65, 9.40], [7.80, 7.80], color="#DC2626", lw=1.5, linestyle="--")
+    ax3.text(7.52, 7.98, "上限: 4,096 B (kDefaultStackBytes)", ha="center", fontsize=6.0, fontweight="bold", color="#B91C1C")
+    # Day14c bar (printk buffer risk)
+    ax3.add_patch(Rectangle((5.95, 2.75), 1.15, 4.45, facecolor="#FCA5A5", edgecolor="#DC2626", lw=1.1))
+    ax3.text(6.52, 4.98, "printk\n+ISR\n(大型)", ha="center", va="center", fontsize=6.4, fontweight="bold", color="#7F1D1D")
+    ax3.text(6.52, 1.98, "day14c\nTaskIdle\n(printk有)", ha="center", va="center", fontsize=6.1, color="#334155")
+    # Day14d bar (tiny!)
+    ax3.add_patch(Rectangle((7.90, 2.75), 1.15, 0.52, facecolor="#86EFAC", edgecolor="#16A34A", lw=1.1))
+    ax3.text(8.47, 3.60, "IRQ枠のみ\n≈ 40〜200B\n(極小・安全)", ha="center", va="bottom", fontsize=6.2, fontweight="bold", color="#15803D")
+    ax3.text(8.47, 1.98, "day14d\nTaskIdle\n(HLTのみ)", ha="center", va="center", fontsize=6.1, color="#334155")
+    ax3.text(7.52, 0.90, "※ 概念比較（printk 削除で共有 console 競合も根絶）", ha="center", fontsize=5.55, color="#64748B")
+
+    # ---- Panel 4: 6 Pitfalls card grid ----
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.set_xlim(0, 10)
+    ax4.set_ylim(0, 10)
+    ax4.axis("off")
+    ax4.set_title("④ アイドルタスク設計の 6 大落とし穴 (I1〜I6)", fontsize=9.9, fontweight="bold", color="#1E293B", pad=6)
+
+    sev_color = {"Critical": "#DC2626", "High": "#EA580C", "Medium": "#D97706"}
+    sev_bg = {"Critical": "#FEE2E2", "High": "#FFEDD5", "Medium": "#FEF3C7"}
+    for idx, p in enumerate(Day14dDiffCatalog.audit_pitfalls()):
+        y0 = 8.42 - idx * 1.62
+        sc = sev_color[p["severity"]]
+        ax4.add_patch(FancyBboxPatch((0.12, y0), 9.76, 1.38, boxstyle="round,pad=0.05", facecolor=sev_bg[p["severity"]], edgecolor=sc, lw=1.15))
+        ax4.text(0.30, y0 + 1.12, f"{p['id']} [{p['severity']}] {p['title']}", fontsize=6.8, fontweight="bold", color=sc, va="center")
+        ax4.text(9.68, y0 + 1.12, p["location"], fontsize=5.7, color="#475569", ha="right", va="center")
+        wrapped = "\n".join(textwrap.wrap(p["detail"], width=58))
+        ax4.text(0.32, y0 + 0.44, wrapped, fontsize=5.8, color="#1E293B", va="center", linespacing=1.22)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_15_day14d_timeline_cpu_and_power(
+    output_path: str | Path = "14/result/fig14_15_day14d_timeline_cpu_and_power.png",
+) -> Path:
+    """Figure 14.15: Dynamic 's'->HLT->'w' timeline, Chapter 14 evolution, and 100 Hz tick wakeups."""
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.6, 8.2), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, hspace=0.40, wspace=0.24, height_ratios=[1.05, 1.0])
+    fig.suptitle(
+        "図 14.15  day14d 動的省電力ガントチャート・第 14 章進化まとめ・100 Hz タイマ起床解析",
+        fontsize=13.3,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    color_map = {"Main": "#2563EB", "TaskB": "#16A34A", "Idle": "#94A3B8", "Idle1": "#94A3B8", "Idle2": "#CBD5E1"}
+
+    # ---- Top panel: 60-slot (1,200 ms) Gantt chart ----
+    ax_g = fig.add_subplot(gs[0, :])
+    day14c_res = PrioritySchedulerSimulator.simulate_priority_workload(total_slots=60, cursor_period_slots=25, idle_level=1)
+    day14d_boot = IdleTaskSchedulerSimulator.simulate_day14d_workload(total_slots=60, cursor_period_slots=25, taskb_starts_asleep=False)
+    day14d_dyn = IdleTaskSchedulerSimulator.simulate_dynamic_toggle(total_slots=60, sleep_slot=20, wake_slot=40)
+
+    lanes = [
+        ("day14c\n(Idle1/2=lv1)", day14c_res["timeline"], 2.50),
+        ("day14d 稼働\n(Idle=lv0)", day14d_boot["timeline"], 1.25),
+        ("day14d 動的\n('s'→HLT→'w')", day14d_dyn["timeline"], 0.00),
+    ]
+    for label, tl, ybase in lanes:
+        for slot, name in enumerate(tl):
+            ax_g.add_patch(Rectangle((slot * 20, ybase - 0.28), 19.2, 0.56, facecolor=color_map[name], edgecolor="white", lw=0.35))
+
+    ax_g.axvline(400, color="#DC2626", lw=1.9, linestyle="--", zorder=3)
+    ax_g.axvline(800, color="#15803D", lw=1.9, linestyle="--", zorder=3)
+    ax_g.text(400, 0.54, "t=400ms: 's' → Sleep(taskb_id)", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#B91C1C", zorder=10,
+              bbox=dict(boxstyle="round,pad=0.20", facecolor="white", edgecolor="#FCA5A5", lw=0.9))
+    ax_g.text(800, 0.54, "t=800ms: 'w' → Wakeup(taskb_id)", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#15803D", zorder=10,
+              bbox=dict(boxstyle="round,pad=0.20", facecolor="white", edgecolor="#86EFAC", lw=0.9))
+    ax_g.text(600, -0.45, "← Idle (lv0): HLT C1 省電力待機 (19 スロット) →", ha="center", va="top", fontsize=6.9, fontweight="bold", color="#475569")
+
+    ax_g.set_yticks([0.00, 1.25, 2.50])
+    ax_g.set_yticklabels([l[0] for l in lanes[::-1]], fontsize=8.3, fontweight="bold")
+    ax_g.set_xlim(0, 1200)
+    ax_g.set_ylim(-0.72, 3.12)
+    ax_g.set_xlabel("経過時間 [ms]  (1 スロット = 20 ms, 合計 60 スロット = 1,200 ms)", fontsize=8.7, color="#334155")
+    ax_g.set_title("① 60 スロット (1.2 s) ガントチャート: day14c vs day14d 稼働 vs 's'→HLT→'w' 動的切替", fontsize=10.1, fontweight="bold", color="#1E293B", pad=22)
+    handles = [
+        patches.Patch(facecolor=color_map["Main"], label="Main (lv3: GUI/イベント)"),
+        patches.Patch(facecolor=color_map["TaskB"], label="TaskB (lv1: カウンタ)"),
+        patches.Patch(facecolor=color_map["Idle"], label="Idle / Idle1 (HLT)"),
+        patches.Patch(facecolor=color_map["Idle2"], label="Idle2 (day14c HLT)"),
+    ]
+    ax_g.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.00), ncol=4, fontsize=7.5, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_g.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.7)
+    for spine in ("top", "right"):
+        ax_g.spines[spine].set_visible(False)
+
+    # ---- Bottom-left: Full Chapter 14 stacked CPU share evolution ----
+    ax_e = fig.add_subplot(gs[1, 0])
+    evo = IdleTaskSchedulerSimulator.chapter14_evolution_table()
+    stages = [e["stage"] for e in evo]
+    main_v = np.array([e["main_pct"] for e in evo])
+    taskb_v = np.array([e["taskb_pct"] for e in evo])
+    idle_v = np.array([e["idle_pct"] for e in evo])
+    x = np.arange(len(evo))
+
+    ax_e.bar(x, main_v, width=0.58, color="#2563EB", label="Main [%]")
+    ax_e.bar(x, taskb_v, width=0.58, bottom=main_v, color="#16A34A", label="TaskB [%]")
+    ax_e.bar(x, idle_v, width=0.58, bottom=main_v + taskb_v, color="#94A3B8", label="Idle (HLT) [%]")
+
+    for i in range(len(evo)):
+        if taskb_v[i] >= 10:
+            ax_e.text(i, main_v[i] + taskb_v[i] / 2, f"{taskb_v[i]:.0f}%", ha="center", va="center", fontsize=7.2, fontweight="bold", color="white")
+        if idle_v[i] >= 10:
+            ax_e.text(i, main_v[i] + taskb_v[i] + idle_v[i] / 2, f"{idle_v[i]:.0f}%", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#0F172A")
+        ax_e.text(i, 102.0, f"≤{evo[i]['max_lat_ms']:.0f}ms", ha="center", va="bottom", fontsize=6.2, fontweight="bold", color="#1D4ED8")
+
+    ax_e.set_xticks(x)
+    ax_e.set_xticklabels(stages, fontsize=7.0)
+    ax_e.set_ylim(0, 128)
+    ax_e.set_ylabel("スケジューラ枠割当率 [%] (10 s, 2 Hz)", fontsize=8.4, color="#334155")
+    ax_e.set_title("② 第 14 章 5 段階進化（上段数値は Main 最大起床遅延）", fontsize=9.9, fontweight="bold", color="#1E293B", pad=8)
+    ax_e.legend(loc="upper center", bbox_to_anchor=(0.5, 0.99), ncol=3, fontsize=6.9, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_e.grid(axis="y", linestyle=":", color="#CBD5E1", alpha=0.7)
+    for spine in ("top", "right"):
+        ax_e.spines[spine].set_visible(False)
+
+    # ---- Bottom-right: HW active % and 100 Hz tick wakeup count ----
+    ax_p = fig.add_subplot(gs[1, 1])
+    w = IdleTaskSchedulerSimulator.tick_wakeup_metrics(window_sec=10, tick_hz=100, cursor_hz=2)
+    cats = ["ビジーウェイト\n(HLT なし)", "day13d\n(常駐RR)", "day14d\n('s' 睡眠・HLT)", "概念: Tickless\n(2Hz のみ起床)"]
+    active_pct = [100.0, 50.0, 4.0, 4.0]
+    wakeups = [0, w["ticked_wakeups"], w["ticked_wakeups"], w["tickless_wakeups"]]
+    xp = np.arange(len(cats))
+    bw = 0.36
+
+    b1 = ax_p.bar(xp - bw / 2, active_pct, bw, color="#EA580C", alpha=0.88, label="CPU 非 HLT 稼働率 [%] (左軸)")
+    ax_p.set_ylabel("CPU 非 HLT 稼働率 [%]", fontsize=8.3, color="#C2410C")
+    ax_p.set_ylim(0, 130)
+    ax_p.set_xticks(xp)
+    ax_p.set_xticklabels(cats, fontsize=7.2)
+    for b, v in zip(b1, active_pct):
+        ax_p.text(b.get_x() + b.get_width() / 2, v + 2.5, f"{v:.0f}%", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color="#C2410C")
+
+    ax_p2 = ax_p.twinx()
+    b2 = ax_p2.bar(xp + bw / 2, wakeups, bw, color="#2563EB", alpha=0.82, label="10 s あたり HLT 起床回数 (右軸)")
+    ax_p2.set_ylabel("10 s あたり HLT 起床回数 [回]", fontsize=8.3, color="#1D4ED8")
+    ax_p2.set_ylim(0, 1320)
+    for b, v in zip(b2, wakeups):
+        lbl = "常時稼働" if v == 0 else f"{v}回"
+        ax_p2.text(b.get_x() + b.get_width() / 2, v + 28, lbl, ha="center", va="bottom", fontsize=6.6, fontweight="bold", color="#1D4ED8")
+
+    ax_p.set_title("③ 省電力モデル: 100 Hz 周期ティック起床の残余コスト (概念解析)", fontsize=9.7, fontweight="bold", color="#1E293B", pad=8)
+    h1, lb1 = ax_p.get_legend_handles_labels()
+    h2, lb2 = ax_p2.get_legend_handles_labels()
+    ax_p.legend(h1 + h2, lb1 + lb2, loc="upper right", fontsize=6.8, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_p.grid(axis="y", linestyle=":", color="#CBD5E1", alpha=0.7)
+    ax_p.spines["top"].set_visible(False)
+    ax_p2.spines["top"].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
