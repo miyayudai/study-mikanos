@@ -790,6 +790,11 @@ from common.os_sim import (
     generate_ch14_04_per_task_event_queue_arch,
     generate_ch14_05_lost_wakeup_and_init_order,
     generate_ch14_06_event_driven_sleep_timeline,
+    SleepBenchmarkCatalog,
+    SleepBenchmarkSimulator,
+    generate_ch14_07_busy_vs_sleep_counter_benchmark,
+    generate_ch14_08_cpu_accounting_and_event_rate_sweep,
+    generate_ch14_09_idle_overhead_and_measurement_pitfalls,
 )
 
 __all__ = [
@@ -1582,4 +1587,9 @@ __all__ = [
     "generate_ch14_04_per_task_event_queue_arch",
     "generate_ch14_05_lost_wakeup_and_init_order",
     "generate_ch14_06_event_driven_sleep_timeline",
+    "SleepBenchmarkCatalog",
+    "SleepBenchmarkSimulator",
+    "generate_ch14_07_busy_vs_sleep_counter_benchmark",
+    "generate_ch14_08_cpu_accounting_and_event_rate_sweep",
+    "generate_ch14_09_idle_overhead_and_measurement_pitfalls",
 ]

@@ -58569,3 +58569,822 @@ def generate_ch14_06_event_driven_sleep_timeline(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 14.3: Benchmarking Task Sleep Efficiency (day13d vs day14b)
+# =============================================================================
+
+
+class SleepBenchmarkCatalog:
+    """Verified facts, constants, and 6 measurement pitfalls for Section 14.3."""
+
+    NO_NEW_TAG_NOTE: ClassVar[str] = (
+        "14.3 節には新規 Git タグはなく、osbook_day13d（ビジーループ常駐 RR）と "
+        "osbook_day14b（Main イベント駆動スリープ）を定量比較し、"
+        "14.4/14.5（osbook_day14c/14d）の優先度スケジューリングの必然性を導出する。"
+    )
+
+    CONSTANTS: ClassVar[dict[str, int]] = {
+        "kTimerFreq": 100,
+        "kTickPeriodMs": 10,
+        "kTaskTimerPeriod": 2,
+        "kQuantumMs": 20,
+        "kTimer05Sec": 50,
+        "kCursorPeriodSlots": 25,
+        "kWindowWidth": 160,
+        "kWindowHeight": 52,
+        "kBytesPerPixel": 4,
+        "kWindowPixels": 160 * 52,
+        "kWindowBytes": 160 * 52 * 4,
+        "kCounterBoxW": 8 * 10,
+        "kCounterBoxH": 16,
+        "kCounterBoxPixels": 80 * 16,
+    }
+
+    COMPARISON_DIFF_FACTS: ClassVar[list[dict[str, str]]] = [
+        {
+            "aspect": "メインループ待機",
+            "day13d": "if (main_queue->size() == 0) { sti; hlt; }",
+            "day14b": "if (!main_task.ReceiveMessage()) { main_task.Sleep(); sti; }",
+            "impact": "Main がランキューから外れ TaskB へ 20 ms 枠を譲渡",
+        },
+        {
+            "aspect": "イベントキュー",
+            "day13d": "グローバル main_queue = new deque(32)",
+            "day14b": "タスク固有 Task::msgs_{} (空初期化)",
+            "impact": "起動時の偽 kInterruptXHCI 32 件を完全解消",
+        },
+        {
+            "aspect": "Main 再描画頻度",
+            "day13d": "25% 枠内で毎ループ連続 Draw(160×52)",
+            "day14b": "イベント起床時（例: 2 Hz カーソル）のみ 1 回描画",
+            "impact": "VRAM/back_buffer_ 転送量を 300× 超削減",
+        },
+        {
+            "aspect": "TaskIdle 競合",
+            "day13d": "Idle1/2 が RR で 2/4 = 50.0% を占有",
+            "day14b": "Idle1/2 が RR で 2/3 = 66.7% を占有（悪化!）",
+            "impact": "14.4/14.5 の優先度分離が必須となる決定的証拠",
+        },
+        {
+            "aspect": "TaskB キー制御",
+            "day13d": "スリープ不可（常に 25% 稼働）",
+            "day14b": "'s' で Sleep / 'w' で Wakeup",
+            "impact": "両方睡眠時は 96〜100% HLT（省電力測定が可能）",
+        },
+    ]
+
+    @classmethod
+    def audit_measurement_pitfalls(cls) -> list[dict[str, str]]:
+        """Return 6 measurement pitfalls (M1-M6) for Section 14.3 benchmarking."""
+        return [
+            {
+                "id": "M1",
+                "severity": "High",
+                "pitfall": "タイマ量子化と短時間窓誤差",
+                "location": "kTaskTimerPeriod=2",
+                "detail": "100 ms(5枠)測定では境界ズレで最大40%誤差。10 s(500枠)以上なら0.5%未満に収束",
+            },
+            {
+                "id": "M2",
+                "severity": "High",
+                "pitfall": "観測者効果 (printk 干渉)",
+                "location": "main.cpp:135 TaskB()",
+                "detail": "TaskB 内で printk すると 256,000px スクロール(窓の30.8倍)が発生し測定値が歪む",
+            },
+            {
+                "id": "M3",
+                "severity": "Medium",
+                "pitfall": "signed int32 カウンタ溢れ",
+                "location": "main.cpp:138",
+                "detail": "int count は 2,147,483,647 で UB 折返し。1M iter/s なら約 35.8 分で到達",
+            },
+            {
+                "id": "M4",
+                "severity": "Critical",
+                "pitfall": "割当枠% vs ハードウェア稼働%混同",
+                "location": "TaskIdle (hlt)",
+                "detail": "QEMU CPU率は HLT で下がるが TaskB 壁時計速度は 2 つの Idle 枠待ちで 1/3 止まり",
+            },
+            {
+                "id": "M5",
+                "severity": "Medium",
+                "pitfall": "Main 描画帯域競合と計測差",
+                "location": "back_buffer_ / VRAM",
+                "detail": "day13d は 1 回 33.28 kB (32.50 KiB) の Draw を連続実行。実機 VRAM では影響大",
+            },
+            {
+                "id": "M6",
+                "severity": "Low",
+                "pitfall": "Idle 枠内の 10 ms tick 起床",
+                "location": "LAPIC 100 Hz IRQ",
+                "detail": "20 ms の TaskIdle 枠でも 10 ms 毎に tick++ で HLT 解除し即再 HLT する",
+            },
+        ]
+
+
+class SleepBenchmarkSimulator:
+    """Deterministic analytical & slot-level simulator for Section 14.3."""
+
+    WINDOW_BYTES: ClassVar[int] = 160 * 52 * 4  # 33,280 B
+    QUANTUM_MS: ClassVar[int] = 20
+    TICK_MS: ClassVar[int] = 10
+    CURSOR_PERIOD_SLOTS: ClassVar[int] = 25  # 500 ms
+
+    @staticmethod
+    def theoretical_taskb_share(num_idle: int, *, main_sleeping: bool) -> float:
+        """Exact TaskB RR slot fraction with 0 Hz external events."""
+        if num_idle < 0:
+            raise ValueError("num_idle must be non-negative")
+        return 1.0 / (1 + num_idle) if main_sleeping else 1.0 / (2 + num_idle)
+
+    @staticmethod
+    def theoretical_speedup(num_idle: int) -> float:
+        """Exact 0 Hz event speedup of day14b over day13d: (2+N_idle)/(1+N_idle)."""
+        return (
+            SleepBenchmarkSimulator.theoretical_taskb_share(num_idle, main_sleeping=True)
+            / SleepBenchmarkSimulator.theoretical_taskb_share(num_idle, main_sleeping=False)
+        )
+
+    @classmethod
+    def simulate_mode(
+        cls,
+        mode: str,
+        total_slots: int = 500,
+        cursor_period_slots: int = 25,
+    ) -> dict[str, Any]:
+        """Simulate exact 20 ms round-robin or priority preview over total_slots."""
+        valid = {
+            "day13d_busy",
+            "day14a_taskb_sleep",
+            "day14b_main_sleep",
+            "day14b_both_sleep",
+            "priority_preview",
+        }
+        if mode not in valid:
+            raise ValueError(f"Unknown mode: {mode}")
+
+        if mode in {"day13d_busy", "day14b_main_sleep"}:
+            running = [1, 2, 3, 4]
+        elif mode in {"day14a_taskb_sleep", "day14b_both_sleep"}:
+            running = [1, 3, 4]
+        else:
+            running = [1, 2]
+
+        sleeping_mode = mode in {"day14b_main_sleep", "day14b_both_sleep", "priority_preview"}
+        main_has_msg = True
+        timeline: list[int] = []
+        main_slots = taskb_slots = idle_slots = wakeups = 0
+        cum_taskb: list[int] = []
+        running_sum_b = 0
+
+        for slot in range(total_slots):
+            if slot > 0 and cursor_period_slots > 0 and slot % cursor_period_slots == 0:
+                main_has_msg = True
+                if sleeping_mode and 1 not in running:
+                    if mode == "priority_preview":
+                        running.insert(0, 1)
+                    else:
+                        running.append(1)
+                    wakeups += 1
+
+            cur = running.pop(0)
+            timeline.append(cur)
+
+            if cur == 1:
+                main_slots += 1
+                if sleeping_mode:
+                    if main_has_msg:
+                        main_has_msg = False
+                else:
+                    running.append(cur)
+            elif cur == 2:
+                taskb_slots += 1
+                running_sum_b += 1
+                running.append(cur)
+            else:
+                idle_slots += 1
+                running.append(cur)
+            cum_taskb.append(running_sum_b)
+
+        hw_active_slots = main_slots + taskb_slots
+        denom = float(total_slots)
+        return {
+            "mode": mode,
+            "total_slots": total_slots,
+            "timeline": timeline,
+            "cum_taskb_slots": cum_taskb,
+            "main_slots": main_slots,
+            "taskb_slots": taskb_slots,
+            "idle_slots": idle_slots,
+            "hw_active_slots": hw_active_slots,
+            "main_wakeups": wakeups,
+            "idle_tick_wakeups": idle_slots * 2,
+            "main_pct": 100.0 * main_slots / denom,
+            "taskb_pct": 100.0 * taskb_slots / denom,
+            "idle_pct": 100.0 * idle_slots / denom,
+            "hw_active_pct": 100.0 * hw_active_slots / denom,
+        }
+
+    @classmethod
+    def compare_all_modes(cls, total_slots: int = 500) -> dict[str, dict[str, Any]]:
+        """Run all 5 scheduling modes and compute speedups relative to day13d_busy."""
+        modes = [
+            "day13d_busy",
+            "day14a_taskb_sleep",
+            "day14b_main_sleep",
+            "day14b_both_sleep",
+            "priority_preview",
+        ]
+        out = {m: cls.simulate_mode(m, total_slots=total_slots) for m in modes}
+        base_b = out["day13d_busy"]["taskb_slots"]
+        for m in modes:
+            out[m]["speedup_vs_13d"] = out[m]["taskb_slots"] / base_b if base_b > 0 else 0.0
+        return out
+
+    @classmethod
+    def event_rate_sweep(cls, rates_hz: list[float] | None = None, total_slots: int = 1000) -> list[dict[str, float]]:
+        """Sweep external event arrival rate (0..50 Hz) assuming 1 wake event = <=1 Main slot."""
+        if rates_hz is None:
+            rates_hz = [0.0, 2.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0]
+        duration_s = total_slots * cls.QUANTUM_MS / 1000.0
+        rows: list[dict[str, float]] = []
+        for hz in rates_hz:
+            if hz <= 0.0:
+                p_main = 0.0
+            else:
+                # Probability at least one event lands in a 20 ms slot: 1 - exp(-hz * 0.02)
+                # Under day14b RR (queue length ~4), Main can consume at most 1/4 = 25% of slots.
+                raw_demand = float(1.0 - np.exp(-hz * (cls.QUANTUM_MS / 1000.0)))
+                p_main = min(0.25, raw_demand)
+            rem = 1.0 - p_main
+            # Remaining slots split equally across [TaskB, Idle1, Idle2]
+            taskb_14b = rem / 3.0
+            idle_14b = 2.0 * rem / 3.0
+            rows.append(
+                {
+                    "rate_hz": hz,
+                    "duration_s": duration_s,
+                    "main_14b_pct": 100.0 * p_main,
+                    "taskb_14b_pct": 100.0 * taskb_14b,
+                    "idle_14b_pct": 100.0 * idle_14b,
+                    "main_13d_pct": 25.0,
+                    "taskb_13d_pct": 25.0,
+                    "idle_13d_pct": 50.0,
+                    "speedup_14b_vs_13d": taskb_14b / 0.25,
+                }
+            )
+        return rows
+
+    @classmethod
+    def quantization_error_curve(cls, durations_s: list[float] | None = None) -> list[dict[str, float]]:
+        """Relative error bound from integer 20 ms quantum rounding for a 1/3 TaskB share."""
+        if durations_s is None:
+            durations_s = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
+        rows: list[dict[str, float]] = []
+        for dur in durations_s:
+            slots = max(1, int(round(dur * 1000.0 / cls.QUANTUM_MS)))
+            exact = slots / 3.0
+            lo = slots // 3
+            hi = (slots + 2) // 3
+            rel_err_pct = 100.0 * max(abs(lo - exact), abs(hi - exact)) / exact
+            rows.append(
+                {
+                    "duration_s": dur,
+                    "slots": float(slots),
+                    "exact_b": exact,
+                    "rel_err_pct": rel_err_pct,
+                }
+            )
+        return rows
+
+    @classmethod
+    def idle_scaling_curve(cls, max_idle: int = 8) -> list[dict[str, float]]:
+        """TaskB share & speedup across N_idle = 0..max_idle."""
+        rows: list[dict[str, float]] = []
+        for n_idle in range(max_idle + 1):
+            s13 = cls.theoretical_taskb_share(n_idle, main_sleeping=False)
+            s14 = cls.theoretical_taskb_share(n_idle, main_sleeping=True)
+            rows.append(
+                {
+                    "n_idle": float(n_idle),
+                    "day13d_pct": 100.0 * s13,
+                    "day14b_pct": 100.0 * s14,
+                    "idle_waste_14b_pct": 100.0 * (1.0 - s14),
+                    "speedup": s14 / s13,
+                }
+            )
+        return rows
+
+    @classmethod
+    def main_wakeup_latency_distribution(cls) -> dict[str, Any]:
+        """Exact arrival-phase wakeup latency when Main is appended to [TaskB, Idle1, Idle2]."""
+        # Uniform event arrival inside 20 ms quantum; Main queued behind 3 tasks (slots +3)
+        # Wait time = remaining time in current slot [0, 20] + 2 full slots (40 ms) = [40, 60] ms
+        # Wait: if Wakeup() pushes Main while TaskB just started (3 full tasks wait: 20..60 ms).
+        # Specifically: if Main is NOT in running_ (len=3), appending puts Main at index 3:
+        # remaining current task (0..20 ms) + next 2 tasks (40 ms) = 40..60 ms!
+        # Whereas if Main is already in running_ (day13d, len=4), wait is uniform on [0, 80] ms.
+        return {
+            "day14b_min_ms": 40.0,
+            "day14b_mean_ms": 50.0,
+            "day14b_max_ms": 60.0,
+            "day13d_min_ms": 0.0,
+            "day13d_mean_ms": 40.0,
+            "day13d_max_ms": 80.0,
+            "note": "day14b では Wakeup() が常に末尾(index 3)へ追加するため、残り枠(0〜20 ms)+2枠(40 ms)=40〜60 ms 待機となる。",
+        }
+
+    @classmethod
+    def taskb_iteration_cost_breakdown(cls) -> dict[str, Any]:
+        """Exact pixel and byte footprint per single TaskB / Main loop iteration."""
+        return {
+            "sprintf_bytes": 11,  # 10 digits + '\0'
+            "fill_rect_pixels": 80 * 16,  # 1,280 px
+            "fill_rect_bytes": 80 * 16 * 4,  # 5,120 B
+            "glyph_checks": 10 * 8 * 16,  # 1,280 pixel tests
+            "draw_window_pixels": 160 * 52,  # 8,320 px
+            "draw_window_bytes": 160 * 52 * 4,  # 33,280 B (shadow -> back -> VRAM x2 copy)
+            "effective_copy_bytes_per_iter": 160 * 52 * 4 * 2,  # 66,560 B (2 hops)
+            "console_scroll_pixels": 640 * 400,  # 256,000 px (for M2 observer effect comparison)
+        }
+
+
+def generate_ch14_07_busy_vs_sleep_counter_benchmark(
+    output_path: Path | str = "14/result/fig14_7_busy_vs_sleep_counter_benchmark.png",
+) -> Path:
+    """Generate Fig 14.7: 10s TaskB counter curve, mode speedup bars, zoomed Gantt, and redraw traffic (DPI 300)."""
+    from matplotlib.patches import Patch
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    res = SleepBenchmarkSimulator.compare_all_modes(total_slots=500)
+    t_sec = np.arange(1, 501) * 0.02
+
+    fig = plt.figure(figsize=(15.4, 9.6), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.7: ビジーループ (day13d) vs スリープ導入 (day14b) の TaskB 性能比較（10 s = 500 × 20 ms 枠）",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+    gs = fig.add_gridspec(
+        2, 2,
+        height_ratios=[1.06, 1.0],
+        width_ratios=[1.12, 1.0],
+        left=0.06, right=0.97, top=0.895, bottom=0.07, wspace=0.22, hspace=0.33,
+    )
+
+    # ---- Panel 1: Cumulative TaskB slots over 10 s (proxy for TaskB counter) ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    # Convert slots to normalized counter (assuming 50 iters/slot reference unit for visual clarity)
+    iters_per_slot = 50
+    y_13d = np.array(res["day13d_busy"]["cum_taskb_slots"]) * iters_per_slot
+    y_14b = np.array(res["day14b_main_sleep"]["cum_taskb_slots"]) * iters_per_slot
+    y_prio = np.array(res["priority_preview"]["cum_taskb_slots"]) * iters_per_slot
+
+    ax1.plot(t_sec, y_prio, color="#16A34A", lw=2.3, ls="--", label="14.4/14.5 優先度上限 (480枠, 3.84×)")
+    ax1.plot(t_sec, y_14b, color="#2563EB", lw=2.5, label="day14b Main睡眠 (160枠, 1.28×)")
+    ax1.plot(t_sec, y_13d, color="#64748B", lw=2.2, label="day13d 常駐RR (125枠, 1.00× 基準)")
+    ax1.fill_between(t_sec, y_13d, y_14b, color="#93C5FD", alpha=0.35, label="day14b の実利得 (+28%)")
+    ax1.fill_between(t_sec, y_14b, y_prio, color="#BBF7D0", alpha=0.28, label="TaskIdle 2個に奪われる枠 (320枠!)")
+
+    ax1.annotate("24,000", xy=(10.0, y_prio[-1]), xytext=(8.65, y_prio[-1] + 900),
+                 fontsize=7.8, fontweight="bold", color="#166534")
+    ax1.annotate("8,000\n(0 Hz理論: 8,333)", xy=(10.0, y_14b[-1]), xytext=(7.25, y_14b[-1] + 2400),
+                 fontsize=7.5, fontweight="bold", color="#1E3A8A",
+                 arrowprops=dict(arrowstyle="->", color="#2563EB", lw=1.1))
+    ax1.annotate("6,250", xy=(10.0, y_13d[-1]), xytext=(8.95, y_13d[-1] - 2100),
+                 fontsize=7.8, fontweight="bold", color="#334155")
+
+    ax1.set_xlim(0, 10.2)
+    ax1.set_ylim(0, 27800)
+    ax1.set_xlabel("経過時間 [s]（500 ms 毎にカーソルタイマ起床）", fontsize=8.8, color="#334155")
+    ax1.set_ylabel("TaskB 累積カウンタ（モデル: 50 iter/枠）", fontsize=8.6, color="#334155")
+    ax1.set_title("① 10 秒間の TaskB 累積カウンタ推移（決定論的モデル）", fontsize=10.3, fontweight="bold", color="#1E293B", pad=8)
+    ax1.legend(loc="upper left", fontsize=7.0, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax1.grid(True, linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax1.spines[spine].set_visible(False)
+
+    # ---- Panel 2: Speedup bar chart across 5 modes ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    mode_order = [
+        ("day13d_busy", "day13d\n常駐RR", "#64748B"),
+        ("day14a_taskb_sleep", "day14a\nTaskB睡眠('s')", "#94A3B8"),
+        ("day14b_main_sleep", "day14b\nMain睡眠", "#2563EB"),
+        ("day14b_both_sleep", "day14b\n両方睡眠('s')", "#0D9488"),
+        ("priority_preview", "14.4/14.5\n優先度(理論)", "#16A34A"),
+    ]
+    xs = np.arange(len(mode_order))
+    vals = [res[k]["speedup_vs_13d"] for k, _, _ in mode_order]
+    cols = [c for _, _, c in mode_order]
+    bars = ax2.bar(xs, vals, width=0.62, color=cols, edgecolor="#FFFFFF", lw=0.9)
+    ax2.axhline(1.0, color="#64748B", ls=":", lw=1.1)
+    ax2.axhline(4.0 / 3.0, color="#2563EB", ls="--", lw=1.1, alpha=0.75)
+    ax2.text(
+        1.0, 4.0 / 3.0 + 0.14,
+        "0 Hz理論: 4/3 = 1.333×",
+        ha="center", va="bottom",
+        fontsize=6.9, color="#1D4ED8", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="#EFF6FF", edgecolor="#93C5FD", lw=0.8),
+    )
+    for b, (k, _, _) in zip(bars, mode_order):
+        h = b.get_height()
+        slots = res[k]["taskb_slots"]
+        ax2.text(
+            b.get_x() + b.get_width() / 2,
+            h + 0.08,
+            f"{h:.2f}×\n({slots}枠)",
+            ha="center", va="bottom", fontsize=7.5, fontweight="bold", color="#0F172A",
+        )
+    ax2.set_xticks(xs)
+    ax2.set_xticklabels([lbl for _, lbl, _ in mode_order], fontsize=7.8, color="#1E293B")
+    ax2.set_ylabel("TaskB スループット倍率（day13d = 1.00×）", fontsize=8.6, color="#334155")
+    ax2.set_ylim(0, 4.7)
+    ax2.set_title("② 5 モードの TaskB スループット比較（2 Hz カーソル込）", fontsize=10.3, fontweight="bold", color="#1E293B", pad=8)
+    ax2.grid(axis="y", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax2.spines[spine].set_visible(False)
+
+    # ---- Panel 3: Zoomed Gantt around t=460..700 ms (slots 23..34) showing wakeup & 10ms HLT IRQ ----
+    ax3 = fig.add_subplot(gs[1, 0])
+    task_colors = {1: "#2563EB", 2: "#EA580C", 3: "#16A34A", 4: "#0D9488"}
+    task_names = {1: "Main(1)", 2: "TaskB(2)", 3: "Idle1(3)", 4: "Idle2(4)"}
+    s_start, s_end = 22, 34  # 440 ms .. 680 ms
+    for row_y, mkey, rlbl in [
+        (1.0, "day13d_busy", "day13d\n(常駐RR)"),
+        (0.0, "day14b_main_sleep", "day14b\n(Main睡眠)"),
+    ]:
+        tl = res[mkey]["timeline"][s_start:s_end]
+        for idx, tid in enumerate(tl):
+            t0 = (s_start + idx) * 20
+            ax3.add_patch(Rectangle((t0, row_y - 0.30), 19.2, 0.60, facecolor=task_colors[tid], edgecolor="#FFFFFF", lw=0.8))
+            lbl = "M" if tid == 1 else ("B" if tid == 2 else f"I{tid-2}")
+            ax3.text(t0 + 9.6, row_y, lbl, ha="center", va="center", fontsize=7.2, color="#FFFFFF", fontweight="bold")
+            # Mark internal 10 ms tick IRQ inside TaskIdle quanta
+            if tid in (3, 4):
+                ax3.plot([t0 + 9.6, t0 + 9.6], [row_y - 0.30, row_y + 0.30], color="#FEF08A", lw=1.2, ls=":")
+
+    ax3.axvline(500, color="#DC2626", lw=1.6, ls="--")
+    ax3.annotate("t=500 ms\nカーソルIRQ到着\n→末尾へWakeup", xy=(500, 0.30), xytext=(512, 0.50),
+                 fontsize=6.6, fontweight="bold", color="#991B1B",
+                 bbox=dict(boxstyle="round,pad=0.18", facecolor="#FEE2E2", edgecolor="#DC2626", lw=0.9),
+                 arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.1))
+    ax3.annotate("黄点線: +10 ms\ntick++ 一時起床", xy=(470, -0.30), xytext=(442, -0.78),
+                 fontsize=6.6, fontweight="bold", color="#854D0E",
+                 bbox=dict(boxstyle="round,pad=0.18", facecolor="#FEF9C3", edgecolor="#CA8A04", lw=0.9),
+                 arrowprops=dict(arrowstyle="->", color="#CA8A04", lw=1.1))
+    ax3.annotate("Main 実行開始\n(t=560 ms, 60 ms待)", xy=(569, -0.30), xytext=(598, -0.78),
+                 fontsize=6.6, fontweight="bold", color="#1E3A8A",
+                 bbox=dict(boxstyle="round,pad=0.18", facecolor="#DBEAFE", edgecolor="#2563EB", lw=0.9),
+                 arrowprops=dict(arrowstyle="->", color="#2563EB", lw=1.1))
+
+    ax3.set_xlim(438, 684)
+    ax3.set_ylim(-1.05, 1.65)
+    ax3.set_yticks([0.0, 1.0])
+    ax3.set_yticklabels(["day14b\n(Main睡眠)", "day13d\n(常駐RR)"], fontsize=8.4, fontweight="bold", color="#1E293B")
+    ax3.set_xlabel("経過時間 [ms]（1 枠 = 20 ms, 拡大区間 440〜680 ms）", fontsize=8.6, color="#334155")
+    ax3.set_title("③ t=500 ms 起床時の実スケジュール拡大 & HLT 10 ms tick 起床", fontsize=10.3, fontweight="bold", color="#1E293B", pad=8)
+    handles = [Patch(facecolor=task_colors[i], label=task_names[i]) for i in (1, 2, 3, 4)]
+    ax3.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=4, fontsize=7.0, frameon=False)
+    for spine in ("top", "right"):
+        ax3.spines[spine].set_visible(False)
+
+    # ---- Panel 4: Main redundant redraw traffic reduction over 10 s ----
+    ax4 = fig.add_subplot(gs[1, 1])
+    win_mb = SleepBenchmarkSimulator.WINDOW_BYTES / 1e6  # 0.03328 MB per Draw
+    # 50 iters/slot for busy Main vs 1 redraw per wake event in day14b
+    mb_busy = res["day13d_busy"]["main_slots"] * 50 * win_mb
+    mb_sleep = res["day14b_main_sleep"]["main_slots"] * 1 * win_mb
+    labels_r = ["day13d\nMain 常時再描画\n(125枠 × 50回)", "day14b\nMain 起床時1回\n(20回)"]
+    vals_r = [mb_busy, mb_sleep]
+    b_r = ax4.bar([0, 1], vals_r, width=0.52, color=["#EF4444", "#2563EB"], edgecolor="#FFFFFF", lw=1.0)
+    ax4.set_yscale("log")
+    ax4.set_ylim(0.15, 900)
+    for b, v in zip(b_r, vals_r):
+        ax4.text(b.get_x() + b.get_width() / 2, v * 1.25, f"{v:.2f} MB", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#0F172A")
+    ax4.text(
+        0.5, 0.72,
+        f"削減倍率: {mb_busy / mb_sleep:.1f}× 削減!\n(1 Draw = 160×52×4 B = 32.50 KiB)\n※back_buffer_ 競合窓も激減",
+        transform=ax4.transAxes, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#166534",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#DCFCE7", edgecolor="#16A34A", lw=1.1),
+    )
+    ax4.set_xticks([0, 1])
+    ax4.set_xticklabels(labels_r, fontsize=8.1, color="#1E293B")
+    ax4.set_ylabel("Main の 10 秒間 Draw 転送量 [MB]（対数軸）", fontsize=8.5, color="#334155")
+    ax4.set_title("④ Main ウィンドウ再描画トラフィック削減効果（対数スケール）", fontsize=10.3, fontweight="bold", color="#1E293B", pad=8)
+    ax4.grid(axis="y", which="both", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax4.spines[spine].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_08_cpu_accounting_and_event_rate_sweep(
+    output_path: Path | str = "14/result/fig14_8_cpu_accounting_and_event_rate_sweep.png",
+) -> Path:
+    """Generate Fig 14.8: 3-metric CPU accounting, event-rate sweep, wakeup latency, and TaskB cost breakdown (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    res = SleepBenchmarkSimulator.compare_all_modes(total_slots=500)
+    sweep = SleepBenchmarkSimulator.event_rate_sweep()
+    lat = SleepBenchmarkSimulator.main_wakeup_latency_distribution()
+    cost = SleepBenchmarkSimulator.taskb_iteration_cost_breakdown()
+
+    fig = plt.figure(figsize=(15.4, 9.6), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.8: CPU 指標の 3 軸分解・イベント到着率感度解析・起床レイテンシ・TaskB 反復コスト",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+    gs = fig.add_gridspec(
+        2, 2,
+        height_ratios=[1.04, 1.0],
+        width_ratios=[1.08, 1.0],
+        left=0.06, right=0.97, top=0.895, bottom=0.07, wspace=0.22, hspace=0.33,
+    )
+
+    # ---- Panel 1: Stacked breakdown (Main / TaskB / Idle-HLT) ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    modes = [
+        ("day13d_busy", "day13d\n常駐RR"),
+        ("day14a_taskb_sleep", "day14a\nB睡眠"),
+        ("day14b_main_sleep", "day14b\nM睡眠"),
+        ("day14b_both_sleep", "day14b\n両睡眠"),
+        ("priority_preview", "14.4/14.5\n優先度"),
+    ]
+    xs = np.arange(len(modes))
+    p_main = np.array([res[k]["main_pct"] for k, _ in modes])
+    p_b = np.array([res[k]["taskb_pct"] for k, _ in modes])
+    p_idle = np.array([res[k]["idle_pct"] for k, _ in modes])
+
+    ax1.bar(xs, p_main, width=0.58, color="#2563EB", label="Main（HW稼働）")
+    ax1.bar(xs, p_b, width=0.58, bottom=p_main, color="#EA580C", label="TaskB（有効計算・HW稼働）")
+    ax1.bar(xs, p_idle, width=0.58, bottom=p_main + p_b, color="#86EFAC", edgecolor="#16A34A", lw=0.7, hatch="//", label="TaskIdle（HLT省電力）")
+
+    for i, (m, b, idl) in enumerate(zip(p_main, p_b, p_idle)):
+        if m >= 8:
+            ax1.text(i, m / 2, f"{m:.0f}%", ha="center", va="center", fontsize=7.2, color="#FFFFFF", fontweight="bold")
+        if b >= 8:
+            ax1.text(i, m + b / 2, f"{b:.0f}%", ha="center", va="center", fontsize=7.2, color="#FFFFFF", fontweight="bold")
+        if idl >= 10:
+            ax1.text(i, m + b + idl / 2, f"{idl:.0f}%", ha="center", va="center", fontsize=7.3, color="#14532D", fontweight="bold")
+        ax1.text(i, 102.0, f"HW:{m + b:.0f}%", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#0F172A")
+
+    ax1.set_xticks(xs)
+    ax1.set_xticklabels([lbl for _, lbl in modes], fontsize=7.9, color="#1E293B")
+    ax1.set_ylabel("全 500 枠（10 s）に占める割合 [%]", fontsize=8.6, color="#334155")
+    ax1.set_ylim(0, 114)
+    ax1.set_title("① スケジューラ枠% vs HW稼働% (Main+TaskB) vs 有効仕事 (TaskB)", fontsize=10.1, fontweight="bold", color="#1E293B", pad=8)
+    ax1.legend(loc="upper center", bbox_to_anchor=(0.5, 1.01), ncol=3, fontsize=6.7, frameon=False)
+    for spine in ("top", "right"):
+        ax1.spines[spine].set_visible(False)
+
+    # ---- Panel 2: Event arrival rate sweep 0..50 Hz ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    hz = [r["rate_hz"] for r in sweep]
+    tb_14b = [r["taskb_14b_pct"] for r in sweep]
+    m_14b = [r["main_14b_pct"] for r in sweep]
+    id_14b = [r["idle_14b_pct"] for r in sweep]
+
+    ax2.plot(hz, tb_14b, marker="o", ms=4.5, color="#EA580C", lw=2.3, label="day14b TaskB [%]")
+    ax2.plot(hz, m_14b, marker="s", ms=4.2, color="#2563EB", lw=2.1, label="day14b Main [%]")
+    ax2.plot(hz, id_14b, marker="^", ms=4.2, color="#16A34A", lw=2.0, ls="--", label="day14b Idle(HLT) [%]")
+    ax2.axhline(25.0, color="#64748B", ls=":", lw=1.4, label="day13d TaskB / Main 固定 (25%)")
+
+    ax2.axvline(2.0, color="#9333EA", ls="--", lw=1.0, alpha=0.8)
+    ax2.text(2.6, 70, "カーソル\n2 Hz", fontsize=6.7, color="#6B21A8", fontweight="bold")
+    ax2.axvline(8.0, color="#0284C7", ls="--", lw=1.0, alpha=0.8)
+    ax2.text(8.6, 70, "タイピング\n8 Hz", fontsize=6.7, color="#075985", fontweight="bold")
+    ax2.axvline(30.0, color="#DC2626", ls="--", lw=1.0, alpha=0.8)
+    ax2.text(30.6, 70, "高速マウス\n30 Hz", fontsize=6.7, color="#991B1B", fontweight="bold")
+
+    ax2.set_xlim(-0.8, 51)
+    ax2.set_ylim(0, 82)
+    ax2.set_xlabel("外部イベント到着率 [Hz]（ポアソン到着: 1−e^{−λ·0.02}）", fontsize=8.5, color="#334155")
+    ax2.set_ylabel("CPU 割当枠の割合 [%]", fontsize=8.6, color="#334155")
+    ax2.set_title("② イベント到着率 Sweep（高負荷時に day14b は day13d へ収束）", fontsize=10.1, fontweight="bold", color="#1E293B", pad=8)
+    ax2.legend(loc="center right", fontsize=6.9, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", bbox_to_anchor=(0.98, 0.45))
+    ax2.grid(True, linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax2.spines[spine].set_visible(False)
+
+    # ---- Panel 3: Main wakeup latency range comparison ----
+    ax3 = fig.add_subplot(gs[1, 0])
+    y_pos = [1.0, 0.0]
+    # day13d: [0, 80], mean 40; day14b: [40, 60], mean 50
+    ax3.barh(1.0, lat["day13d_max_ms"] - lat["day13d_min_ms"], left=lat["day13d_min_ms"], height=0.40,
+             color="#CBD5E1", edgecolor="#475569", lw=1.3, label="待機レンジ [min, max]")
+    ax3.scatter([lat["day13d_mean_ms"]], [1.0], color="#0F172A", s=75, zorder=5, label="期待値（平均）")
+    ax3.text(40, 1.29, "0〜80 ms（平均 40 ms）", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#334155")
+
+    ax3.barh(0.0, lat["day14b_max_ms"] - lat["day14b_min_ms"], left=lat["day14b_min_ms"], height=0.40,
+             color="#93C5FD", edgecolor="#1D4ED8", lw=1.3)
+    ax3.scatter([lat["day14b_mean_ms"]], [0.0], color="#1E3A8A", s=75, zorder=5)
+    ax3.text(50, 0.29, "40〜60 ms（平均 50 ms）", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#1E3A8A")
+
+    ax3.text(
+        0.03, 0.04,
+        "注記: day14b は起床時に running_ 末尾 (index 3) へ追加されるため\n"
+        "残り枠 (0〜20 ms) + 先行 2 枠 (40 ms) = 常に 40〜60 ms 待機が発生。\n"
+        "→ 14.4 の優先度キューで Main を最高レベルに置くことで即座応答へ!",
+        transform=ax3.transAxes, va="bottom", fontsize=6.85, color="#1E293B",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#EFF6FF", edgecolor="#3B82F6", lw=1.0),
+    )
+    ax3.set_xlim(-3, 88)
+    ax3.set_ylim(-1.05, 1.72)
+    ax3.set_yticks([0.0, 1.0])
+    ax3.set_yticklabels(["day14b\n(Main睡眠→末尾)", "day13d\n(常駐4タスクRR)"], fontsize=8.3, fontweight="bold", color="#1E293B")
+    ax3.set_xlabel("イベント到着 → Main 実行再開レイテンシ [ms]", fontsize=8.6, color="#334155")
+    ax3.set_title("③ Main 起床レイテンシ分布（14.4 優先度導入のもう一つの動機）", fontsize=10.1, fontweight="bold", color="#1E293B", pad=8)
+    ax3.legend(loc="upper right", fontsize=7.1, frameon=False)
+    ax3.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax3.spines[spine].set_visible(False)
+
+    # ---- Panel 4: TaskB single-iteration memory footprint breakdown ----
+    ax4 = fig.add_subplot(gs[1, 1])
+    stages = [
+        "sprintf\n(11 B書込)",
+        "FillRect\n80×16 px\n(5,120 B)",
+        "WriteString\n10文字最大\n(1,280 px)",
+        "Draw(160×52)\nShadow→Back\n(33,280 B)",
+        "Draw(160×52)\nBack→VRAM\n(33,280 B)",
+    ]
+    bytes_vals = [
+        cost["sprintf_bytes"] / 1024.0,
+        cost["fill_rect_bytes"] / 1024.0,
+        cost["glyph_checks"] * 4 / 1024.0,  # worst-case all-ink pixels (4B/px)
+        cost["draw_window_bytes"] / 1024.0,
+        cost["draw_window_bytes"] / 1024.0,
+    ]
+    c_bars = ["#94A3B8", "#38BDF8", "#818CF8", "#F97316", "#DC2626"]
+    yb = np.arange(len(stages))
+    bh = ax4.barh(yb, bytes_vals, height=0.58, color=c_bars, edgecolor="#FFFFFF", lw=0.8)
+    for b, v in zip(bh, bytes_vals):
+        ax4.text(v + 0.7, b.get_y() + b.get_height() / 2, f"{v:.2f} KiB", va="center", ha="left", fontsize=7.6, fontweight="bold", color="#0F172A")
+    ax4.set_yticks(yb)
+    ax4.set_yticklabels(stages, fontsize=7.4, color="#1E293B")
+    ax4.invert_yaxis()
+    ax4.set_xlim(0, 42)
+    ax4.set_xlabel("1 イテレーションあたりのピクセル／バッファ書込量 [KiB]", fontsize=8.4, color="#334155")
+    ax4.set_title("④ TaskB 1 回あたりの描画データ量（Draw が 87% 超を支配）", fontsize=10.1, fontweight="bold", color="#1E293B", pad=8)
+    ax4.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax4.spines[spine].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_09_idle_overhead_and_measurement_pitfalls(
+    output_path: Path | str = "14/result/fig14_9_idle_overhead_and_measurement_pitfalls.png",
+) -> Path:
+    """Generate Fig 14.9: N_idle scaling, measurement-window error, roadmap, and 6 pitfalls M1-M6 (DPI 300)."""
+    import textwrap
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    idle_rows = SleepBenchmarkSimulator.idle_scaling_curve(max_idle=8)
+    err_rows = SleepBenchmarkSimulator.quantization_error_curve()
+    pitfalls = SleepBenchmarkCatalog.audit_measurement_pitfalls()
+
+    fig = plt.figure(figsize=(15.4, 9.6), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.9: TaskIdle オーバーヘッド数理・測定窓の量子化誤差・次節 (14.4/14.5) への必然性・6 大落とし穴",
+        fontsize=12.8,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+    gs = fig.add_gridspec(
+        2, 2,
+        height_ratios=[1.0, 1.08],
+        width_ratios=[1.08, 1.0],
+        left=0.06, right=0.97, top=0.895, bottom=0.06, wspace=0.20, hspace=0.33,
+    )
+
+    # ---- Panel 1: N_idle scaling curve ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    ni = [r["n_idle"] for r in idle_rows]
+    s13 = [r["day13d_pct"] for r in idle_rows]
+    s14 = [r["day14b_pct"] for r in idle_rows]
+
+    ax1.plot(ni, s14, marker="o", ms=5.5, lw=2.5, color="#2563EB", label="day14b (Main睡眠): 1/(1 + N_idle)")
+    ax1.plot(ni, s13, marker="s", ms=5.0, lw=2.2, color="#64748B", ls="--", label="day13d (常駐RR): 1/(2 + N_idle)")
+    ax1.fill_between(ni, s13, s14, color="#93C5FD", alpha=0.30, label="スリープによる純利得")
+    ax1.axvline(2, color="#DC2626", ls=":", lw=1.6)
+    ax1.scatter([2, 2], [33.33, 25.0], color="#DC2626", s=55, zorder=5)
+    ax1.annotate("MikanOS 構成 (N_idle=2)\nday14b: 33.3% (無駄 66.7%!)\nday13d: 25.0% (比 4/3=1.33×)",
+                 xy=(2, 33.33), xytext=(2.85, 58),
+                 fontsize=7.3, fontweight="bold", color="#991B1B",
+                 bbox=dict(boxstyle="round,pad=0.28", facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.0),
+                 arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
+    ax1.annotate("N_idle=0 (14.4/14.5 相当)\nTaskB: 100%!", xy=(0, 100), xytext=(0.9, 91),
+                 fontsize=7.2, fontweight="bold", color="#166534",
+                 bbox=dict(boxstyle="round,pad=0.22", facecolor="#DCFCE7", edgecolor="#16A34A", lw=0.9),
+                 arrowprops=dict(arrowstyle="->", color="#16A34A", lw=1.1))
+
+    ax1.set_xlim(-0.2, 8.2)
+    ax1.set_ylim(0, 109)
+    ax1.set_xticks(range(0, 9))
+    ax1.set_xlabel("ランキュー同階層の TaskIdle 個数 N_idle", fontsize=8.7, color="#334155")
+    ax1.set_ylabel("TaskB の CPU 割当率 [%]（0 Hz 理論）", fontsize=8.6, color="#334155")
+    ax1.set_title("① N_idle 増加による TaskB 実行率の崩壊（同優先度 RR の限界）", fontsize=10.2, fontweight="bold", color="#1E293B", pad=8)
+    ax1.legend(loc="upper right", fontsize=7.0, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax1.grid(True, linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax1.spines[spine].set_visible(False)
+
+    # ---- Panel 2: Measurement window duration vs quantization error ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    durs = [r["duration_s"] for r in err_rows]
+    errs = [r["rel_err_pct"] for r in err_rows]
+    ax2.plot(durs, errs, marker="o", ms=5.5, lw=2.4, color="#EA580C", label="20 ms 枠境界の最大相対誤差 [%]")
+    ax2.axhline(1.0, color="#16A34A", ls="--", lw=1.2, label="誤差 1% 目安ライン")
+    ax2.set_xscale("log")
+    ax2.set_ylim(0, 44)
+    for d, e in zip(durs, errs):
+        if d in (0.1, 0.5, 2.0, 10.0):
+            ax2.annotate(f"{e:.2f}%", xy=(d, e), xytext=(d, e + 2.4), ha="center", fontsize=7.0, fontweight="bold", color="#9A3412")
+    ax2.text(
+        0.52, 0.58,
+        "推奨測定時間: ≥ 10 s (500 枠)\n→ 量子化誤差 < 0.5%\n\n短時間 (0.1〜0.2 s) は\n枠境界の位相で ±20〜40% 揺れる",
+        transform=ax2.transAxes, fontsize=7.1, fontweight="bold", color="#7C2D12",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#FFEDD5", edgecolor="#EA580C", lw=1.0),
+    )
+    ax2.set_xlabel("測定窓の長さ T [s]（対数軸）", fontsize=8.7, color="#334155")
+    ax2.set_ylabel("TaskB 1/3 配分の最大相対誤差 [%]", fontsize=8.6, color="#334155")
+    ax2.set_title("② 測定時間 T と 20 ms クオンタム量子化誤差の関係", fontsize=10.2, fontweight="bold", color="#1E293B", pad=8)
+    ax2.legend(loc="upper right", fontsize=7.2, frameon=False)
+    ax2.grid(True, which="both", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax2.spines[spine].set_visible(False)
+
+    # ---- Panel 3: Chapter 14 evolution roadmap ----
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.set_xlim(0, 10)
+    ax3.set_ylim(0, 10)
+    ax3.axis("off")
+    ax3.set_title("③ 第 14 章の進化パイプライン（14.3 性能測定の位置づけ）", fontsize=10.2, fontweight="bold", color="#1E293B", pad=8)
+
+    stages = [
+        (0.25, "13.5\nday13d", "4タスク常駐 RR\nTaskB: 25%\nMain: 25% 浪費", "#F1F5F9", "#64748B"),
+        (2.15, "14.1\nday14a", "Sleep/Wakeup\nrunning_ 分離\n手動 's'/'w' 制御", "#EFF6FF", "#3B82F6"),
+        (4.05, "14.2\nday14b", "個別 msgs_ 待機\nMain 睡眠導入\nTaskB: 33% (1.33×)", "#DBEAFE", "#1D4ED8"),
+        (5.95, "14.3\n本節", "性能測定 & 発見\nIdle 2個が67%占有\n→優先度が必須!", "#FEF3C7", "#D97706"),
+        (7.85, "14.4–14.5\nday14c/d", "多段優先度キュー\n最低位 TaskIdle\nTaskB: ~100% (4×)", "#DCFCE7", "#16A34A"),
+    ]
+    for idx, (x0, head, body, bg, ec) in enumerate(stages):
+        ax3.add_patch(FancyBboxPatch((x0, 3.05), 1.54, 4.9, boxstyle="round,pad=0.06", facecolor=bg, edgecolor=ec, lw=1.7 if idx == 3 else 1.25))
+        ax3.text(x0 + 0.77, 7.02, head, ha="center", va="center", fontsize=7.5, fontweight="bold", color=ec)
+        ax3.plot([x0 + 0.12, x0 + 1.42], [6.18, 6.18], color=ec, lw=0.8, alpha=0.6)
+        ax3.text(x0 + 0.77, 4.60, body, ha="center", va="center", fontsize=6.25, color="#1E293B", linespacing=1.55)
+        if idx < len(stages) - 1:
+            ax3.annotate("", xy=(x0 + 1.84, 5.5), xytext=(x0 + 1.61, 5.5), arrowprops=dict(arrowstyle="->", color="#475569", lw=1.7))
+
+    ax3.add_patch(FancyBboxPatch((0.25, 0.55), 9.28, 1.80, boxstyle="round,pad=0.08", facecolor="#F8FAFC", edgecolor="#94A3B8", lw=1.0))
+    ax3.text(
+        4.89, 1.45,
+        "実測・再現の区別（誠実なベンチマーク原則）:\n"
+        "• 本リポジトリの数値は (a) 厳密な 20 ms スロット数理モデル、(b) ホスト C++20 マイクロベンチマーク実測 (std::chrono)、\n"
+        "  (c) Python 決定論的シミュレーションに基づく。QEMU/TCG は I/O・VRAM 遅延やホスト負荷で絶対値が変動する。",
+        ha="center", va="center", fontsize=6.55, color="#334155", linespacing=1.42,
+    )
+
+    # ---- Panel 4: 6 measurement pitfalls card grid ----
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.set_xlim(0, 10)
+    ax4.set_ylim(0, 10)
+    ax4.axis("off")
+    ax4.set_title("④ 性能測定の 6 大落とし穴（M1〜M6）", fontsize=10.2, fontweight="bold", color="#1E293B", pad=8)
+
+    sev_color = {"Critical": "#DC2626", "High": "#EA580C", "Medium": "#D97706", "Low": "#2563EB"}
+    sev_bg = {"Critical": "#FEE2E2", "High": "#FFEDD5", "Medium": "#FEF3C7", "Low": "#DBEAFE"}
+
+    for idx, p in enumerate(pitfalls):
+        y0 = 8.38 - idx * 1.62
+        sc = sev_color[p["severity"]]
+        ax4.add_patch(FancyBboxPatch((0.10, y0), 9.8, 1.38, boxstyle="round,pad=0.06", facecolor=sev_bg[p["severity"]], edgecolor=sc, linewidth=1.15))
+        ax4.text(0.28, y0 + 1.12, f"{p['id']} [{p['severity']}] {p['pitfall']}", fontsize=7.0, fontweight="bold", color=sc, va="center")
+        ax4.text(9.72, y0 + 1.12, p["location"], fontsize=5.8, color="#475569", ha="right", va="center", family="monospace")
+        wrapped = "\n".join(textwrap.wrap(p["detail"], width=48))
+        ax4.text(0.32, y0 + 0.44, wrapped, fontsize=6.2, color="#1E293B", va="center", linespacing=1.24)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
