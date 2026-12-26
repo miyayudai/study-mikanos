@@ -56279,3 +56279,603 @@ def generate_ch13_15_day13d_framebuffer_and_pitfalls(output_path: Union[str, Pat
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+# =============================================================================
+# Chapter 13 Comprehensive Exercises: Quiz, Theory Validators & Summary Figures
+# =============================================================================
+
+class Chapter13Quiz:
+    """Comprehensive 10-question quiz engine covering Sections 13.1 to 13.5 (2 Qs each)."""
+
+    def __init__(self) -> None:
+        self.questions: list[QuizQuestion] = [
+            QuizQuestion(
+                question_id=1,
+                section="13.1",
+                topic="TaskContext 704B レイアウトと FXSAVE/MXCSR",
+                question=(
+                    "13.1節で解剖した MikanOS の `TaskContext`（`__attribute__((packed))`）の構造・"
+                    "オフセット・初期値として正しい組み合わせはどれか？"
+                ),
+                options=[
+                    (
+                        "全体 704 バイト（`0x2C0`）、`fxsave_area[512]` は `+0xC0`、"
+                        "`MXCSR`（`+0xD8`）は `0x1F80`（全 6 種 SIMD 例外マスク）、`RFLAGS` は `0x0202`（IF=1）"
+                    ),
+                    (
+                        "全体 512 バイト（`0x200`）、`fxsave_area` は先頭 `+0x00`、"
+                        "`MXCSR` は `0x0000`、`RFLAGS` は `0x0002`（IF=0）"
+                    ),
+                    (
+                        "全体 144 バイト（`0x90`）、SSE/XMM レジスタは退避不要であり "
+                        "`__attribute__((packed))` のためインスタンスに `alignas(16)` は不要である"
+                    ),
+                    (
+                        "全体 704 バイトだが `FXSAVE` 領域は 256 バイトであり、"
+                        "残り 256 バイトはカーネルスタックの予備領域として予約されている"
+                    ),
+                ],
+                correct_index=0,
+                explanation=(
+                    "`TaskContext` は制御・セグメント・汎用レジスタ計 192 B（`24 × 8 B = 0xC0`）に "
+                    "`fxsave_area[512]`（`0x200`）を加えた **704 B（`0x2C0`）** です。"
+                    "`FXSAVE` 領域内 `+24`（`+0x18`）= 絶対 `+0xD8` の `MXCSR` を `0x1F80` に初期化して "
+                    "SIMD 浮動小数点例外の暴発を防ぎ、`RFLAGS` を `0x0202`（予約 bit1=1, IF=1）にします。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=2,
+                section="13.1",
+                topic="単一イベントループ HoL ブロッキングと時分割多重数理",
+                question=(
+                    "13.1節の時分割多重モデルでタイムクオンタム $T_q = 20\\text{ ms}$、"
+                    "コンテキストスイッチ負荷 $T_{\\text{sw}} = 5\\,\\mu\\text{s} = 0.005\\text{ ms}$、タスク数 $N=3$ のとき、"
+                    "CPU 利用効率 $\\eta = T_q/(T_q+T_{\\text{sw}})$ と最悪応答遅延 $L_{\\max} = (N-1)(T_q+T_{\\text{sw}})+T_{\\text{sw}}$ はどれか？"
+                ),
+                options=[
+                    "$\\eta = 80.000\\%$, $L_{\\max} = 20.005\\text{ ms}$",
+                    "$\\eta = 99.000\\%$, $L_{\\max} = 60.015\\text{ ms}$",
+                    "$\\eta = 99.975\\%$, $L_{\\max} = 40.015\\text{ ms}$",
+                    "$\\eta = 50.000\\%$, $L_{\\max} = 180.000\\text{ ms}$",
+                ],
+                correct_index=2,
+                explanation=(
+                    "スロット長は $20.005\\text{ ms}$ なので $\\eta = 20 / 20.005 \\approx 0.999750$（99.975%）、"
+                    "$L_{\\max} = 2 \\times 20.005 + 0.005 = 40.015\\text{ ms}$ です。"
+                    "$T_q$ を $0.02\\text{ ms}$ まで極端に縮めると $\\eta = 80\\%$ に悪化します。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=3,
+                section="13.2",
+                topic="SwitchContext アセンブリと o64 iret・rdi 最終復元",
+                question=(
+                    "13.2節（`osbook_day13a`）の `SwitchContext(next_ctx, current_ctx)` アセンブリ実装で、"
+                    "正しい手順と `o64 iret` フレーム積載順（低アドレス `RSP` → 高アドレス）はどれか？"
+                ),
+                options=[
+                    "復帰処理を簡略化するため最初に `rdi` を復元し、スタックには `[SS, RSP, RFLAGS, CS, RIP]` の順で置く",
+                    "`lea rax, [rsp+8]` で `call` 前の `RSP` を保存し、`[RIP, CS, RFLAGS, RSP, SS]` の順で積んで **`rdi` を最後に復元**して `o64 iret` する",
+                    "`current_ctx.rsp` には `[rsp]` をそのまま保存し、`iret` 前に `CS` と `RFLAGS` を入れ替えて積む",
+                    "`fxrstor` は `o64 iret` の直後に実行されるため、`next_ctx` のアライメント制約は不要である",
+                ],
+                correct_index=1,
+                explanation=(
+                    "`call SwitchContext` が戻り先 RIP を 8B 積むため `lea rax, [rsp+8]` で呼び出し前の `RSP` を保存します。"
+                    "`rdi` は `next_ctx` のベースポインタなので、全レジスタ復元が完了する最後の命令で復元します。"
+                    "`o64 iret` はスタック先頭（低アドレス）から `RIP → CS → RFLAGS → RSP → SS` の順にポップします。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=4,
+                section="13.2",
+                topic="コラム 13.1: System V AMD64 ABI スタックアライメント",
+                question=(
+                    "コラム 13.1 で `task_b_ctx.rsp = (task_b_stack_end & ~0xflu) - 8` と末尾から `-8` 引く理由はどれか？"
+                ),
+                options=[
+                    "`SwitchContext` が `RSP` を 8 バイト右シフトして参照するため",
+                    "`uint64_t` 配列の 0 番目要素の値を退避するため",
+                    "x86-64 ではスタックが上位アドレス方向へ伸びるため",
+                    "System V AMD64 ABI では関数突入時に `RSP % 16 == 8` が必須で、プロローグの `push rbp`（または `call`）後の `RSP % 16 == 0` を保証し、`movaps` の `#GP(0)` 例外を防ぐため",
+                ],
+                correct_index=3,
+                explanation=(
+                    "通常の関数呼び出しでは `RSP % 16 == 0` の状態から `call` が 8B の戻り先 RIP を積むため、"
+                    "被呼出関数の先頭は必ず `RSP % 16 == 8` になります。`o64 iret` で直接タスク関数へ飛ぶ場合は "
+                    "`call` を経由しないため、明示的に `-8` して `movaps` の 16B 整列制約（違反時 `#GP(0)`）を満たします。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=5,
+                section="13.3",
+                topic="TimerManager::Tick() 同刻消化と kTaskTimerValue",
+                question=(
+                    "13.3節（`osbook_day13b`）の `TimerManager::Tick()` の設計として正しいものはどれか？"
+                ),
+                options=[
+                    "タスク切替タイマの識別値に `1`（`kTextboxCursorTimer` と同じ値）を使い、発火したら即座に `SwitchTask()` を呼ぶ",
+                    "`kTaskTimerValue = INT_MIN` を見つけた時点で再登録せずに `Tick()` を終了し、`bool` は返さない",
+                    "`kTaskTimerValue = INT_MIN` でユーザータイマと衝突を回避し、切替タイマ発火時は **`bool` フラグを立てて自己再登録した上で同刻の通常タイマ（例: `tick=50` カーソル点滅）も全て消化してから `return`** する",
+                    "`kTaskTimerPeriod = 2` は 200 ms 周期を意味し、`osbook_day13b` では `task_b_ctx.rsi` を `42` のまま据え置いた",
+                ],
+                correct_index=2,
+                explanation=(
+                    "`Tick()` 内で即 `SwitchContext` すると同刻の通常タイマが餓死し、`NotifyEndOfInterrupt()` にも到達できません。"
+                    "`INT_MIN` で識別衝突を避け、20ms（`kTimerFreq * 0.02 = 2` ticks）ごとに自己再登録して `bool` を返します。"
+                    "またコミット `9475ec7` で `task_b_ctx.rsi` が `42 → 43` に更新されました。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=6,
+                section="13.3",
+                topic="先行 EOI の必然性と Interrupt Gate 下の RFLAGS.IF",
+                question=(
+                    "13.3節で `NotifyEndOfInterrupt()` を `SwitchTask()` の**前**に移動した理由として正しいものはどれか？"
+                ),
+                options=[
+                    "`SwitchContext()` が `o64 iret` で別タスクへ飛ぶと `LAPICTimerOnInterrupt()` の末尾に当面戻れないため、**先に EOI を発行しないと Local APIC の `ISR[0x41]` が立ったままになり、`0x41` 以下（`0x40` xHCI を含む）の割り込みが永久にブロック（デッドロック）される**から",
+                    "EOI を先に発行しないと `TimerManager::tick_` の値が 0 にリセットされてしまうから",
+                    "Interrupt Gate (`0x8E00`) が `RFLAGS.IF` を自動的に 1 にセットするため、EOI で 0 に戻す必要があるから",
+                    "xHCI の割り込みベクタ `0x40` が LAPIC タイマ `0x41` より高優先度であり、EOI 後に再入を防ぐため",
+                ],
+                correct_index=0,
+                explanation=(
+                    "EOI を `SwitchTask()` 後に置くと、初回切替（`switch_count=1`）直後から `ISR[0x41]` がクリアされず、"
+                    "上位ニブル `0x4` 以下の割り込み（タイマ `0x41` と xHCI `0x40`）が全滅してシステムが停止します。"
+                    "先行 EOI 後も Interrupt Gate により `IF=0` が保たれるため、`SwitchContext` 自体は安全に実行されます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=7,
+                section="13.4",
+                topic="osbook_day13c 1.0秒切替の影響とエイリアシング",
+                question=(
+                    "13.4節（`osbook_day13c`）で `kTaskTimerPeriod` を `0.02s`（2 ticks）から **`1.0s`（100 ticks）** へ一時変更した際に観察される現象として正しいものはどれか？"
+                ),
+                options=[
+                    "カーソル点滅は物理的に 0.5 秒ごとの正確な間隔で見え続け、入力遅延も 20 ms のまま変化しない",
+                    "最大入力遅延が `20 ms → 1,000 ms` へ 50 倍悪化し、`Hello Window` カウンタが階段状に `+101` tick 飛び、**0.5秒カーソルタイマが 1.0秒区間中に 2 回溜まって一括消費される二重反転エイリアシング**が生じる",
+                    "コンテキストスイッチ回数が 600 ticks あたり `6 回 → 300 回` へ急増してオーバーヘッドが支配的になる",
+                    "この変更は最終版まで維持され、`osbook_day13d` でも `1.0s` 周期が使われている",
+                ],
+                correct_index=1,
+                explanation=(
+                    "1行差分 `3744ab7` により視覚的な並行実行が確認しやすくなる一方、最大遅延 1000ms と "
+                    "`kTimer05Sec=50` の二重反転（2回連続トグルで変化が打ち消し合うエイリアシング）が悪化するため、"
+                    "次タグ `osbook_day13d` のコミット `6bf6757` で `0.02s` へ Revert されました。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=8,
+                section="13.4",
+                topic="共有 mutable back_buffer_ のティアリングと保護設計",
+                question=(
+                    "13.4節の共有リソース監査で、2 つのタスクのウィンドウが重なった際に発生する "
+                    "`LayerManager::back_buffer_` ティアリングに対する 3 方式比較として正しいものはどれか？"
+                ),
+                options=[
+                    "既定配置の `TaskB Window` (`x=100, w=160`) と `Hello Window` (`x=300, w=160`) は最初から 40 px 重なっている",
+                    "`Draw()` 全体を `cli/sti` で囲むと割り込み禁止時間が最小（1 μs）になり、xHCI 割り込み欠落はゼロになる",
+                    "非保護では `back_buffer_` 破損が起きることは絶対にない（`const` メソッドだから）",
+                    "既定配置は `40 px` 離れているため非重複時はティアリング 0 件だが、重複時に非保護だと `40/120` 破損する。`Draw()` 全体 `cli/sti` は 500 μs 遮断で xHCI が欠落（`120` 件）するため、**第15章の `kLayer` メッセージキュー集約（遮断 1 μs・破損 0・欠落 0）** が本命である",
+                ],
+                correct_index=3,
+                explanation=(
+                    "`LayerManager::Draw()` は `const` メンバ関数でも内部の `mutable FrameBuffer back_buffer_` を書き換えます。"
+                    "長時間 `cli/sti` は周辺機器割り込みを落とすため、描画処理をメインタスク1本に集約する第15章方式が正解です。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=9,
+                section="13.5",
+                topic="std::vector<std::unique_ptr<Task>> のアドレス安定性",
+                question=(
+                    "13.5節（`osbook_day13d`）の `TaskManager` が `std::vector<Task>` ではなく "
+                    "**`std::vector<std::unique_ptr<Task>>`** を採用している決定的な理由はどれか？"
+                ),
+                options=[
+                    "`tasks_.emplace_back()` で `std::vector` がヒープ再確保（例: cap `1→2→4→8→16`）を起こしても、各 `Task` 本体（`TaskContext`）のヒープアドレスは一切移動しないため、実行中タスクへのポインタ・参照や `SwitchContext` の保存先がダングリングにならないから",
+                    "`std::unique_ptr<Task>` を使うと `Task` のスタックサイズ `kDefaultStackBytes` が自動的に 64 KiB に拡張されるから",
+                    "`std::vector<Task>` は C++20 で削除されたコンテナ型だから",
+                    "`std::unique_ptr<Task>` を使うと `#include <memory>` が不要になりコンパイルが高速になるから",
+                ],
+                correct_index=0,
+                explanation=(
+                    "`std::vector<Task>` では 16 タスクまで追加すると 4 回再確保（15 ステップで `&tasks_[0].Context()` 変化）が起きます。"
+                    "`std::unique_ptr<Task>` ならポインタ配列だけ再確保され、`Task` 本体はヒープ上で固定（移動 0 回）されます。"
+                ),
+            ),
+            QuizQuestion(
+                question_id=10,
+                section="13.5",
+                topic="SwitchTask() の更新順序・TaskIdle 共有・4 KiB スタック監査",
+                question=(
+                    "13.5節（`osbook_day13d`）の実装仕様と落とし穴監査として正しいものはどれか？"
+                ),
+                options=[
+                    "`current_task_index_ = next_task_index` の代入は、`SwitchContext()` の**後**に置いても正しく動作する",
+                    "`TaskIdle` を 2 タスクに割り当てると同じ関数ポインタを共有できないため、`TaskIdle1` と `TaskIdle2` を別々に定義する必要がある",
+                    "`current_task_index_` は **`SwitchContext()` の前**に更新する必要がある（後だと `3/4` 回で誤スロットを上書き破壊）。2 つの `TaskIdle`（`0xdeadbeef`, `0xcafebabe`）は同一関数 RIP を共有しつつ独立した `id`/`data`/`stack_`/`context_` を持ち、4 KiB 既定スタックは割込＋`printk` 最悪ケースで約 `4,180 B`（`+84 B` 超過）のリスクがある",
+                    "`0xdeadbeef` を `int32_t` にキャストしても正の整数としてそのまま表示でき、`N=4` 時の `TaskIdle` 合計 CPU 比率は 0% である",
+                ],
+                correct_index=2,
+                explanation=(
+                    "`SwitchContext()` の呼び出しは別タスクへ飛ぶため、復帰まで後続の行が実行されません。"
+                    "また 2 つの `TaskIdle` は `N=4` ラウンドロビン（周期 80 ms）において **50% の CPU 時間を `HLT` アイドルに浪費**しており、"
+                    "これが第14章の `Sleep()` / `Wakeup()` と優先度付きランキュー導入の直接の動機になります。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[int, int]) -> dict[str, Any]:
+        """Evaluate submitted answers and return score, percentage, and section-wise mastery rates."""
+        return _evaluate_chapter_quiz(self.questions, user_answers)
+
+
+class Chapter13TheoryValidator:
+    """Validation helper for Chapter 13 (Multitasking 1: 13.1 to 13.5 + Column 13.1)."""
+
+    @staticmethod
+    def validate_context_layout_and_timesharing(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 704B TaskContext, FXSAVE/MXCSR, time-sharing math, HoL blocking & FSM (13.1)."""
+        errors: list[str] = []
+        if data.get("sizeof_task_context") != TaskContextLayoutAnalyzer.TOTAL_SIZE:
+            errors.append(f"sizeof(TaskContext): 期待値=704, 入力値={data.get('sizeof_task_context')}")
+        if data.get("fxsave_offset") != TaskContextLayoutAnalyzer.FXSAVE_OFFSET:
+            errors.append(f"fxsave_areaオフセット: 期待値=0xC0(192), 入力値={data.get('fxsave_offset')}")
+        if data.get("mxcsr_abs_offset") != TaskContextLayoutAnalyzer.MXCSR_ABS_OFFSET:
+            errors.append(f"MXCSR絶対オフセット: 期待値=0xD8(216), 入力値={data.get('mxcsr_abs_offset')}")
+        if data.get("init_mxcsr") != 0x1F80:
+            errors.append(f"初期MXCSR: 期待値=0x1F80, 入力値={data.get('init_mxcsr')}")
+        if data.get("init_rflags") != 0x0202:
+            errors.append(f"初期RFLAGS: 期待値=0x0202, 入力値={data.get('init_rflags')}")
+        eta = data.get("efficiency_20ms")
+        if eta is None or abs(eta - (20.0 / 20.005)) > 1e-6:
+            errors.append(f"20ms時分割効率eta: 期待値≈0.999750, 入力値={eta}")
+        lmax = data.get("max_latency_n3_ms")
+        if lmax is None or abs(lmax - 40.015) > 1e-4:
+            errors.append(f"N=3最悪応答遅延(ms): 期待値=40.015, 入力値={lmax}")
+        if data.get("hol_missed_ticks") != 17:
+            errors.append(f"day12f 180ms HoL欠落tick: 期待値=17, 入力値={data.get('hol_missed_ticks')}")
+        if data.get("fsm_invalid_rejected") is not True:
+            errors.append("5状態FSMで不正遷移が拒否されている必要があります")
+
+        if not errors:
+            return True, "正解！13.1 TaskContext 704B・MXCSR=0x1F80・時分割効率99.975%・HoL 17 ticks・5状態FSMを検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_switch_context_and_alignment(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate day13a SwitchContext, o64 iret order, residue & Column 13.1 alignment (13.2)."""
+        errors: list[str] = []
+        if data.get("day13a_commits") != 9:
+            errors.append(f"day13aコミット数: 期待値=9, 入力値={data.get('day13a_commits')}")
+        if data.get("all_offsets_aligned_ok") is not True:
+            errors.append("全mod-16オフセットで RSP % 16 == 8 かつ movaps_ok=True である必要があります")
+        if data.get("iret_words_ok") is not True:
+            errors.append("o64 iret積載順 [RIP, CS, RFLAGS, RSP, SS] の検証が必要です")
+        if data.get("mov_ax_cs_residue_detected") is not True:
+            errors.append("mov ax, cs の上位48bit残骸挙動が検出されている必要があります")
+        if data.get("early_rdi_caught") is not True:
+            errors.append("早期 rdi 復元 Fault が検出されている必要があります")
+        if data.get("coop_max_freeze_iters") != 4:
+            errors.append(f"協調ピンポン最大凍結反復数: 期待値=4, 入力値={data.get('coop_max_freeze_iters')}")
+
+        if not errors:
+            return True, "正解！13.2 SwitchContext・o64 iret・上位48bit残骸・コラム13.1 RSP%16==8・協調停止を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_preemptive_timer_and_eoi(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate day13b 20ms timer, INT32_MIN, tick=50 coalescing & EOI-before-switch (13.3)."""
+        errors: list[str] = []
+        if data.get("task_timer_period_ticks") != 2:
+            errors.append(f"kTaskTimerPeriod: 期待値=2, 入力値={data.get('task_timer_period_ticks')}")
+        if data.get("task_timer_value") != -2147483648:
+            errors.append(f"kTaskTimerValue: 期待値=-2147483648, 入力値={data.get('task_timer_value')}")
+        if data.get("task_b_init_rsi") != 43:
+            errors.append(f"day13b task_b_ctx.rsi: 期待値=43, 入力値={data.get('task_b_init_rsi')}")
+        if data.get("normal_switch_count") != 60:
+            errors.append(f"正常120tick切替回数: 期待値=60, 入力値={data.get('normal_switch_count')}")
+        if data.get("coalesced_tick50_ok") is not True:
+            errors.append("tick=50 同刻消化と tick=52 再登録が成立している必要があります")
+        if data.get("eoi_after_deadlocked") is not True or data.get("eoi_after_blocked_xhci") != 11:
+            errors.append("EOI後置 Fault で deadlocked=True かつ blocked_xhci=11 を確認する必要があります")
+        if data.get("collision_heap_delta") != 1:
+            errors.append(f"識別値衝突時のヒープ増加量: 期待値=1, 入力値={data.get('collision_heap_delta')}")
+
+        if not errors:
+            return True, "正解！13.3 20msプリエンプティブ切替・tick=50同刻消化・先行EOI・識別値衝突検証を完了しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_concurrent_execution_and_races(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate day13c 1.0s vs 20ms quantum, 40px gap, back_buffer_ tearing & RMW (13.4)."""
+        errors: list[str] = []
+        if data.get("latency_20ms") != 20 or data.get("latency_1s") != 1000:
+            errors.append(f"最大入力遅延(20ms, 1s): 期待値=(20, 1000), 入力値=({data.get('latency_20ms')}, {data.get('latency_1s')})")
+        if data.get("cursor_bursts_1s") != 2:
+            errors.append(f"1.0s時のカーソル二重反転回数: 期待値=2, 入力値={data.get('cursor_bursts_1s')}")
+        if data.get("default_window_gap_px") != 40:
+            errors.append(f"既定ウィンドウ間隔(px): 期待値=40, 入力値={data.get('default_window_gap_px')}")
+        if data.get("torn_non_overlap") != 0 or data.get("torn_overlap_none") != 40:
+            errors.append(f"back_buffer_破損数(非重複, 重複非保護): 期待値=(0, 40), 入力値=({data.get('torn_non_overlap')}, {data.get('torn_overlap_none')})")
+        if data.get("cli_sti_dropped_xhci") != 120 or data.get("msg_queue_dropped_xhci") != 0:
+            errors.append("Draw()全体cli/stiのxHCI欠落=120 と kLayerキュー方式の欠落=0 を確認してください")
+        if data.get("rmw_lost_updates") != 500:
+            errors.append(f"非原子的RMWロストアップデート: 期待値=500, 入力値={data.get('rmw_lost_updates')}")
+
+        if not errors:
+            return True, "正解！13.4 1.0sエイリアシング・40px幾何・back_buffer_3方式比較・RMWロストアップデートを検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_task_manager_and_pitfalls(data: dict[str, Any]) -> tuple[bool, str]:
+        """Validate day13d Task/TaskManager, unique_ptr stability, RR & 5 pitfalls (13.5)."""
+        errors: list[str] = []
+        if data.get("num_tasks") != 4:
+            errors.append(f"day13dタスク数: 期待値=4, 入力値={data.get('num_tasks')}")
+        if data.get("unique_ptr_moves") != 0 or data.get("value_vec_reallocs") != 4:
+            errors.append(f"アドレス安定性(moves, reallocs): 期待値=(0, 4), 入力値=({data.get('unique_ptr_moves')}, {data.get('value_vec_reallocs')})")
+        if data.get("value_vec_dangling_steps") != 15:
+            errors.append(f"vector<Task>ダングリングステップ数: 期待値=15, 入力値={data.get('value_vec_dangling_steps')}")
+        if data.get("round_cycle_ms") != 80 or data.get("worst_latency_ms") != 60:
+            errors.append(f"N=4周期/最悪遅延(ms): 期待値=(80, 60), 入力値=({data.get('round_cycle_ms')}, {data.get('worst_latency_ms')})")
+        idle_pct = data.get("idle_pct")
+        if idle_pct is None or abs(idle_pct - 50.0) > 1e-6:
+            errors.append(f"TaskIdle CPU比率(%): 期待値=50.0, 入力値={idle_pct}")
+        if data.get("post_update_corrupted") != 3:
+            errors.append(f"SwitchContext後index更新の破損回数: 期待値=3, 入力値={data.get('post_update_corrupted')}")
+        if data.get("pitfall_count") != 5:
+            errors.append(f"day13d落とし穴監査項目数: 期待値=5, 入力値={data.get('pitfall_count')}")
+
+        if not errors:
+            return True, "正解！13.5 Task/TaskManager・unique_ptr安定性・N=4ラウンドロビン(HLT 50%)・5大落とし穴を検証しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+
+def _configure_ch13_ex_fonts() -> None:
+    """Apply cross-platform static CJK font fallback so Windows and Linux/Colab render bold text crisply."""
+    setup_plot_style()
+    plt.rcParams["font.family"] = [
+        "Noto Sans CJK JP",
+        "Meiryo",
+        "BIZ UDPGothic",
+        "Yu Gothic",
+        "Droid Sans Fallback",
+        "DejaVu Sans",
+        "sans-serif",
+    ]
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+def plot_chapter13_exercises_summary(
+    output_path: Path | str = "13/result/fig13_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 13 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch13_ex_fonts()
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.4, 11.4))
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第13章 マルチタスク(1) — 総合演習サマリ (osbook_day12f → day13a〜13d)",
+        fontsize=14.2,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1 (Top-Left): 5 Sections + Column 13.1 roadmap
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第13章 全5節＋コラム13.1 学習ロードマップ", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("13.1 マルチタスクとコンテキスト", "HoL 180ms・時分割 η=99.975%・704B TaskContext・5状態FSM", "#FCE4EC", "#AD1457"),
+        ("13.2 手動切替と整列 (day13a)", "9コミット・SwitchContext・o64 iret・コラム13.1 RSP%16==8", "#FFF3E0", "#E65100"),
+        ("13.3 切替の自動化 (day13b)", "20ms周期タイマ・INT32_MIN・先行EOI・IF二段ライフサイクル", "#E3F2FD", "#1565C0"),
+        ("13.4 マルチタスク検証 (day13c)", "1.0sエイリアシング・40px幾何・back_buffer_3方式・RMW競合", "#E8F5E9", "#2E7D32"),
+        ("13.5 タスクを増やす (day13d)", "Task/TaskManager・unique_ptr安定性・N=4 RR・5大落とし穴", "#F3E5F5", "#6A1B9A"),
+    ]
+    y_pos = 0.87
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.068), 0.95, 0.142,
+            boxstyle="round,pad=0.010", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.030, title, fontsize=8.6, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.028, desc, fontsize=7.4, color="#263238")
+        y_pos -= 0.190
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): Verification scope donut chart
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全10問 + C++20)", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "13.1 Context/\n時分割 (2問)",
+        "13.2 Switch/\n整列 (2問)",
+        "13.3 Timer/\nEOI (2問)",
+        "13.4 競合/\n監査 (2問)",
+        "13.5 TaskMgr/\n落とし穴 (2問)",
+    ]
+    weights = [2, 2, 2, 2, 2]
+    colors = ["#C2185B", "#F57C00", "#1976D2", "#2E7D32", "#7B1FA2"]
+    _, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.0f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.70,
+        labeldistance=1.18,
+        textprops=dict(fontsize=8.1, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.50, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+        at.set_fontsize(8.0)
+    ax2.text(0, 0, "Chapter 13\n5 Sections\n10 Quiz Qs", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): E2E architecture evolution flow
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. day12f → day13d マルチタスク進化 E2E パイプライン", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    stages = [
+        ("day12f: 単一イベントループ", "180ms 重処理で 17 ticks 遅延 (HoL ブロッキング)", "#ECEFF1", "#455A64"),
+        ("day13a: 協調的 2 タスク切替", "704B TaskContext + SwitchContext + RSP%16==8 (入力時凍結)", "#FFF3E0", "#E65100"),
+        ("day13b: プリエンプティブ切替", "20ms タイマ(INT32_MIN) + 先行EOI → 60回切替/1.2s", "#E3F2FD", "#1565C0"),
+        ("day13c: 並行検証 & 回帰実験", "1.0s で最大遅延1000ms・2重反転 → 競合6点監査・Revert", "#E8F5E9", "#2E7D32"),
+        ("day13d: Task / TaskManager", "unique_ptr安定性・4タスク80ms周期 (HLT 50% → 第14章へ)", "#F3E5F5", "#6A1B9A"),
+    ]
+    for idx, (name, detail, bg, border) in enumerate(stages):
+        y = 0.89 - idx * 0.195
+        box = FancyBboxPatch(
+            (0.03, y - 0.055), 0.94, 0.125,
+            boxstyle="round,pad=0.012", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax3.add_patch(box)
+        ax3.text(0.055, y + 0.025, name, fontsize=8.4, fontweight="bold", color=border)
+        ax3.text(0.055, y - 0.025, detail, fontsize=7.3, color="#37474F")
+        if idx < len(stages) - 1:
+            next_y_top = (0.89 - (idx + 1) * 0.195) + 0.07 + 0.012
+            curr_y_bot = (y - 0.055) - 0.012
+            ax3.annotate(
+                "", xy=(0.5, next_y_top), xytext=(0.5, curr_y_bot),
+                arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.6),
+            )
+    ax3.set_xlim(0, 1.0)
+    ax3.set_ylim(0, 1.0)
+    ax3.axis("off")
+
+    # Panel 4 (Bottom-Right): Task-count scaling worst-case latency vs round cycle
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. タスク数スケーリングと最悪応答遅延 (Tq = 20 ms)", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    sweep = TaskManagerSimulator.sweep_task_count()
+    n_vals = [row["num_tasks"] for row in sweep]
+    cycle_ms = [row["round_cycle_ms"] for row in sweep]
+    worst_ms = [row["worst_latency_ms"] for row in sweep]
+
+    ax4.plot(n_vals, cycle_ms, marker="o", lw=2.2, color="#1565C0", label="1周サイクル長 N × 20 ms")
+    ax4.plot(n_vals, worst_ms, marker="s", lw=2.2, color="#C62828", label="最悪応答遅延 (N - 1) × 20 ms")
+    ax4.axhline(1000, color="#EF6C00", ls="--", lw=1.3, label="day13c 1.0s クオンタム遅延 (1000 ms)")
+
+    # Highlight N=4 (osbook_day13d) in open space above the scaling curves
+    ax4.axvline(4, color="#6A1B9A", ls=":", lw=1.4)
+    ax4.annotate(
+        "day13d (N=4)\n周期 80 ms / 遅延 60 ms",
+        xy=(4, 60),
+        xytext=(2.2, 340),
+        fontsize=8.0,
+        fontweight="bold",
+        color="#6A1B9A",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#F3E5F5", edgecolor="#6A1B9A", lw=1.0),
+        arrowprops=dict(arrowstyle="->", color="#6A1B9A", lw=1.3),
+    )
+
+    ax4.set_xlabel("登録タスク数 N [tasks]", fontsize=8.8, fontweight="bold")
+    ax4.set_ylabel("時間 [ms]", fontsize=8.8, fontweight="bold")
+    ax4.set_xticks(n_vals)
+    ax4.set_ylim(-20, 1120)
+    ax4.legend(loc="center right", fontsize=7.8, framealpha=0.92, bbox_to_anchor=(0.98, 0.72))
+    ax4.grid(True, linestyle="--", alpha=0.45)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter13_mastery_radar(
+    output_path: Path | str = "13/result/fig13_ex2_ch13_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 13 5-axis section-wise mastery radar chart (13.1 to 13.5, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rates = mastery_rates if mastery_rates is not None else {f"13.{i}": 100.0 for i in range(1, 6)}
+
+    _configure_ch13_ex_fonts()
+
+    sections = ["13.1", "13.2", "13.3", "13.4", "13.5"]
+    labels = [
+        "13.1 Context/数理\n(704B・MXCSR・FSM)",
+        "13.2 SwitchContext\n(o64 iret・RSP%16==8)",
+        "13.3 Timer/EOI\n(20ms・同刻消化・IF)",
+        "13.4 並行検証/監査\n(1.0s・BackBuffer・RMW)",
+        "13.5 TaskManager\n(unique_ptr・RR・5罠)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(10.2, 9.0), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#6A1B9A", linewidth=2.6, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#AB47BC", alpha=0.28)
+    ax.scatter(angles, values, color="#4A148C", s=46, zorder=5)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 108)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 118, lbl,
+            fontsize=9.1, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(
+            r_label_angle, r + 4, f"{r}%",
+            color="#455A64", fontsize=8.2, fontweight="bold", ha="center", va="center",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="none", alpha=0.82, pad=0.8),
+        )
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第13章 マルチタスク(1) 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13.5,
+        fontweight="bold",
+        color=title_color,
+        y=0.96,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.03, 0.96, 0.89])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+

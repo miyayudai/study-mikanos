@@ -776,6 +776,10 @@ from common.os_sim import (
     generate_ch13_13_task_manager_heap_architecture,
     generate_ch13_14_round_robin_4tasks_and_scaling,
     generate_ch13_15_day13d_framebuffer_and_pitfalls,
+    Chapter13Quiz,
+    Chapter13TheoryValidator,
+    plot_chapter13_exercises_summary,
+    plot_chapter13_mastery_radar,
 )
 
 __all__ = [
@@ -1554,4 +1558,8 @@ __all__ = [
     "generate_ch13_13_task_manager_heap_architecture",
     "generate_ch13_14_round_robin_4tasks_and_scaling",
     "generate_ch13_15_day13d_framebuffer_and_pitfalls",
+    "Chapter13Quiz",
+    "Chapter13TheoryValidator",
+    "plot_chapter13_exercises_summary",
+    "plot_chapter13_mastery_radar",
 ]

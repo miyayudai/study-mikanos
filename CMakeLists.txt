@@ -333,6 +333,9 @@ add_test(NAME test_ch13_verifying_concurrent_execution COMMAND ch13_verifying_co
 add_executable(ch13_task_manager src/ch13/os_chapter13_task_manager.cpp)
 add_test(NAME test_ch13_task_manager COMMAND ch13_task_manager)
 
+add_executable(ch13_os_chapter13_exercises src/ch13/os_chapter13_exercises.cpp)
+add_test(NAME test_ch13_os_chapter13_exercises COMMAND ch13_os_chapter13_exercises --test)
+
 
 
 
