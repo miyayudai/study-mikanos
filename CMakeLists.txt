@@ -336,6 +336,10 @@ add_test(NAME test_ch13_task_manager COMMAND ch13_task_manager)
 add_executable(ch13_os_chapter13_exercises src/ch13/os_chapter13_exercises.cpp)
 add_test(NAME test_ch13_os_chapter13_exercises COMMAND ch13_os_chapter13_exercises --test)
 
+# Chapter 14
+add_executable(ch14_task_sleep src/ch14/os_chapter14_task_sleep.cpp)
+add_test(NAME test_ch14_task_sleep COMMAND ch14_task_sleep)
+
 
 
 

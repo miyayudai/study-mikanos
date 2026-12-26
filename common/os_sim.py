@@ -56879,3 +56879,880 @@ def plot_chapter13_mastery_radar(
     plt.close(fig)
     return output_path
 
+
+
+# =============================================================================
+# Chapter 14.1: Task Sleep and Run Queue (osbook_day14a)
+# =============================================================================
+
+
+def _configure_ch14_1_fonts() -> None:
+    """Configure cross-platform CJK-capable matplotlib fonts (Linux/Colab/Windows)."""
+    import matplotlib.font_manager as fm
+
+    available = {f.name for f in fm.fontManager.ttflist}
+    preferred = [
+        "Noto Sans CJK JP",
+        "Meiryo",
+        "BIZ UDGothic",
+        "Yu Gothic",
+        "Source Han Sans JP",
+        "Noto Sans JP",
+        "Droid Sans Fallback",
+        "DejaVu Sans",
+    ]
+    chosen = [name for name in preferred if name in available]
+    if not chosen:
+        chosen = ["DejaVu Sans"]
+    plt.rcParams["font.family"] = "sans-serif"
+    plt.rcParams["font.sans-serif"] = chosen
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+class Day14aDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day13d -> osbook_day14a."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day13d"
+    TAG_TO: ClassVar[str] = "osbook_day14a"
+
+    COMMITS: ClassVar[list[dict[str, Any]]] = [
+        {
+            "hash": "216e3e2",
+            "message": "remove review tags",
+            "added": 0,
+            "deleted": 22,
+            "summary": "書籍レビュー用 `#@@range_begin/end` コメントを整理",
+        },
+        {
+            "hash": "e790ec9",
+            "message": "task sleep & wakeup",
+            "added": 100,
+            "deleted": 34,
+            "summary": "`running_` deque、`Sleep`/`Wakeup`、`Error::kNoSuchTask`、`'s'`/`'w'` キー操作を導入（先頭スリープのダブルポップバグとマジックナンバー `2` を内包）",
+        },
+        {
+            "hash": "4a22c5f",
+            "message": "fix bug for sleeping front task",
+            "added": 6,
+            "deleted": 5,
+            "summary": "`SwitchTask(bool current_sleep = false)` を追加し、`Sleep` 先頭分岐の `pop_front(); SwitchTask();` ダブルポップによるコンテキスト破壊を根治",
+        },
+        {
+            "hash": "fae3c5d",
+            "message": "specify TaskB with the retrieved ID",
+            "added": 12,
+            "deleted": 7,
+            "summary": "`Task::Sleep()`/`Wakeup()` の戻り値を `Task&` 化し、ハードコード ID `2` を `taskb_id` の動的取得へ変更",
+        },
+        {
+            "hash": "591b74c",
+            "message": "add review tags",
+            "added": 20,
+            "deleted": 0,
+            "summary": "第14.1節の解説引用範囲 `#@@range_begin/end` を再配置",
+        },
+    ]
+
+    FILES: ClassVar[list[dict[str, Any]]] = [
+        {
+            "path": "kernel/error.hpp",
+            "additions": 2,
+            "deletions": 0,
+            "role": "`Error::kNoSuchTask`（列挙値 22）と `code_names_` を同期追加",
+        },
+        {
+            "path": "kernel/main.cpp",
+            "additions": 15,
+            "deletions": 7,
+            "role": "`.Wakeup()` 必須化、`taskb_id` 取得、`'s'`/`'w'` キーによる `Sleep`/`Wakeup` 実験",
+        },
+        {
+            "path": "kernel/task.cpp",
+            "additions": 77,
+            "deletions": 21,
+            "role": "`ID`/`Sleep`/`Wakeup`、`SwitchTask(bool current_sleep)`、`tasks_` 探索＋`running_` 操作",
+        },
+        {
+            "path": "kernel/task.hpp",
+            "additions": 14,
+            "deletions": 5,
+            "role": "`<deque>`・`error.hpp`、`current_task_index_` 廃止→`std::deque<Task*> running_{}`",
+        },
+    ]
+
+    @classmethod
+    def totals(cls) -> dict[str, int]:
+        """Return compare totals across osbook_day13d...osbook_day14a."""
+        added = sum(f["additions"] for f in cls.FILES)
+        deleted = sum(f["deletions"] for f in cls.FILES)
+        return {
+            "files": len(cls.FILES),
+            "added": added,
+            "deleted": deleted,
+            "net": added - deleted,
+        }
+
+
+class TaskSleepSimulator:
+    """Faithful host simulation of osbook_day14a TaskManager sleep/wakeup & run queue."""
+
+    QUANTUM_MS: ClassVar[int] = 20
+
+    def __init__(self) -> None:
+        self.tasks: list[dict[str, Any]] = []
+        self.latest_id: int = 0
+        self.running: list[int] = []
+        self.empty_queue_faults: int = 0
+        main_task = self.new_task(name="Main", func="KernelMainNewStack", data=0, is_idle=False, init_ctx=False)
+        self.running.append(main_task["id"])
+
+    def _get_task(self, task_id: int) -> dict[str, Any] | None:
+        for t in self.tasks:
+            if t["id"] == task_id:
+                return t
+        return None
+
+    def new_task(
+        self,
+        name: str = "",
+        func: str = "TaskFunc",
+        data: int = 0,
+        is_idle: bool = False,
+        init_ctx: bool = True,
+    ) -> dict[str, Any]:
+        self.latest_id += 1
+        task = {
+            "id": self.latest_id,
+            "name": name or f"Task{self.latest_id}",
+            "func": func,
+            "data": data,
+            "is_idle": is_idle,
+            "init_ctx": init_ctx,
+            "counter": 0,
+            "saved_rip": 0x100000 + self.latest_id * 0x100,
+        }
+        self.tasks.append(task)
+        return task
+
+    def wakeup(self, task_id: int) -> str:
+        t = self._get_task(task_id)
+        if t is None:
+            return "kNoSuchTask"
+        if task_id not in self.running:
+            self.running.append(task_id)
+        return "kSuccess"
+
+    def sleep(self, task_id: int) -> str:
+        t = self._get_task(task_id)
+        if t is None:
+            return "kNoSuchTask"
+        if task_id not in self.running:
+            return "kSuccess"
+        if self.running[0] == task_id:
+            self.switch_task(current_sleep=True)
+            return "kSuccess"
+        self.running.remove(task_id)
+        return "kSuccess"
+
+    def switch_task(self, current_sleep: bool = False) -> dict[str, Any] | None:
+        if not self.running:
+            self.empty_queue_faults += 1
+            return None
+        current_id = self.running.pop(0)
+        if not current_sleep:
+            self.running.append(current_id)
+        if not self.running:
+            self.empty_queue_faults += 1
+            return {"current": current_id, "next": None, "current_sleep": current_sleep, "empty_ub": True}
+        next_id = self.running[0]
+        cur_task = self._get_task(current_id)
+        if cur_task is not None:
+            cur_task["saved_rip"] += 0x10
+        return {
+            "current": current_id,
+            "next": next_id,
+            "current_sleep": current_sleep,
+            "queue_after": list(self.running),
+            "empty_ub": False,
+        }
+
+    @classmethod
+    def create_day14a_setup(cls) -> tuple[TaskSleepSimulator, int]:
+        """Initialize the exact 4-task osbook_day14a configuration."""
+        sim = cls()
+        taskb = sim.new_task(name="TaskB", func="TaskB", data=45, is_idle=False)
+        sim.wakeup(taskb["id"])
+        idle1 = sim.new_task(name="TaskIdle1", func="TaskIdle", data=0xDEADBEEF, is_idle=True)
+        sim.wakeup(idle1["id"])
+        idle2 = sim.new_task(name="TaskIdle2", func="TaskIdle", data=0xCAFEBABE, is_idle=True)
+        sim.wakeup(idle2["id"])
+        return sim, taskb["id"]
+
+    @classmethod
+    def simulate_double_pop_bug(cls, n: int = 4) -> dict[str, Any]:
+        """Compare buggy commit e790ec9 double-pop vs fixed commit 4a22c5f SwitchTask(true)."""
+        if n < 1:
+            raise ValueError("n must be >= 1")
+        initial = list(range(1, n + 1))
+
+        # Buggy e790ec9: running_.pop_front(); SwitchTask();
+        q_bug = list(initial)
+        real_caller = q_bug[0]
+        q_bug.pop(0)  # First pop in Sleep()
+        if not q_bug:
+            buggy_result = {
+                "n": n,
+                "initial": initial,
+                "real_caller": real_caller,
+                "after_first_pop": [],
+                "saved_into": None,
+                "chosen_next": None,
+                "queue_after": [],
+                "empty_ub": True,
+                "context_corrupted": True,
+                "skipped_neighbor": False,
+            }
+        else:
+            after_first = list(q_bug)
+            wrong_current = q_bug.pop(0)  # Second pop in SwitchTask()!
+            q_bug.append(wrong_current)
+            chosen_next = q_bug[0]
+            buggy_result = {
+                "n": n,
+                "initial": initial,
+                "real_caller": real_caller,
+                "after_first_pop": after_first,
+                "saved_into": wrong_current,
+                "chosen_next": chosen_next,
+                "queue_after": q_bug,
+                "empty_ub": False,
+                "context_corrupted": wrong_current != real_caller,
+                "skipped_neighbor": n >= 3 and chosen_next != 2,
+            }
+
+        # Fixed 4a22c5f: SwitchTask(true)
+        q_fix = list(initial)
+        cur_fix = q_fix.pop(0)
+        if not q_fix:
+            fixed_result = {
+                "n": n,
+                "initial": initial,
+                "real_caller": cur_fix,
+                "saved_into": cur_fix,
+                "chosen_next": None,
+                "queue_after": [],
+                "empty_ub": True,
+                "context_corrupted": False,
+            }
+        else:
+            fixed_result = {
+                "n": n,
+                "initial": initial,
+                "real_caller": cur_fix,
+                "saved_into": cur_fix,
+                "chosen_next": q_fix[0],
+                "queue_after": q_fix,
+                "empty_ub": False,
+                "context_corrupted": False,
+            }
+
+        return {"buggy": buggy_result, "fixed": fixed_result}
+
+    @classmethod
+    def simulate_sleep_wakeup_timeline(
+        cls,
+        num_slots: int = 20,
+        sleep_at_slot: int = 7,
+        wakeup_at_slot: int = 14,
+        taskb_count_per_slot: int = 1200,
+    ) -> dict[str, Any]:
+        """Simulate 20ms preemptive slots with 's' sleep and 'w' wakeup key events."""
+        sim, taskb_id = cls.create_day14a_setup()
+        taskb = sim._get_task(taskb_id)
+        assert taskb is not None
+
+        records: list[dict[str, Any]] = []
+        textbox_text = ""
+        events: list[tuple[int, str]] = []
+        sleep_err = ""
+        wake_err = ""
+
+        for slot in range(num_slots):
+            t_start = slot * cls.QUANTUM_MS
+            t_end = t_start + cls.QUANTUM_MS
+
+            if slot == sleep_at_slot:
+                # Key 's' handled during Main slot (side-effect: written to Text Box Test!)
+                textbox_text += "s"
+                sleep_err = sim.sleep(taskb_id)
+                events.append((t_start, f"Key 's' -> Sleep({taskb_id}): {sleep_err}"))
+            elif slot == wakeup_at_slot:
+                textbox_text += "w"
+                wake_err = sim.wakeup(taskb_id)
+                events.append((t_start, f"Key 'w' -> Wakeup({taskb_id}): {wake_err}"))
+
+            cur_id = sim.running[0]
+            cur_task = sim._get_task(cur_id)
+            assert cur_task is not None
+            if cur_id == taskb_id:
+                cur_task["counter"] += taskb_count_per_slot
+
+            records.append(
+                {
+                    "slot": slot,
+                    "t_start_ms": t_start,
+                    "t_end_ms": t_end,
+                    "task_id": cur_id,
+                    "task_name": cur_task["name"],
+                    "is_idle": cur_task["is_idle"],
+                    "taskb_counter": taskb["counter"],
+                    "queue_before_switch": list(sim.running),
+                    "taskb_sleeping": taskb_id not in sim.running,
+                }
+            )
+            sim.switch_task(current_sleep=False)
+
+        return {
+            "records": records,
+            "events": events,
+            "textbox_text": textbox_text,
+            "sleep_error": sleep_err,
+            "wakeup_error": wake_err,
+            "final_counter": taskb["counter"],
+            "final_queue": list(sim.running),
+        }
+
+    @classmethod
+    def compute_cpu_efficiency_metrics(cls) -> dict[str, dict[str, float | int]]:
+        """Compute scheduling cycle, latency, busy share, and HLT share for Active vs Sleeping."""
+        q = cls.QUANTUM_MS
+        return {
+            "active_4tasks": {
+                "runnable": 4,
+                "cycle_ms": 4 * q,
+                "worst_latency_ms": 3 * q,
+                "taskb_busy_pct": 25.0,
+                "main_slot_pct": 25.0,
+                "idle_hlt_pct": 50.0,
+                "max_find_steps": 4 + 4,
+            },
+            "taskb_sleeping_3tasks": {
+                "runnable": 3,
+                "cycle_ms": 3 * q,
+                "worst_latency_ms": 2 * q,
+                "taskb_busy_pct": 0.0,
+                "main_slot_pct": 100.0 / 3.0,
+                "idle_hlt_pct": 200.0 / 3.0,
+                "max_find_steps": 4 + 3,
+            },
+            "main_only_1task": {
+                "runnable": 1,
+                "cycle_ms": 1 * q,
+                "worst_latency_ms": 0,
+                "taskb_busy_pct": 0.0,
+                "main_slot_pct": 100.0,
+                "idle_hlt_pct": 0.0,
+                "max_find_steps": 4 + 1,
+            },
+        }
+
+    @classmethod
+    def audit_day14a_pitfalls(cls) -> list[dict[str, str]]:
+        """Audit the 6 key technical pitfalls of osbook_day14a."""
+        return [
+            {
+                "pitfall": "e790ec9 先頭スリープ・ダブルポップ",
+                "severity": "Critical",
+                "location": "kernel/task.cpp (Sleep)",
+                "detail": "pop_front() 後に SwitchTask() を呼ぶと 2 度目の pop_front() が起き、次タスクの Context を破壊する。4a22c5f で SwitchTask(true) へ修正。",
+            },
+            {
+                "pitfall": "cli/sti 不在による running_ 競合",
+                "severity": "High",
+                "location": "kernel/main.cpp (kKeyPush) / task.cpp",
+                "detail": "Sleep/Wakeup 実行中に 20ms タイマ割り込みが SwitchTask() を呼ぶと、std::find/erase のイテレータ無効化や誤削除が起きる。",
+            },
+            {
+                "pitfall": "全タスクスリープ時の空 running_ UB",
+                "severity": "Critical",
+                "location": "kernel/task.cpp (SwitchTask)",
+                "detail": "最後の 1 タスクを Sleep すると running_.front() が空 deque を参照し即未定義動作。第14.5節の常駐アイドルタスクで解消予定。",
+            },
+            {
+                "pitfall": "#include <algorithm> 欠落",
+                "severity": "Medium",
+                "location": "kernel/task.cpp",
+                "detail": "std::find / std::find_if を直接呼ぶが <algorithm> 未インクルード（推移的 include 依存）。GCC 環境ではビルド失敗しうる。",
+            },
+            {
+                "pitfall": "#include <memory> 欠落（継続）",
+                "severity": "Medium",
+                "location": "kernel/task.hpp",
+                "detail": "std::unique_ptr<Task> の明示ヘッダが未記載。day13d から引き続き移植性リスクあり。",
+            },
+            {
+                "pitfall": "InputTextWindow への 's'/'w' 副作用",
+                "severity": "Low",
+                "location": "kernel/main.cpp (kKeyPush)",
+                "detail": "InputTextWindow(ascii) を先に呼んでから Sleep/Wakeup 分岐に入るため、制御キーがテキストボックスにも印字される。",
+            },
+        ]
+
+
+def generate_ch14_01_run_queue_and_sleep_wakeup(
+    output_path: Path | str = "14/result/fig14_1_run_queue_and_sleep_wakeup.png",
+) -> Path:
+    """Generate Fig 14.1: tasks_ pool vs running_ deque separation & Sleep/Wakeup transitions (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    fig = plt.figure(figsize=(15.0, 8.8), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.1: tasks_ 所有プールと running_ 実行可能キュー（deque）の分離設計と Sleep / Wakeup 遷移 (osbook_day14a)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.965,
+    )
+
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.08, 1.12], left=0.03, right=0.97, top=0.89, bottom=0.06, wspace=0.10)
+
+    # ---- Left panel: Ownership pool vs running_ deque ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_xlim(0, 10)
+    ax_l.set_ylim(0, 10)
+    ax_l.axis("off")
+    ax_l.set_title("① 所有権管理（tasks_）と実行順序（running_）の分離", fontsize=11.5, fontweight="bold", color="#1E293B", pad=8)
+
+    # tasks_ container box
+    ax_l.add_patch(FancyBboxPatch((0.3, 5.2), 9.4, 4.1, boxstyle="round,pad=0.15", facecolor="#EEF2FF", edgecolor="#4F46E5", linewidth=1.8))
+    ax_l.text(0.6, 8.85, "tasks_ : std::vector<std::unique_ptr<Task>>  (全タスクの所有権・寿命管理)", fontsize=9.2, fontweight="bold", color="#312E81")
+
+    ax_l.text(
+        5.0, 8.38,
+        "Sleep(id) / Wakeup(id): std::find_if で tasks_ を探索 → 未発見なら Error::kNoSuchTask (22)",
+        ha="center", va="center", fontsize=7.9, color="#3730A3",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFFFFF", edgecolor="#818CF8", lw=1.0),
+    )
+
+    task_specs = [
+        (0.65, "ID=1\nMain\n(Lazy Ctx)", "#DBEAFE", "#1D4ED8"),
+        (2.85, "ID=2\nTaskB\n(data=45)", "#FEF3C7", "#B45309"),
+        (5.05, "ID=3\nTaskIdle1\n(0xdeadbeef)", "#DCFCE7", "#15803D"),
+        (7.25, "ID=4\nTaskIdle2\n(0xcafebabe)", "#DCFCE7", "#15803D"),
+    ]
+    for x0, lbl, fc, ec in task_specs:
+        ax_l.add_patch(FancyBboxPatch((x0, 5.85), 1.9, 2.0, boxstyle="round,pad=0.1", facecolor=fc, edgecolor=ec, linewidth=1.6, zorder=3))
+        ax_l.text(x0 + 0.95, 6.85, lbl, ha="center", va="center", fontsize=8.4, fontweight="bold", color="#0F172A", zorder=4)
+
+    # running_ container box
+    ax_l.add_patch(FancyBboxPatch((0.3, 1.45), 9.4, 2.75, boxstyle="round,pad=0.15", facecolor="#ECFDF5", edgecolor="#059669", linewidth=1.8, zorder=1))
+    ax_l.text(
+        5.0, 1.72,
+        "running_ : std::deque<Task*>  (実行可能キュー・非所有生ポインタ / front が実行中)",
+        ha="center", va="center", fontsize=8.7, fontweight="bold", color="#065F46", zorder=4,
+    )
+
+    rq_boxes = [
+        (0.65, "front()\nTask* → ID=1", "#BFDBFE", "#1D4ED8"),
+        (2.85, "Task* → ID=2\n(Sleep時 erase)", "#FDE68A", "#B45309"),
+        (5.05, "Task* → ID=3", "#BBF7D0", "#15803D"),
+        (7.25, "back()\nTask* → ID=4", "#BBF7D0", "#15803D"),
+    ]
+    for x0, lbl, fc, ec in rq_boxes:
+        ax_l.add_patch(FancyBboxPatch((x0, 2.35), 1.9, 1.32, boxstyle="round,pad=0.08", facecolor=fc, edgecolor=ec, linewidth=1.4, zorder=3))
+        ax_l.text(x0 + 0.95, 3.01, lbl, ha="center", va="center", fontsize=7.9, fontweight="bold", color="#0F172A", zorder=4)
+
+    # Vertical pointer arrows cleanly passing through the gap between tasks_ and running_
+    for (tx, _, _, _), (rx, _, _, ec) in zip(task_specs, rq_boxes):
+        ax_l.annotate(
+            "",
+            xy=(tx + 0.95, 5.80),
+            xytext=(rx + 0.95, 3.72),
+            arrowprops=dict(arrowstyle="->", color=ec, lw=1.6, linestyle="--", shrinkA=1, shrinkB=1),
+            zorder=2,
+        )
+    ax_l.text(
+        5.0, 4.70,
+        "非所有ポインタ参照（Task オブジェクトは移動・コピーされない）",
+        ha="center", va="center", fontsize=7.8, fontweight="bold", color="#334155",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="#F8FAFC", edgecolor="#CBD5E1", lw=0.9),
+        zorder=5,
+    )
+
+    ax_l.text(
+        5.0, 0.72,
+        "★ ポイント: Sleep しても Task オブジェクトやスタック・TaskContext は破棄されない。\n"
+        "   running_ からポインタを外すだけなので、Wakeup 後は停止直前の RIP/カウンタから完全再開！",
+        ha="center", va="center", fontsize=8.4, color="#0F172A",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FEF9C3", edgecolor="#CA8A04", lw=1.2),
+    )
+
+    # ---- Right panel: Sleep 3 branches + state snapshots ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_xlim(0, 10)
+    ax_r.set_ylim(0, 10)
+    ax_r.axis("off")
+    ax_r.set_title("② Sleep(Task*) の 3 分岐と running_ キュー遷移スナップショット", fontsize=11.5, fontweight="bold", color="#1E293B", pad=8)
+
+    # Top: 3 branches
+    ax_r.add_patch(FancyBboxPatch((0.25, 5.45), 9.5, 3.85, boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="#64748B", linewidth=1.4))
+    ax_r.text(0.55, 8.9, "auto it = std::find(running_.begin(), running_.end(), task);", fontsize=8.8, fontweight="bold", family="monospace", color="#0F172A")
+
+    branches = [
+        (0.5, 7.35, "分岐 A: it == running_.begin()  (先頭＝現在実行中の自己スリープ)", "→ SwitchTask(true) を呼ぶ（現タスクの Context を退避し、push_back せずに次へ切替）", "#FEE2E2", "#DC2626"),
+        (0.5, 6.45, "分岐 B: it == running_.end()    (すでにスリープ中 / 未 Wakeup)", "→ 何もしない（no-op, return）※冪等性を保証", "#E2E8F0", "#475569"),
+        (0.5, 5.58, "分岐 C: 中間・末尾要素          (他タスクを眠らせる通常ケース)", "→ running_.erase(it) で除外（CPU 割り当てから外す・コンテキストは無傷）", "#FEF3C7", "#D97706"),
+    ]
+    for x0, y0, title, desc, fc, ec in branches:
+        ax_r.add_patch(FancyBboxPatch((x0, y0), 9.0, 0.72, boxstyle="round,pad=0.06", facecolor=fc, edgecolor=ec, linewidth=1.3))
+        ax_r.text(x0 + 0.18, y0 + 0.48, title, fontsize=8.2, fontweight="bold", color="#0F172A", va="center")
+        ax_r.text(x0 + 0.25, y0 + 0.19, desc, fontsize=7.6, color="#334155", va="center")
+
+    # Bottom: 4 timeline snapshots of running_
+    ax_r.add_patch(FancyBboxPatch((0.25, 0.45), 9.5, 4.6, boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="#64748B", linewidth=1.4))
+    ax_r.text(0.55, 4.65, "実際の running_ 遷移例（Main=1, TaskB=2, Idle1=3, Idle2=4）", fontsize=9.2, fontweight="bold", color="#1E293B")
+
+    snaps = [
+        (3.85, "Step 0: 初期化直後 (day14a)", [1, 2, 3, 4], "全 4 タスク Wakeup 済（1 周 80 ms）", None),
+        (2.80, "Step 1: 's' 押下 → Sleep(2)", [1, 3, 4], "ID=2 を erase（1 周 60 ms・TaskB 凍結）", "ID=2 除外"),
+        (1.75, "Step 2: 20 ms 割り込み", [3, 4, 1], "pop_front(1) → push_back(1)（Idle が 2/3）", None),
+        (0.70, "Step 3: 'w' 押下 → Wakeup(2)", [3, 4, 1, 2], "ID=2 を push_back（末尾へ復帰・続きから再開）", "ID=2 復帰"),
+    ]
+    color_map = {1: "#BFDBFE", 2: "#FDE68A", 3: "#BBF7D0", 4: "#BBF7D0"}
+    edge_map = {1: "#1D4ED8", 2: "#B45309", 3: "#15803D", 4: "#15803D"}
+
+    for y0, label, q, note, badge in snaps:
+        ax_r.text(0.55, y0 + 0.56, label, fontsize=8.3, fontweight="bold", color="#0F172A")
+        for idx, tid in enumerate(q):
+            bx = 0.6 + idx * 1.12
+            ax_r.add_patch(FancyBboxPatch((bx, y0 + 0.05), 0.92, 0.36, boxstyle="round,pad=0.04", facecolor=color_map[tid], edgecolor=edge_map[tid], linewidth=1.3))
+            name_short = {1: "1:Main", 2: "2:TaskB", 3: "3:Idle1", 4: "4:Idle2"}[tid]
+            ax_r.text(bx + 0.46, y0 + 0.23, name_short, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#0F172A")
+        ax_r.text(5.25, y0 + 0.23, note, fontsize=7.6, color="#334155", va="center")
+        if badge:
+            bc = "#DC2626" if "除外" in badge else "#059669"
+            ax_r.text(9.45, y0 + 0.56, badge, fontsize=7.2, fontweight="bold", color="#FFFFFF", ha="right",
+                      bbox=dict(boxstyle="round,pad=0.16", facecolor=bc, edgecolor="none"))
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_02_double_pop_bug_vs_fix(
+    output_path: Path | str = "14/result/fig14_2_double_pop_bug_vs_fix.png",
+) -> Path:
+    """Generate Fig 14.2: Commit e790ec9 double-pop bug vs commit 4a22c5f SwitchTask(true) fix (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    fig = plt.figure(figsize=(15.0, 9.2), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.2: 先頭タスク（自己）スリープ時のダブルポップバグ (e790ec9) vs SwitchTask(true) 修正 (4a22c5f)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.965,
+    )
+
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.35, 0.85], left=0.04, right=0.96, top=0.89, bottom=0.07, hspace=0.22)
+
+    # ---- Top panel: Step-by-step side-by-side comparison for N=4 ----
+    ax_t = fig.add_subplot(gs[0, 0])
+    ax_t.set_xlim(0, 12)
+    ax_t.set_ylim(0, 6.2)
+    ax_t.axis("off")
+
+    # Left card: Buggy e790ec9
+    ax_t.add_patch(FancyBboxPatch((0.15, 0.25), 5.65, 5.7, boxstyle="round,pad=0.14", facecolor="#FEF2F2", edgecolor="#DC2626", linewidth=2.0))
+    ax_t.text(2.975, 5.6, "× バグ版: commit e790ec9 (2回 pop_front)", ha="center", va="center", fontsize=11.0, fontweight="bold", color="#991B1B")
+
+    bug_steps = [
+        (4.55, "Step 0: T1 が実行中に Sleep(T1) を呼ぶ", [1, 2, 3, 4], "current CPU = T1"),
+        (3.45, "Step 1: Sleep() 内で running_.pop_front() ← 1回目", [2, 3, 4], "T1 を先に捨てた"),
+        (2.35, "Step 2: SwitchTask() 内で再度 pop_front() ← 2回目！", [3, 4, 2], "T2 を current と誤認！"),
+        (1.15, "Step 3: SwitchContext(&T3->Ctx, &T2->Ctx)", [3, 4, 2], "★T1の状態をT2へ上書き破壊！"),
+    ]
+    c_map = {1: "#BFDBFE", 2: "#FDE68A", 3: "#BBF7D0", 4: "#DDD6FE"}
+    for y0, title, q, note in bug_steps:
+        ax_t.text(0.4, y0 + 0.56, title, fontsize=8.3, fontweight="bold", color="#7F1D1D")
+        for idx, tid in enumerate(q):
+            bx = 0.45 + idx * 0.85
+            ec = "#DC2626" if (y0 == 1.15 and tid == 2) else "#475569"
+            lw = 2.1 if (y0 == 1.15 and tid == 2) else 1.2
+            ax_t.add_patch(FancyBboxPatch((bx, y0 + 0.04), 0.72, 0.36, boxstyle="round,pad=0.04", facecolor=c_map[tid], edgecolor=ec, linewidth=lw))
+            ax_t.text(bx + 0.36, y0 + 0.22, f"T{tid}", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#0F172A")
+        ax_t.text(3.95, y0 + 0.22, note, fontsize=7.9, color="#991B1B" if "破壊" in note or "誤認" in note else "#334155",
+                  fontweight="bold" if "破壊" in note or "誤認" in note else "normal", va="center")
+
+    ax_t.text(
+        2.975, 0.58,
+        "結果: T2 の本来の RIP/RSP が永久喪失 ＋ T2 は 1 周スキップされ T3 が誤って起動",
+        ha="center", va="center", fontsize=8.0, fontweight="bold", color="#FFFFFF",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#DC2626", edgecolor="none"),
+    )
+
+    # Right card: Fixed 4a22c5f
+    ax_t.add_patch(FancyBboxPatch((6.20, 0.25), 5.65, 5.7, boxstyle="round,pad=0.14", facecolor="#ECFDF5", edgecolor="#059669", linewidth=2.0))
+    ax_t.text(9.025, 5.6, "○ 修正版: commit 4a22c5f SwitchTask(true)", ha="center", va="center", fontsize=11.0, fontweight="bold", color="#065F46")
+
+    fix_steps = [
+        (4.55, "Step 0: T1 が実行中に Sleep(T1) を呼ぶ", [1, 2, 3, 4], "current CPU = T1"),
+        (3.45, "Step 1: Sleep() は pop せず SwitchTask(true) を呼ぶ", [1, 2, 3, 4], "引数でスリープ意思を伝達"),
+        (2.35, "Step 2: pop_front() は 1 回だけ (if !current_sleep 省略)", [2, 3, 4], "current=T1, next=T2"),
+        (1.15, "Step 3: SwitchContext(&T2->Ctx, &T1->Ctx)", [2, 3, 4], "✓ T1自身へ安全に退避！"),
+    ]
+    for y0, title, q, note in fix_steps:
+        ax_t.text(6.45, y0 + 0.56, title, fontsize=8.3, fontweight="bold", color="#064E3B")
+        for idx, tid in enumerate(q):
+            bx = 6.50 + idx * 0.85
+            ec = "#059669" if (y0 == 1.15 and tid == 2) else "#475569"
+            lw = 2.0 if (y0 == 1.15 and tid == 2) else 1.2
+            ax_t.add_patch(FancyBboxPatch((bx, y0 + 0.04), 0.72, 0.36, boxstyle="round,pad=0.04", facecolor=c_map[tid], edgecolor=ec, linewidth=lw))
+            ax_t.text(bx + 0.36, y0 + 0.22, f"T{tid}", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#0F172A")
+        ax_t.text(10.0, y0 + 0.22, note, fontsize=7.9, color="#065F46" if "安全" in note else "#334155",
+                  fontweight="bold" if "安全" in note else "normal", va="center")
+
+    ax_t.text(
+        9.025, 0.58,
+        "結果: T1 の最新状態を T1->Context() へ退避し、T2 が正確に起動（Wakeup で T1 完全復帰）",
+        ha="center", va="center", fontsize=8.0, fontweight="bold", color="#FFFFFF",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#059669", edgecolor="none"),
+    )
+
+    # ---- Bottom panel: N=1..4 failure matrix ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.axis("off")
+    ax_b.set_title("タスク数 N = 1 〜 4 におけるバグ版 vs 修正版の挙動比較マトリクス", fontsize=11.0, fontweight="bold", color="#1E293B", pad=6)
+
+    col_labels = [
+        "初期 running_",
+        "バグ版: 退避先 (誤)",
+        "バグ版: 次タスク",
+        "バグ版: 異常内容",
+        "修正版: 退避先 (正)",
+        "修正版: 次タスク / 状態",
+    ]
+    rows = []
+    for n in [1, 2, 3, 4]:
+        res = TaskSleepSimulator.simulate_double_pop_bug(n)
+        b = res["buggy"]
+        f = res["fixed"]
+        init_str = "[" + ", ".join(f"T{i}" for i in b["initial"]) + "]"
+        if b["empty_ub"]:
+            b_save, b_next, b_desc = "— (空)", "UB クラッシュ", "pop 後 running_.empty() で front() UB"
+        elif n == 2:
+            b_save, b_next, b_desc = f"T{b['saved_into']} (!)", f"T{b['chosen_next']}", "T1 状態を T2 に上書き＋自己スイッチ"
+        else:
+            b_save, b_next, b_desc = f"T{b['saved_into']} (!)", f"T{b['chosen_next']} (T2スキップ)", "T2 の Context 永久破壊＋T2 飛ばし"
+        f_save = f"T{f['saved_into']}"
+        q_fix_str = "[" + ", ".join(f"T{i}" for i in f["queue_after"]) + "]"
+        f_next = "空キュー UB ※day14d で防止" if f["empty_ub"] else f"T{f['chosen_next']} / 正常 ({q_fix_str})"
+        rows.append([init_str, b_save, b_next, b_desc, f_save, f_next])
+
+    table = ax_b.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellLoc="center",
+        loc="center",
+        bbox=[0.01, 0.04, 0.98, 0.88],
+        colWidths=[0.14, 0.12, 0.14, 0.27, 0.12, 0.21],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(8.6)
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor("#CBD5E1")
+        if r == 0:
+            cell.set_facecolor("#1E293B")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        else:
+            if c in (1, 2, 3):
+                cell.set_facecolor("#FEE2E2")
+                cell.set_text_props(color="#991B1B" if c == 1 else "#0F172A", fontweight="bold" if c == 1 else "normal")
+            elif c in (4, 5):
+                is_warn = (r == 1 and c == 5)
+                cell.set_facecolor("#FEF3C7" if is_warn else "#DCFCE7")
+                cell.set_text_props(color="#92400E" if is_warn else "#065F46", fontweight="bold" if c == 4 else "normal")
+            else:
+                cell.set_facecolor("#F1F5F9")
+                cell.set_text_props(color="#0F172A", fontweight="bold")
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_03_sleep_timeline_cpu_and_fb(
+    output_path: Path | str = "14/result/fig14_3_sleep_timeline_cpu_and_fb.png",
+) -> Path:
+    """Generate Fig 14.3: Sleep/Wakeup timeline, CPU efficiency metrics, and day14a framebuffer mock (DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_1_fonts()
+
+    sim_data = TaskSleepSimulator.simulate_sleep_wakeup_timeline(
+        num_slots=20, sleep_at_slot=7, wakeup_at_slot=14, taskb_count_per_slot=1200
+    )
+    records = sim_data["records"]
+    metrics = TaskSleepSimulator.compute_cpu_efficiency_metrics()
+
+    fig = plt.figure(figsize=(15.4, 9.6), facecolor="#F8FAFC")
+    fig.suptitle(
+        "図 14.3: TaskB スリープ / 起床タイムライン・CPU 効率削減・osbook_day14a デスクトップ再現",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.968,
+    )
+
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.1, 1.05], width_ratios=[1.35, 0.95], left=0.055, right=0.965, top=0.90, bottom=0.06, hspace=0.34, wspace=0.22)
+
+    # ---- Top-Left: Gantt chart + TaskB counter curve ----
+    ax_g = fig.add_subplot(gs[0, 0])
+    task_y = {"Main": 3, "TaskB": 2, "TaskIdle1": 1, "TaskIdle2": 0}
+    task_colors = {"Main": "#3B82F6", "TaskB": "#F59E0B", "TaskIdle1": "#22C55E", "TaskIdle2": "#10B981"}
+
+    for rec in records:
+        y = task_y[rec["task_name"]]
+        ax_g.barh(y, 20, left=rec["t_start_ms"], height=0.62, color=task_colors[rec["task_name"]], edgecolor="#1E293B", linewidth=0.7, alpha=0.92)
+
+    # Shade sleep region (slot 7..14 -> 140..280 ms)
+    ax_g.axvspan(140, 280, color="#FEE2E2", alpha=0.45, zorder=0)
+    ax_g.axvline(140, color="#DC2626", linestyle="--", linewidth=1.6)
+    ax_g.axvline(280, color="#059669", linestyle="--", linewidth=1.6)
+    ax_g.text(142, 3.62, "Key 's'\nSleep(taskb_id)", fontsize=7.6, color="#991B1B", fontweight="bold", va="bottom")
+    ax_g.text(282, 3.62, "Key 'w'\nWakeup(taskb_id)", fontsize=7.6, color="#065F46", fontweight="bold", va="bottom")
+    ax_g.text(210, 2.45, "TaskB スリープ中\n(0% CPU / カウンタ凍結)", ha="center", va="center", fontsize=7.6, color="#991B1B",
+              bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFFFFF", edgecolor="#EF4444", alpha=0.96, lw=1.0), zorder=6)
+
+    ax_g.set_yticks([0, 1, 2, 3])
+    ax_g.set_yticklabels(["4: TaskIdle2 (hlt)", "3: TaskIdle1 (hlt)", "2: TaskB (busy)", "1: Main (GUI)"], fontsize=8.8, fontweight="bold")
+    ax_g.set_xlim(0, 400)
+    ax_g.set_ylim(-0.55, 4.15)
+    ax_g.set_xlabel("経過時間 [ms] (量子幅 $T_q = 20$ ms)", fontsize=9.2, fontweight="bold")
+    ax_g.set_title("① プリエンプティブ実行タイムライン (0〜400 ms)", fontsize=10.8, fontweight="bold", color="#1E293B", pad=8)
+    ax_g.grid(axis="x", linestyle="--", alpha=0.4)
+
+    # Secondary axis for TaskB counter
+    ax_c = ax_g.twinx()
+    xs = [r["t_end_ms"] for r in records]
+    ys = [r["taskb_counter"] for r in records]
+    ax_c.step([0] + xs, [0] + ys, where="post", color="#7C3AED", linewidth=2.2, linestyle="-", label="TaskB count")
+    ax_c.set_ylabel("TaskB カウンタ値", fontsize=8.8, fontweight="bold", color="#6D28D9")
+    ax_c.tick_params(axis="y", labelcolor="#6D28D9", labelsize=8.2)
+    ax_c.set_ylim(-200, max(ys) * 1.28)
+    ax_c.legend(loc="lower right", fontsize=8.0, framealpha=0.92)
+
+    # ---- Top-Right: CPU efficiency & latency comparison ----
+    ax_m = fig.add_subplot(gs[0, 1])
+    categories = ["1 周周期\n[ms]", "最悪応答遅延\n[ms]", "TaskB ビジー率\n[%]", "TaskIdle HLT率\n[%]"]
+    active = metrics["active_4tasks"]
+    sleep = metrics["taskb_sleeping_3tasks"]
+    v_active = [active["cycle_ms"], active["worst_latency_ms"], active["taskb_busy_pct"], active["idle_hlt_pct"]]
+    v_sleep = [sleep["cycle_ms"], sleep["worst_latency_ms"], sleep["taskb_busy_pct"], sleep["idle_hlt_pct"]]
+
+    x = np.arange(len(categories))
+    w = 0.36
+    b1 = ax_m.bar(x - w / 2, v_active, width=w, color="#64748B", edgecolor="#1E293B", label="通常 (4タスク: Main+B+Idle×2)")
+    b2 = ax_m.bar(x + w / 2, v_sleep, width=w, color="#0EA5E9", edgecolor="#0369A1", label="TaskB Sleep (3タスク: Main+Idle×2)")
+
+    for bars in (b1, b2):
+        for bar in bars:
+            h = bar.get_height()
+            ax_m.text(bar.get_x() + bar.get_width() / 2, h + 1.8, f"{h:.1f}" if h % 1 else f"{int(h)}",
+                      ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#0F172A")
+
+    ax_m.set_xticks(x)
+    ax_m.set_xticklabels(categories, fontsize=8.5, fontweight="bold")
+    ax_m.set_ylim(0, 98)
+    ax_m.set_ylabel("値 ([ms] または [%])", fontsize=9.0, fontweight="bold")
+    ax_m.set_title("② TaskB スリープによる周期短縮と CPU 負荷削減", fontsize=10.8, fontweight="bold", color="#1E293B", pad=8)
+    ax_m.legend(loc="upper right", fontsize=7.6, framealpha=0.95)
+    ax_m.grid(axis="y", linestyle="--", alpha=0.45)
+
+    # ---- Bottom-Left: Simulated MikanOS desktop framebuffer (day14a after 's') ----
+    ax_fb = fig.add_subplot(gs[1, 0])
+    fb = FrameBufferSimulator(width=640, height=340)
+    fb.fill_rectangle(0, 0, 640, 312, (0, 78, 152))   # desktop blue
+    fb.fill_rectangle(0, 312, 640, 28, (200, 200, 200))
+    fb.fill_rectangle(0, 312, 640, 2, (255, 255, 255))
+    ax_fb.imshow(fb.buffer)
+    ax_fb.set_xlim(0, 640)
+    ax_fb.set_ylim(340, 0)
+    ax_fb.set_xticks([])
+    ax_fb.set_yticks([])
+    ax_fb.set_title("③ osbook_day14a 画面再現（'s' キー押下で TaskB スリープ直後）", fontsize=10.8, fontweight="bold", color="#1E293B", pad=8)
+
+    # Console printk area (top-left)
+    console_lines = [
+        "TaskB: task_id=2, data=45",
+        "TaskIdle: task_id=3, data=deadbeef",
+        "TaskIdle: task_id=4, data=cafebabe",
+        "sleep TaskB: kSuccess",
+    ]
+    for i, line in enumerate(console_lines):
+        ax_fb.text(10, 18 + i * 16, line, fontsize=7.8, family="monospace", color="#FFFFFF", fontweight="bold")
+
+    def _draw_mock_win(ax: Any, x0: int, y0: int, ww: int, hh: int, title: str, active: bool = False) -> None:
+        ax.add_patch(Rectangle((x0, y0), ww, hh, facecolor="#C6C6C6", edgecolor="#000000", linewidth=1.2))
+        bar_c = "#000084" if active else "#848484"
+        ax.add_patch(Rectangle((x0 + 3, y0 + 3), ww - 6, 20, facecolor=bar_c, edgecolor="none"))
+        ax.text(x0 + 8, y0 + 13, title, fontsize=7.8, color="#FFFFFF", fontweight="bold", va="center")
+        ax.add_patch(Rectangle((x0 + ww - 20, y0 + 5), 14, 14, facecolor="#C6C6C6", edgecolor="#000000", linewidth=0.8))
+        ax.text(x0 + ww - 13, y0 + 12, "x", fontsize=7.2, ha="center", va="center", color="#000000", fontweight="bold")
+
+    # Task B window (frozen counter!)
+    _draw_mock_win(ax_fb, 95, 105, 175, 62, "Task B", active=False)
+    ax_fb.text(122, 146, "0000002400", fontsize=10.5, family="monospace", color="#0F172A", fontweight="bold")
+    ax_fb.annotate(
+        "カウント停止 (Wakeup で 2401 へ)",
+        xy=(180, 168), xytext=(45, 222),
+        fontsize=7.6, fontweight="bold", color="#991B1B",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.0),
+        arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.3),
+    )
+
+    # Hello Window (Main tick keeps incrementing)
+    _draw_mock_win(ax_fb, 290, 92, 175, 62, "Hello Window", active=False)
+    ax_fb.text(317, 133, "0000000014", fontsize=10.5, family="monospace", color="#0F172A", fontweight="bold")
+    ax_fb.text(377, 180, "Main tick 継続更新", ha="center", fontsize=7.4, color="#E0F2FE", fontweight="bold")
+
+    # Text Box Test (side effect: 's' echoed!)
+    _draw_mock_win(ax_fb, 360, 200, 185, 64, "Text Box Test", active=True)
+    ax_fb.add_patch(Rectangle((368, 229), 169, 25, facecolor="#FFFFFF", edgecolor="#848484", linewidth=1.2))
+    ax_fb.text(374, 242, "s|", fontsize=10.2, family="monospace", color="#0F172A", fontweight="bold", va="center")
+    ax_fb.annotate(
+        "副作用: 's' が入力済",
+        xy=(378, 255), xytext=(390, 292),
+        fontsize=7.6, fontweight="bold", color="#92400E",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FEF3C7", edgecolor="#D97706", lw=1.0),
+        arrowprops=dict(arrowstyle="->", color="#D97706", lw=1.3),
+    )
+
+    # ---- Bottom-Right: Summary of 5 commits & 6 pitfalls ----
+    ax_p = fig.add_subplot(gs[1, 1])
+    ax_p.set_xlim(0, 10)
+    ax_p.set_ylim(0, 10)
+    ax_p.axis("off")
+    ax_p.set_title("④ day14a の 6 大落とし穴・次節への接続", fontsize=10.8, fontweight="bold", color="#1E293B", pad=8)
+
+    pitfalls = TaskSleepSimulator.audit_day14a_pitfalls()
+    sev_color = {"Critical": "#DC2626", "High": "#EA580C", "Medium": "#D97706", "Low": "#2563EB"}
+    sev_bg = {"Critical": "#FEE2E2", "High": "#FFEDD5", "Medium": "#FEF3C7", "Low": "#DBEAFE"}
+
+    import textwrap
+    for idx, p in enumerate(pitfalls):
+        y0 = 8.38 - idx * 1.62
+        sc = sev_color[p["severity"]]
+        ax_p.add_patch(FancyBboxPatch((0.15, y0), 9.7, 1.38, boxstyle="round,pad=0.07", facecolor=sev_bg[p["severity"]], edgecolor=sc, linewidth=1.2))
+        ax_p.text(0.32, y0 + 1.12, f"[{p['severity']}] {p['pitfall']}", fontsize=7.4, fontweight="bold", color=sc, va="center")
+        ax_p.text(9.68, y0 + 1.12, p["location"], fontsize=6.2, color="#475569", ha="right", va="center", family="monospace")
+        wrapped = "\n".join(textwrap.wrap(p["detail"], width=56))
+        ax_p.text(0.36, y0 + 0.44, wrapped, fontsize=6.5, color="#1E293B", va="center", linespacing=1.26)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

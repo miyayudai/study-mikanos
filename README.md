@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-844%20(ch13%2040%2F40%20passed)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-46.5%25%20(106%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-849%20(ch14%205%2F5%20passed)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-46.9%25%20(107%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -101,7 +101,7 @@ cmake --build build
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ、`TimerManager`、RSDPとACPI PMタイマ | [`11_Exercises.ipynb`](11/11_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | [`13_Exercises.ipynb`](13/13_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
+| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | `14_Exercises.ipynb` | `[-]` 進行中 (1/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
@@ -299,6 +299,12 @@ cmake --build build
 | [`13.4_Verifying_Concurrent_Execution.ipynb`](13/13.4_Verifying_Concurrent_Execution.ipynb) | 13.4 マルチタスクの検証（`osbook_day13c`・`3744ab7` 1行差分 `kTimerFreq * 0.02→1.0` と `6bf6757` Revert 理由・最大遅延 `20ms→1000ms`・`Hello Window` `+101` tick 階段ジャンプ・`0.5s` カーソル二重反転エイリアシング・実ウィンドウ `40px` ギャップ / `dx≥41px` 重複・共有 `mutable back_buffer_` ティアリングと 3 方式比較・共有リソース 6 点監査・非原子的 RMW ロストアップデート・`sti` 忘れ永久フリーズ・C++20/ASan/UBSan/CMake/ctest 検証・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.4_Verifying_Concurrent_Execution.ipynb) |
 | [`13.5_Implementing_Task_and_TaskManager.ipynb`](13/13.5_Implementing_Task_and_TaskManager.ipynb) | 13.5 タスクを増やす（`osbook_day13d`・全4コミット・5ファイル差分 `+110/-48`・`kTaskTimerPeriod` `1.0s→0.02s` Revert・`Task`/`TaskManager`・`std::vector<std::unique_ptr<Task>>` アドレス安定性 vs `vector<Task>` 4回再確保/15ステップ無効化・Task #1 遅延キャプチャ・Fluent Interface・同一 `TaskIdle` (`0xdeadbeef`/`0xcafebabe`)・$N=4$ 80ms ラウンドロビン / HLT 50%・5大落とし穴 (`#include <memory>` 欠落 GCC 13 実エラー・4KiB スタック +84B 超過・`SwitchContext` 後更新 3/4 破壊・境界外 UB・`sti` 後再確保)・C++20/ASan/UBSan/`-Werror`/CMake/ctest・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13.5_Implementing_Task_and_TaskManager.ipynb) |
 | [`13_Exercises.ipynb`](13/13_Exercises.ipynb) | 第13章 演習問題（マルチタスク(1) 総合演習・`TaskContext` 704B/`MXCSR=0x1F80`/時分割効率99.975%/5状態FSM・`SwitchContext`/`o64 iret`/上位48bit残骸/コラム13.1 `RSP%16==8`・20msタイマ/`INT32_MIN`/`tick=50`同刻消化/先行EOI・`day13c` `1.0s`エイリアシング/40px幾何/`back_buffer_`3方式/RMW競合・`Task`/`TaskManager`/`unique_ptr`安定性/`N=4` HLT 50%/5大落とし穴・E2E進化・C++20検証・10問自己採点テスト・5軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/13/13_Exercises.ipynb) |
+
+### 第14章 マルチタスク(2) (`14/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`14.1_Task_Sleep_and_Run_Queue.ipynb`](14/14.1_Task_Sleep_and_Run_Queue.ipynb) | 14.1 スリープしてみる（`osbook_day14a`・全5コミット・4ファイル差分 `+108/-33`・`tasks_` 所有プールと `running_` `deque` 分離・`Error::kNoSuchTask`・`SwitchTask(bool current_sleep)`・`Sleep` 3分岐/`Wakeup` 冪等性・`e790ec9` 先頭スリープ・ダブルポップバグ vs `4a22c5f` 修正・`fae3c5d` `taskb_id` 動的取得・周期 80ms→60ms / TaskB 25%→0% / HLT 50%→66.7%・6大落とし穴・C++20/GCC 15.2 `-Werror`/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/14/14.1_Task_Sleep_and_Run_Queue.ipynb) |
 
 
 

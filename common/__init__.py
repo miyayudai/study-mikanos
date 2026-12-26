@@ -780,6 +780,11 @@ from common.os_sim import (
     Chapter13TheoryValidator,
     plot_chapter13_exercises_summary,
     plot_chapter13_mastery_radar,
+    Day14aDiffCatalog,
+    TaskSleepSimulator,
+    generate_ch14_01_run_queue_and_sleep_wakeup,
+    generate_ch14_02_double_pop_bug_vs_fix,
+    generate_ch14_03_sleep_timeline_cpu_and_fb,
 )
 
 __all__ = [
@@ -1562,4 +1567,9 @@ __all__ = [
     "Chapter13TheoryValidator",
     "plot_chapter13_exercises_summary",
     "plot_chapter13_mastery_radar",
+    "Day14aDiffCatalog",
+    "TaskSleepSimulator",
+    "generate_ch14_01_run_queue_and_sleep_wakeup",
+    "generate_ch14_02_double_pop_bug_vs_fix",
+    "generate_ch14_03_sleep_timeline_cpu_and_fb",
 ]
