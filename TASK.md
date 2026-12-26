@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第14章 14.3 性能測定 (`14/14.3_Benchmarking_Task_Sleep_Efficiency.ipynb`) (Issue #110)
+- **直前完了タスク**: 第14章 14.4 タスクに優先度を付ける (`osbook_day14c`) (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`) (Issue #111)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -34,7 +34,7 @@
 | **第11章** | タイマとACPI | 5 | `day11a`–`11e` | Local APICタイマ割り込み、`TimerManager`（優先度付きキュー）、RSDPとACPI PMタイマ | あり | 完了 (6/6) |
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
-| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (3/6) |
+| **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 進行中 (4/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 未着手 (0/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **109 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **110 / 228 ユニット完了** |
 
 ---
 
@@ -303,8 +303,8 @@
   - `osbook_day14a` → `osbook_day14b` 全6コミット（`fb32b7a`, `cc6d2fd`, `ffe05c3`, `f43c13b`, `9a850e6`, `69c48c9`）・9ファイル差分 (`+93 / -62`, 正味 `+31`)、グローバル `::main_queue = new std::deque<Message>(32)` 廃止（起動時偽 `kInterruptXHCI` `32→0` 件解消）とタスク固有 `Task::msgs_{}` (`std::deque<Message>{}`)、`Task::SendMessage(msg)` (`push_back` + 自動 `Wakeup()` 冪等性) / `ReceiveMessage()` (`std::optional<Message>`)、`TaskManager::SendMessage(id, msg)` (`Error::kNoSuchTask`) / `CurrentTask()`、3 通知元（`IntHandlerXHCI` / `HIDKeyboardDriver` ステートレスラムダ / `TimerManager::Tick`）の `SendMessage(1, ...)` 統一と初期化シグネチャ簡素化、`cli`〜`ReceiveMessage()`〜`main_task.Sleep()`〜復帰後 `sti` による Lost Wakeup 防止と `hlt` 不要化、初期化順序 4 コミット進化（`f43c13b` xHCI 後置 / `69c48c9` 冗長 `sti` 削除）、500 ms 25 スロット比較（Main 無駄ポーリング `7→0`, TaskB `6→9`, HLT `12→16`）と 6 大落とし穴監査を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（警告ゼロ・LP64 `sizeof(Message)==24` 検証）・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全 11 セル実行エラーゼロ・`pytest`（`tests/test_ch14_per_task_event_queue.py` 5/5 & Ch14 全 10/10 パス）で完了
 - [x] **14.3 性能測定** (`14/14.3_Benchmarking_Task_Sleep_Efficiency.ipynb`) (Issue #110)
   - 新規タグなし（`osbook_day13d` 常駐RR vs `osbook_day14b` `Main` イベント駆動スリープの定量比較・`14.4`/`14.5` 優先度上限プレビュー）、$S_{\text{13d}}(N_{\text{idle}})=1/(2+N_{\text{idle}})$ vs $S_{\text{14b}}(N_{\text{idle}})=1/(1+N_{\text{idle}})$ 導出（`N_idle=2` で `0 Hz` 理論 `4/3=1.333×` / `2 Hz` カーソル込 `160/125=1.280×` / 優先度上限 `480/125=3.840×`）、4指標分離（スケジューラ枠% vs HW稼働% `50%→36%`/`4%` vs 有効仕事 vs `Main` 起床レイテンシ `40〜60 ms`）、`Main` 再描画トラフィック `208.00→0.67 MB` (`312.5×` 削減)・ポアソン到着率臨界 `14.38 Hz`・`TaskB` 反復コスト分解（`Draw(160×52)` `66,560 B`）・6大落とし穴 M1〜M6（100ms量子化最大40% vs 10s 0.40%・`printk` 30.8倍・`int32` 0.60h・`HLT` 10ms tick起床）を C++20/GCC 15.2 `-Wall -Wextra -Wpedantic`/CMake/`ctest`（警告ゼロ・ホストマイクロベンチマーク `4.01 ms` vs `6.27 ms` 実測）・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全 12 セル実行エラーゼロ・`pytest`（`tests/test_ch14_benchmark_sleep.py` 5/5 & Ch14 全 15/15 パス）で完了
-- [ ] **14.4 タスクに優先度を付ける (`osbook_day14c`)** (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`)
-  - 複数レベルのランキューを持つ優先度ベーススケジューラ（Multi-level Priority Queue）の設計と実装
+- [x] **14.4 タスクに優先度を付ける (`osbook_day14c`)** (`14/14.4_Multi_Level_Priority_Scheduling.ipynb`) (Issue #111)
+  - `osbook_day14b` → `osbook_day14c` 全5コミット（`a6d2e58`, `3b5d0c8`, `bd8f004`, `b859136`, `60cbd9a`）・5ファイル差分 (`+122 / -41`, 正味 `+81`・`kernel/main.cpp` は機能変更ゼロで `Main=lv3`, `TaskB/Idle1/Idle2=lv1`)、`Task::kDefaultLevel=1` / `TaskManager::kMaxLevel=3`、`std::array<std::deque<Task*>, 4> running_`・`current_level_`・`level_changed_`、`SwitchTask()` 定常 $\mathcal{O}(1)$ / 再探索 $\mathcal{O}(L)$、`Sleep()` 冪等化 & C++17 互換 `Erase()` (`b859136`)、`Wakeup(level=-1)` レベル保持と `ChangeLevelRunning()` 3分岐（自己降格 `push_front` + `current_level_` 即時更新）、`3b5d0c8` 実バグ2件（実行中 `Wakeup` キュー未移動 / `empty()` 誤判定）と 6大落とし穴 P1〜P6（`level > kMaxLevel` 上限欠落・餓死・全タスク睡眠 UB）、`Main` 起床遅延 `40〜60 ms → 0〜20 ms`（平均 `10 ms`）・`TaskB` `day14c=32.0%` vs `day14d` 予告 `96.0%` (`3.00×` / `day13d` 比 `3.84×`) を C++20/GCC 15.2 `-Werror`/CMake/`ctest`（警告ゼロ）・Python・300 DPI 図版 3 枚（`fig14_10`〜`fig14_12` 視覚検収済）・Notebook 全 12 セル実行エラーゼロ・`pytest`（`tests/test_ch14_priority_scheduling.py` 5/5 & Ch14 全 20/20 パス）で完了
 - [ ] **14.5 アイドルタスク (`osbook_day14d`)** (`14/14.5_Idle_Task_with_HLT.ipynb`)
   - 全タスクがスリープした際の番兵となる最低優先度 `TaskIdle`（`hlt` ループ）の導入
 - [ ] **第14章 演習問題** (`14/14_Exercises.ipynb`)

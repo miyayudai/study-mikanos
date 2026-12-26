@@ -795,6 +795,12 @@ from common.os_sim import (
     generate_ch14_07_busy_vs_sleep_counter_benchmark,
     generate_ch14_08_cpu_accounting_and_event_rate_sweep,
     generate_ch14_09_idle_overhead_and_measurement_pitfalls,
+    Day14cDiffCatalog,
+    PrioritySimTask,
+    PrioritySchedulerSimulator,
+    generate_ch14_10_multilevel_run_queue_architecture,
+    generate_ch14_11_change_level_and_bug_fixes,
+    generate_ch14_12_priority_timeline_latency_and_starvation,
 )
 
 __all__ = [
@@ -1592,4 +1598,10 @@ __all__ = [
     "generate_ch14_07_busy_vs_sleep_counter_benchmark",
     "generate_ch14_08_cpu_accounting_and_event_rate_sweep",
     "generate_ch14_09_idle_overhead_and_measurement_pitfalls",
+    "Day14cDiffCatalog",
+    "PrioritySimTask",
+    "PrioritySchedulerSimulator",
+    "generate_ch14_10_multilevel_run_queue_architecture",
+    "generate_ch14_11_change_level_and_bug_fixes",
+    "generate_ch14_12_priority_timeline_latency_and_starvation",
 ]

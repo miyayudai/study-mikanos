@@ -59388,3 +59388,814 @@ def generate_ch14_09_idle_overhead_and_measurement_pitfalls(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 14.4: Multi-Level Priority Scheduling (osbook_day14c)
+# =============================================================================
+
+
+class Day14cDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day14b -> osbook_day14c."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day14b"
+    TAG_TO: ClassVar[str] = "osbook_day14c"
+
+    COMMITS: ClassVar[list[dict[str, Any]]] = [
+        {
+            "hash": "a6d2e58",
+            "date": "2019-09-14",
+            "message": "remove review tags",
+            "added": 0,
+            "deleted": 22,
+            "summary": "書籍レビュー用 `#@@range_begin/end` コメントを 5 ファイルから削除",
+        },
+        {
+            "hash": "3b5d0c8",
+            "date": "2019-09-14",
+            "message": "implement task leveled scheduling",
+            "added": 74,
+            "deleted": 19,
+            "summary": "4 段ランキュー (`running_[kMaxLevel+1]`), `current_level_`, `level_changed_`, `Wakeup(level)` 導入（初期バグあり）",
+        },
+        {
+            "hash": "bd8f004",
+            "date": "2019-09-15",
+            "message": "fix bug and refactor",
+            "added": 43,
+            "deleted": 19,
+            "summary": "`ChangeLevelRunning()` 抽出、`Sleep` 冪等化、`level > current_level_` 修正、`Level()`/`Running()` 公開",
+        },
+        {
+            "hash": "b859136",
+            "date": "2020-11-16",
+            "message": "avoid to use std::erase in task.cpp",
+            "added": 10,
+            "deleted": 2,
+            "summary": "C++20 の `std::erase` を C++17 互換の無名名前空間 `Erase()` ヘルパーへ置換",
+        },
+        {
+            "hash": "60cbd9a",
+            "date": "2019-09-15",
+            "message": "add review tags",
+            "added": 16,
+            "deleted": 0,
+            "summary": "`task.hpp` / `task.cpp` に書籍解説用レビュータグを追加",
+        },
+    ]
+
+    FILES: ClassVar[list[dict[str, Any]]] = [
+        {
+            "path": "kernel/interrupt.cpp",
+            "added": 0,
+            "deleted": 4,
+            "note": "レビュータグ削除のみ（機能変更なし）",
+        },
+        {
+            "path": "kernel/main.cpp",
+            "added": 0,
+            "deleted": 6,
+            "note": "レビュータグ削除のみ（TaskIdle はまだレベル 1）",
+        },
+        {
+            "path": "kernel/task.cpp",
+            "added": 97,
+            "deleted": 26,
+            "note": "Erase, SwitchTask, Sleep, Wakeup, ChangeLevelRunning",
+        },
+        {
+            "path": "kernel/task.hpp",
+            "added": 25,
+            "deleted": 3,
+            "note": "kDefaultLevel=1, kMaxLevel=3, running_ 配列, friend TaskManager",
+        },
+        {
+            "path": "kernel/timer.cpp",
+            "added": 0,
+            "deleted": 2,
+            "note": "レビュータグ削除のみ（機能変更なし）",
+        },
+    ]
+
+    CONSTANTS: ClassVar[dict[str, int]] = {
+        "kDefaultLevel": 1,
+        "kMaxLevel": 3,
+        "numLevels": 4,
+        "kDefaultStackBytes": 4096,
+        "kTimerFreq": 100,
+        "kTaskTimerPeriod": 2,
+        "kQuantumMs": 20,
+        "kTimer05Sec": 50,
+    }
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        added = sum(int(f["added"]) for f in cls.FILES)
+        deleted = sum(int(f["deleted"]) for f in cls.FILES)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "file_count": len(cls.FILES),
+            "additions": added,
+            "deletions": deleted,
+            "net": added - deleted,
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "P1",
+                "severity": "Critical",
+                "title": "Wakeup(running) のキュー未移動",
+                "location": "3b5d0c8 task.cpp",
+                "detail": "実行中タスクの level_ だけ書き換え running_ 間でポインタを移さず、構造不変条件が破綻。bd8f004 の ChangeLevelRunning() で根治。",
+            },
+            {
+                "id": "P2",
+                "severity": "High",
+                "title": "empty() による誤った level_changed_ 判定",
+                "location": "3b5d0c8 task.cpp",
+                "detail": "下位レベル起床時に不要スキャンが発生し、仮に上位が非空だとプリエンプト漏れ。bd8f004 で level > current_level_ に修正。",
+            },
+            {
+                "id": "P3",
+                "severity": "High",
+                "title": "自己レベル変更時の push_back 誤用",
+                "location": "ChangeLevelRunning",
+                "detail": "自分自身を新キュー末尾に入れると CurrentTask() が別タスクを指して破綻する。push_front と current_level_ 即時更新が必須。",
+            },
+            {
+                "id": "P4",
+                "severity": "Critical",
+                "title": "level > kMaxLevel 上限チェック欠落",
+                "location": "day14c Wakeup",
+                "detail": "day14c 実コードは level < 0 のみ検査。level=4 を渡すと running_[4] 境界外アクセス (UB) となる。0 <= level <= kMaxLevel 検証が本来必要。",
+            },
+            {
+                "id": "P5",
+                "severity": "High",
+                "title": "C++17 ビルドと std::erase 不整合",
+                "location": "bd8f004 -> b859136",
+                "detail": "std::erase は C++20 追加機能。MikanOS (-std=c++17) では Erase() ヘルパーへ置換が必要。<algorithm>/<memory> 明示 include も推奨。",
+            },
+            {
+                "id": "P6",
+                "severity": "Medium",
+                "title": "餓死 (Starvation) と全タスク睡眠 UB",
+                "location": "day14c 設計限界",
+                "detail": "上位に CPU バウンドタスクが常駐すると下位は 0%。全キュー空時も front() が UB になるため、14.5 で最下位 TaskIdle(lv0) を配置する。",
+            },
+        ]
+
+
+@dataclass
+class PrioritySimTask:
+    """Simulated MikanOS task for Chapter 14.4 multi-level priority scheduler."""
+
+    task_id: int
+    name: str
+    level: int = 1
+    running: bool = False
+    msgs: list[str] = field(default_factory=list)
+
+
+class PrioritySchedulerSimulator:
+    """Exact Python mirror of osbook_day14c TaskManager (4 priority levels 0..3)."""
+
+    K_DEFAULT_LEVEL: ClassVar[int] = 1
+    K_MAX_LEVEL: ClassVar[int] = 3
+
+    def __init__(self) -> None:
+        self.tasks: list[PrioritySimTask] = []
+        self.latest_id: int = 0
+        self.running: list[list[PrioritySimTask]] = [[] for _ in range(self.K_MAX_LEVEL + 1)]
+        self.current_level: int = self.K_MAX_LEVEL
+        self.level_changed: bool = False
+        self.level_scan_count: int = 0
+        self.all_empty_fault: bool = False
+
+        main_task = self.new_task("Main")
+        main_task.level = self.current_level
+        main_task.running = True
+        self.running[self.current_level].append(main_task)
+
+    def new_task(self, name: str = "") -> PrioritySimTask:
+        self.latest_id += 1
+        if not name:
+            name = f"Task{self.latest_id}"
+        t = PrioritySimTask(task_id=self.latest_id, name=name, level=self.K_DEFAULT_LEVEL, running=False)
+        self.tasks.append(t)
+        return t
+
+    def _find_task(self, task_id: int) -> PrioritySimTask | None:
+        for t in self.tasks:
+            if t.task_id == task_id:
+                return t
+        return None
+
+    def current_task(self) -> PrioritySimTask:
+        if not self.running[self.current_level]:
+            raise RuntimeError("No runnable task at current_level_")
+        return self.running[self.current_level][0]
+
+    def switch_task(self, current_sleep: bool = False) -> bool:
+        level_queue = self.running[self.current_level]
+        if not level_queue:
+            self.all_empty_fault = True
+            return False
+
+        cur = level_queue.pop(0)
+        if not current_sleep:
+            level_queue.append(cur)
+        if not level_queue:
+            self.level_changed = True
+
+        if self.level_changed:
+            self.level_changed = False
+            self.level_scan_count += 1
+            found = False
+            for lv in range(self.K_MAX_LEVEL, -1, -1):
+                if self.running[lv]:
+                    self.current_level = lv
+                    found = True
+                    break
+            if not found:
+                self.all_empty_fault = True
+                return False
+        return True
+
+    def sleep(self, task_or_id: PrioritySimTask | int) -> str:
+        task = self._find_task(task_or_id) if isinstance(task_or_id, int) else task_or_id
+        if task is None:
+            return "kNoSuchTask"
+        if not task.running:
+            return "kSuccess"
+
+        task.running = False
+        if self.running[self.current_level] and task is self.running[self.current_level][0]:
+            self.switch_task(current_sleep=True)
+            return "kSuccess"
+
+        self.running[task.level] = [t for t in self.running[task.level] if t is not task]
+        return "kSuccess"
+
+    def _change_level_running(self, task: PrioritySimTask, level: int) -> None:
+        if level < 0 or level == task.level:
+            return
+        if level > self.K_MAX_LEVEL:
+            raise IndexError(f"level {level} exceeds kMaxLevel ({self.K_MAX_LEVEL})")
+
+        front = self.running[self.current_level][0] if self.running[self.current_level] else None
+        if task is not front:
+            self.running[task.level] = [t for t in self.running[task.level] if t is not task]
+            self.running[level].append(task)
+            task.level = level
+            if level > self.current_level:
+                self.level_changed = True
+            return
+
+        self.running[self.current_level].pop(0)
+        self.running[level].insert(0, task)
+        task.level = level
+        if level >= self.current_level:
+            self.current_level = level
+        else:
+            self.current_level = level
+            self.level_changed = True
+
+    def wakeup(self, task_or_id: PrioritySimTask | int, level: int = -1) -> str:
+        task = self._find_task(task_or_id) if isinstance(task_or_id, int) else task_or_id
+        if task is None:
+            return "kNoSuchTask"
+        if task.running:
+            self._change_level_running(task, level)
+            return "kSuccess"
+
+        if level < 0:
+            level = task.level
+        if level > self.K_MAX_LEVEL:
+            raise IndexError(f"level {level} exceeds kMaxLevel ({self.K_MAX_LEVEL})")
+
+        task.level = level
+        task.running = True
+        self.running[level].append(task)
+        if level > self.current_level:
+            self.level_changed = True
+        return "kSuccess"
+
+    def send_message(self, task_id: int, msg: str) -> str:
+        task = self._find_task(task_id)
+        if task is None:
+            return "kNoSuchTask"
+        task.msgs.append(msg)
+        self.wakeup(task)
+        return "kSuccess"
+
+    def check_invariants(self) -> bool:
+        if self.all_empty_fault or not (0 <= self.current_level <= self.K_MAX_LEVEL):
+            return False
+        if not self.running[self.current_level]:
+            return False
+        for t in self.tasks:
+            found_levels = [lv for lv in range(self.K_MAX_LEVEL + 1) for q in self.running[lv] if q is t]
+            if t.running and found_levels != [t.level]:
+                return False
+            if not t.running and found_levels:
+                return False
+        if not self.level_changed:
+            for lv in range(self.current_level + 1, self.K_MAX_LEVEL + 1):
+                if self.running[lv]:
+                    return False
+        return True
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "current_level": self.current_level,
+            "level_changed": self.level_changed,
+            "current_task": self.current_task().name if self.running[self.current_level] else None,
+            "queues": {lv: [t.name for t in self.running[lv]] for lv in range(self.K_MAX_LEVEL + 1)},
+        }
+
+    @classmethod
+    def simulate_priority_workload(
+        cls,
+        total_slots: int = 500,
+        cursor_period_slots: int = 25,
+        idle_level: int = 1,
+    ) -> dict[str, Any]:
+        """Simulate day14c (idle_level=1) or day14d preview (idle_level=0) with 2 Hz cursor timer."""
+        mgr = cls()
+        mgr.new_task("TaskB")
+        mgr.wakeup(2, 1)
+        mgr.new_task("Idle1")
+        mgr.wakeup(3, idle_level)
+        mgr.new_task("Idle2")
+        mgr.wakeup(4, idle_level)
+
+        timeline: list[str] = []
+        counts = {"Main": 0, "TaskB": 0, "Idle1": 0, "Idle2": 0}
+        pending_slot: int | None = None
+        latencies_slots: list[int] = []
+
+        for slot in range(total_slots):
+            if slot > 0 and slot % cursor_period_slots == 0:
+                mgr.send_message(1, "kTimerTimeout")
+                pending_slot = slot
+                mgr.switch_task(False)
+
+            cur = mgr.current_task()
+            timeline.append(cur.name)
+            counts[cur.name] += 1
+            if cur.name == "Main":
+                if pending_slot is not None:
+                    latencies_slots.append(slot - pending_slot)
+                    pending_slot = None
+                cur.msgs.clear()
+                mgr.sleep(cur)
+            else:
+                mgr.switch_task(False)
+
+            assert mgr.check_invariants()
+
+        return {
+            "idle_level": idle_level,
+            "total_slots": total_slots,
+            "counts": counts,
+            "taskb_pct": 100.0 * counts["TaskB"] / total_slots,
+            "idle_pct": 100.0 * (counts["Idle1"] + counts["Idle2"]) / total_slots,
+            "main_pct": 100.0 * counts["Main"] / total_slots,
+            "level_scans": mgr.level_scan_count,
+            "max_latency_ms": (max(latencies_slots) + 1) * 20.0 if latencies_slots else 0.0,
+            "timeline": timeline,
+        }
+
+    @classmethod
+    def simulate_starvation_demo(cls, total_slots: int = 60, sleep_at_slot: int = 30) -> dict[str, Any]:
+        """Demonstrate strict fixed-priority starvation: lv2 CPU-bound starves lv1 until Sleep()."""
+        mgr = cls()
+        main_t = mgr.current_task()
+        high = mgr.new_task("HighCPU")
+        low = mgr.new_task("LowBG")
+        mgr.wakeup(high, 2)
+        mgr.wakeup(low, 1)
+        mgr.sleep(main_t)
+
+        timeline: list[str] = []
+        levels: list[int] = []
+        for slot in range(total_slots):
+            if slot == sleep_at_slot:
+                mgr.sleep(high)
+            cur = mgr.current_task()
+            timeline.append(cur.name)
+            levels.append(mgr.current_level)
+            mgr.switch_task(False)
+            assert mgr.check_invariants()
+
+        before = timeline[:sleep_at_slot]
+        after = timeline[sleep_at_slot:]
+        return {
+            "total_slots": total_slots,
+            "sleep_at_slot": sleep_at_slot,
+            "timeline": timeline,
+            "levels": levels,
+            "low_slots_before_sleep": before.count("LowBG"),
+            "high_slots_before_sleep": before.count("HighCPU"),
+            "low_slots_after_sleep": after.count("LowBG"),
+        }
+
+    @classmethod
+    def wakeup_latency_comparison(cls) -> dict[str, dict[str, float]]:
+        """Analytical worst/mean/min wakeup latency from IRQ arrival to Main execution."""
+        return {
+            "day13d_rr": {"min_ms": 0.0, "mean_ms": 40.0, "max_ms": 80.0},
+            "day14b_sleep_rr": {"min_ms": 40.0, "mean_ms": 50.0, "max_ms": 60.0},
+            "day14c_lv3": {"min_ms": 0.0, "mean_ms": 10.0, "max_ms": 20.0},
+        }
+
+
+def generate_ch14_10_multilevel_run_queue_architecture(
+    output_path: str | Path = "14/result/fig14_10_multilevel_run_queue_architecture.png",
+) -> Path:
+    """Figure 14.10: osbook_day14c 4-level run-queue structure and commit/file diff map."""
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.5, 7.6), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.28, 1.0], height_ratios=[1.05, 1.0], hspace=0.38, wspace=0.22)
+    fig.suptitle(
+        "図 14.10  多段優先度ランキュー構造 (osbook_day14c) と公式リポジトリ差分",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    # ---- Left (spanning 2 rows): 4-level running_ array architecture ----
+    ax_q = fig.add_subplot(gs[:, 0])
+    ax_q.set_xlim(0, 10)
+    ax_q.set_ylim(0, 10)
+    ax_q.axis("off")
+    ax_q.set_title("① running_ 4 段優先度キュー (osbook_day14c 起動直後: main.cpp 無変更)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=8)
+
+    # Container frame
+    ax_q.add_patch(FancyBboxPatch((0.20, 1.45), 9.60, 7.85, boxstyle="round,pad=0.10", facecolor="#F8FAFC", edgecolor="#94A3B8", lw=1.2))
+    ax_q.text(0.42, 8.95, "TaskManager::running_  (std::array<std::deque<Task*>, kMaxLevel+1>, kMaxLevel=3)", fontsize=6.75, fontweight="bold", color="#334155", family="monospace")
+
+    level_specs = [
+        (3, 7.20, "Highest (kMaxLevel)", "#EFF6FF", "#2563EB", [("Main (ID=1)", "#1D4ED8", "#DBEAFE")]),
+        (2, 5.45, "High", "#F8FAFC", "#64748B", []),
+        (1, 3.70, "Default (kDefaultLevel)", "#FFFBEB", "#D97706", [
+            ("TaskB (ID=2)", "#B45309", "#FEF3C7"),
+            ("Idle1 (ID=3)", "#475569", "#E2E8F0"),
+            ("Idle2 (ID=4)", "#475569", "#E2E8F0"),
+        ]),
+        (0, 1.95, "Lowest (14.5 Idle予定)", "#F0FDF4", "#16A34A", []),
+    ]
+    for lv, y0, role, bg, ec, items in level_specs:
+        ax_q.add_patch(FancyBboxPatch((0.45, y0), 8.15, 1.28, boxstyle="round,pad=0.06", facecolor=bg, edgecolor=ec, lw=1.5 if lv in (3, 1) else 1.0))
+        ax_q.text(0.65, y0 + 0.84, f"level {lv}", fontsize=8.8, fontweight="bold", color=ec, va="center")
+        ax_q.text(0.65, y0 + 0.36, role, fontsize=6.3, color="#475569", va="center")
+
+        if items:
+            for idx, (label, tc, ibg) in enumerate(items):
+                bx = 2.95 + idx * 1.86
+                ax_q.add_patch(FancyBboxPatch((bx, y0 + 0.24), 1.60, 0.80, boxstyle="round,pad=0.04", facecolor=ibg, edgecolor=tc, lw=1.3))
+                ax_q.text(bx + 0.80, y0 + 0.64, label, ha="center", va="center", fontsize=6.8, fontweight="bold", color=tc)
+                if idx < len(items) - 1:
+                    ax_q.annotate("", xy=(bx + 1.83, y0 + 0.64), xytext=(bx + 1.63, y0 + 0.64), arrowprops=dict(arrowstyle="->", color="#64748B", lw=1.3))
+        else:
+            ax_q.text(5.65, y0 + 0.64, "(empty deque)", ha="center", va="center", fontsize=7.6, color="#94A3B8", style="italic")
+
+    # Top-down scan arrow on right side
+    ax_q.annotate("", xy=(8.98, 2.15), xytext=(8.98, 8.30), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=2.3))
+    ax_q.text(9.42, 5.22, "SwitchTask()\n上位から探索\n3→2→1→0", ha="center", va="center", fontsize=6.0, fontweight="bold", color="#B91C1C", rotation=90, linespacing=1.35)
+
+    # State pill callout
+    ax_q.add_patch(FancyBboxPatch((0.20, 0.20), 9.60, 0.98, boxstyle="round,pad=0.08", facecolor="#FEF2F2", edgecolor="#EF4444", lw=1.15))
+    ax_q.text(
+        5.00,
+        0.69,
+        "★ 重要事実: day14c では main.cpp が無変更のため、Main=lv3・TaskB=lv1・Idle1/Idle2=lv1。\n"
+        "   level_changed_ が真になるのは (1) 現キュー空 (2) lv > current_level_ 起床/昇格 (3) 自己降格時のみ。",
+        ha="center",
+        va="center",
+        fontsize=6.8,
+        color="#7F1D1D",
+        linespacing=1.45,
+    )
+
+    # ---- Top-right: 5 commits pipeline ----
+    ax_c = fig.add_subplot(gs[0, 1])
+    ax_c.set_xlim(0, 10)
+    ax_c.set_ylim(0, 10)
+    ax_c.axis("off")
+    ax_c.set_title("② 公式 5 コミットの進化 (osbook_day14b → day14c)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=8)
+
+    commits = Day14cDiffCatalog.COMMITS
+    c_colors = ["#64748B", "#DC2626", "#2563EB", "#D97706", "#16A34A"]
+    c_bgs = ["#F1F5F9", "#FEF2F2", "#EFF6FF", "#FFFBEB", "#F0FDF4"]
+    commit_short_summaries = [
+        "書籍レビュー用 #@@range_begin/end コメントを 5 ファイルから削除",
+        "4 段キュー running_・current_level_・Wakeup(level) 導入 (初期バグ有)",
+        "ChangeLevelRunning 抽出・Sleep 冪等化・lv > cur 修正・Getter 公開",
+        "C++20 の std::erase を C++17 互換の Erase() ヘルパーへ置換",
+        "task.hpp / task.cpp に書籍解説用レビュータグを追加",
+    ]
+    for i, c in enumerate(commits):
+        y0 = 8.05 - i * 1.88
+        ax_c.add_patch(FancyBboxPatch((0.15, y0), 9.7, 1.50, boxstyle="round,pad=0.06", facecolor=c_bgs[i], edgecolor=c_colors[i], lw=1.25))
+        ax_c.text(0.35, y0 + 1.07, f"{c['hash']} ({c['date']})  +{c['added']}/-{c['deleted']}", fontsize=6.9, fontweight="bold", color=c_colors[i], va="center", family="monospace")
+        ax_c.text(9.65, y0 + 1.07, c["message"], fontsize=6.0, color="#334155", ha="right", va="center", family="monospace")
+        ax_c.text(0.35, y0 + 0.42, commit_short_summaries[i], fontsize=5.95, color="#1E293B", va="center")
+        if i < len(commits) - 1:
+            ax_c.annotate("", xy=(5.0, y0 - 0.34), xytext=(5.0, y0 - 0.03), arrowprops=dict(arrowstyle="->", color="#64748B", lw=1.3))
+
+    # ---- Bottom-right: file diff horizontal stacked bar ----
+    ax_f = fig.add_subplot(gs[1, 1])
+    files = Day14cDiffCatalog.FILES[::-1]
+    labels = [f["path"].replace("kernel/", "") for f in files]
+    adds = [f["added"] for f in files]
+    dels = [f["deleted"] for f in files]
+    y = np.arange(len(files))
+
+    ax_f.barh(y, adds, height=0.52, color="#16A34A", alpha=0.88, label="追加 (+122)")
+    ax_f.barh(y, [-d for d in dels], height=0.52, color="#DC2626", alpha=0.82, label="削除 (-41)")
+    ax_f.axvline(0, color="#334155", lw=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_f.text(a + 2.5, i, f"+{a}", va="center", fontsize=7.2, color="#15803D", fontweight="bold")
+        if d > 0:
+            ax_f.text(-d - 2.5, i, f"-{d}", va="center", ha="right", fontsize=7.2, color="#B91C1C", fontweight="bold")
+
+    ax_f.set_yticks(y)
+    ax_f.set_yticklabels(labels, fontsize=8.0, family="monospace")
+    ax_f.set_xlim(-42, 118)
+    ax_f.set_xlabel("変更行数 (Additions / Deletions, 正味 +81 行)", fontsize=8.5, color="#334155")
+    ax_f.set_title("③ 変更ファイル内訳（実質コードは task.hpp/cpp のみ）", fontsize=10.2, fontweight="bold", color="#1E293B", pad=8)
+    ax_f.legend(loc="lower right", fontsize=7.5, frameon=False)
+    ax_f.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.8)
+    for spine in ("top", "right"):
+        ax_f.spines[spine].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_11_change_level_and_bug_fixes(
+    output_path: str | Path = "14/result/fig14_11_change_level_and_bug_fixes.png",
+) -> Path:
+    """Figure 14.11: 3b5d0c8 bugs vs bd8f004 fixes, self-demotion trace, and 6 pitfalls."""
+    import textwrap
+
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.6, 8.6), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, hspace=0.32, wspace=0.20, height_ratios=[0.95, 1.15])
+    fig.suptitle(
+        "図 14.11  3b5d0c8 実バグ vs bd8f004 修正・自己降格トレース・6 大落とし穴監査",
+        fontsize=13.4,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    # ---- Panel 1: Bug #1 Wakeup(running) desync vs ChangeLevelRunning ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title("① バグ修正 1: 実行中タスクのレベル変更 (3b5d0c8 → bd8f004)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=6)
+
+    # Bad box
+    ax1.add_patch(FancyBboxPatch((0.2, 5.15), 9.6, 4.15, boxstyle="round,pad=0.08", facecolor="#FEF2F2", edgecolor="#DC2626", lw=1.4))
+    ax1.text(0.45, 8.75, "✗ 3b5d0c8 (バグ): Wakeup(task, 2) で level_ のみ変更", fontsize=8.0, fontweight="bold", color="#B91C1C")
+    ax1.add_patch(FancyBboxPatch((0.55, 6.25), 3.3, 1.75, boxstyle="round,pad=0.05", facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.1))
+    ax1.text(2.2, 7.12, "running_[1]\n[ ... , Task2* ]", ha="center", va="center", fontsize=7.6, color="#7F1D1D", family="monospace")
+    ax1.add_patch(FancyBboxPatch((4.5, 6.25), 2.5, 1.75, boxstyle="round,pad=0.05", facecolor="white", edgecolor="#94A3B8", lw=1.0, linestyle="--"))
+    ax1.text(5.75, 7.12, "running_[2]\n[ (empty) ]", ha="center", va="center", fontsize=7.5, color="#64748B", family="monospace")
+    ax1.add_patch(FancyBboxPatch((7.4, 6.25), 2.15, 1.75, boxstyle="round,pad=0.05", facecolor="#FEF3C7", edgecolor="#D97706", lw=1.1))
+    ax1.text(8.47, 7.12, "Task2.level_\n= 2 (不一致!)", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#92400E")
+    ax1.text(5.0, 5.58, "結果: Sleep(Task2) や次の検索で running_[2] を探して見失い幽霊タスク化", ha="center", fontsize=6.7, color="#991B1B")
+
+    # Good box
+    ax1.add_patch(FancyBboxPatch((0.2, 0.35), 9.6, 4.15, boxstyle="round,pad=0.08", facecolor="#F0FDF4", edgecolor="#16A34A", lw=1.4))
+    ax1.text(0.45, 3.95, "✓ bd8f004 (修正): ChangeLevelRunning() でポインタを原子的移動", fontsize=8.0, fontweight="bold", color="#15803D")
+    ax1.add_patch(FancyBboxPatch((0.55, 1.45), 3.1, 1.75, boxstyle="round,pad=0.05", facecolor="white", edgecolor="#94A3B8", lw=1.0))
+    ax1.text(2.1, 2.32, "running_[1]\nErase(Task2*)", ha="center", va="center", fontsize=7.5, color="#475569", family="monospace")
+    ax1.annotate("", xy=(4.45, 2.32), xytext=(3.72, 2.32), arrowprops=dict(arrowstyle="->", color="#16A34A", lw=2.0))
+    ax1.add_patch(FancyBboxPatch((4.5, 1.45), 2.65, 1.75, boxstyle="round,pad=0.05", facecolor="#DCFCE7", edgecolor="#16A34A", lw=1.3))
+    ax1.text(5.82, 2.32, "running_[2]\n[ Task2* ]", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#166534", family="monospace")
+    ax1.add_patch(FancyBboxPatch((7.45, 1.45), 2.1, 1.75, boxstyle="round,pad=0.05", facecolor="#DCFCE7", edgecolor="#16A34A", lw=1.1))
+    ax1.text(8.5, 2.32, "Task2.level_\n= 2 (一致 ✓)", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#166534")
+    ax1.text(5.0, 0.78, "不変条件: running_[lv] 内の全タスクは Running()==true かつ Level()==lv", ha="center", fontsize=6.7, color="#166534")
+
+    # ---- Panel 2: Bug #2 empty() vs level > current_level_ truth table ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title("② バグ修正 2: スリープ起床時の level_changed_ 判定条件", fontsize=10.0, fontweight="bold", color="#1E293B", pad=6)
+
+    headers = ["ケース (current=2)", "旧: empty()", "新: lv > cur", "判定の妥当性"]
+    col_x = [0.25, 3.35, 5.15, 6.95]
+    col_w = [3.0, 1.7, 1.7, 2.8]
+    rows = [
+        ("lv=0 起床 (キュー空)", "true", "false", "旧: 無駄な再スキャン"),
+        ("lv=1 起床 (キュー非空)", "false", "false", "一致（切替不要）"),
+        ("lv=2 起床 (同一レベル)", "false", "false", "一致（末尾 RR 待機）"),
+        ("lv=3 起床 (キュー空)", "true", "true", "一致（即プリエンプト）"),
+        ("lv=3 起床 (仮に非空)", "false", "true", "旧: プリエンプト漏れ!"),
+    ]
+    # Header row
+    for cx, cw, h in zip(col_x, col_w, headers):
+        ax2.add_patch(FancyBboxPatch((cx, 7.65), cw, 1.35, boxstyle="round,pad=0.04", facecolor="#1E293B", edgecolor="#1E293B", lw=1.0))
+        ax2.text(cx + cw / 2, 8.32, h, ha="center", va="center", fontsize=7.0, fontweight="bold", color="white")
+
+    for r_idx, row in enumerate(rows):
+        y0 = 6.08 - r_idx * 1.42
+        is_bad = r_idx in (0, 4)
+        for c_idx, (cx, cw, val) in enumerate(zip(col_x, col_w, row)):
+            bg = "#FEF2F2" if (is_bad and c_idx in (1, 3)) else ("#F0FDF4" if c_idx == 2 else "#F8FAFC")
+            ec = "#DC2626" if (is_bad and c_idx == 1) else "#CBD5E1"
+            tc = "#B91C1C" if (is_bad and c_idx in (1, 3)) else ("#15803D" if c_idx == 2 else "#1E293B")
+            ax2.add_patch(FancyBboxPatch((cx, y0), cw, 1.18, boxstyle="round,pad=0.03", facecolor=bg, edgecolor=ec, lw=1.0))
+            ax2.text(cx + cw / 2, y0 + 0.59, val, ha="center", va="center", fontsize=6.6, fontweight="bold" if c_idx in (1, 2) else "normal", color=tc)
+
+    # ---- Panel 3: Self-demotion trace (T1: lv3 -> lv1 while T2 waits at lv2) ----
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.set_xlim(0, 10)
+    ax3.set_ylim(0, 10)
+    ax3.axis("off")
+    ax3.set_title("③ 自己降格トレース (T1: lv3 → lv1, lv2 に T2 待機中)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=6)
+
+    steps = [
+        (7.55, "Step 0: 初期状態", "lv3:[T1]   lv2:[T2]   lv1:[T4]", "cur=3, changed=false, CurrentTask=T1", "#F1F5F9", "#64748B"),
+        (5.15, "Step 1: Wakeup(&T1, 1)", "lv3:[]   lv2:[T2]   lv1:[T1, T4]", "push_front で先頭維持! cur=1, changed=true", "#FEF3C7", "#D97706"),
+        (2.75, "Step 2: 次の SwitchTask()", "lv3:[]   lv2:[T2]   lv1:[T4, T1]", "T1 回転後 3→2→1→0 走査 → T2(lv2) 発見!", "#DBEAFE", "#2563EB"),
+        (0.35, "Step 3: 結果（復帰後）", "lv3:[]   lv2:[T2]   lv1:[T4, T1]", "cur=2, changed=false, CurrentTask=T2", "#DCFCE7", "#16A34A"),
+    ]
+    for i, (y0, title, qtext, desc, bg, ec) in enumerate(steps):
+        ax3.add_patch(FancyBboxPatch((0.25, y0), 9.5, 1.85, boxstyle="round,pad=0.06", facecolor=bg, edgecolor=ec, lw=1.35))
+        ax3.text(0.48, y0 + 1.38, title, fontsize=7.6, fontweight="bold", color=ec, va="center")
+        ax3.text(9.52, y0 + 1.38, qtext, fontsize=6.7, color="#0F172A", ha="right", va="center", family="monospace")
+        ax3.text(0.48, y0 + 0.52, desc, fontsize=6.8, color="#1E293B", va="center")
+        if i < len(steps) - 1:
+            ax3.annotate("", xy=(5.0, y0 - 0.50), xytext=(5.0, y0 - 0.04), arrowprops=dict(arrowstyle="->", color="#475569", lw=1.5))
+
+    # ---- Panel 4: 6 Pitfalls card grid ----
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.set_xlim(0, 10)
+    ax4.set_ylim(0, 10)
+    ax4.axis("off")
+    ax4.set_title("④ 優先度スケジューラの 6 大落とし穴 (P1〜P6)", fontsize=10.0, fontweight="bold", color="#1E293B", pad=6)
+
+    sev_color = {"Critical": "#DC2626", "High": "#EA580C", "Medium": "#D97706"}
+    sev_bg = {"Critical": "#FEE2E2", "High": "#FFEDD5", "Medium": "#FEF3C7"}
+    for idx, p in enumerate(Day14cDiffCatalog.audit_pitfalls()):
+        y0 = 8.42 - idx * 1.62
+        sc = sev_color[p["severity"]]
+        ax4.add_patch(FancyBboxPatch((0.12, y0), 9.76, 1.38, boxstyle="round,pad=0.05", facecolor=sev_bg[p["severity"]], edgecolor=sc, lw=1.15))
+        ax4.text(0.30, y0 + 1.12, f"{p['id']} [{p['severity']}] {p['title']}", fontsize=6.9, fontweight="bold", color=sc, va="center")
+        ax4.text(9.68, y0 + 1.12, p["location"], fontsize=5.8, color="#475569", ha="right", va="center")
+        wrapped = "\n".join(textwrap.wrap(p["detail"], width=52))
+        ax4.text(0.32, y0 + 0.42, wrapped, fontsize=6.0, color="#1E293B", va="center", linespacing=1.20)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch14_12_priority_timeline_latency_and_starvation(
+    output_path: str | Path = "14/result/fig14_12_priority_timeline_latency_and_starvation.png",
+) -> Path:
+    """Figure 14.12: Priority Gantt timeline, wakeup latency/TaskB share, and starvation demo."""
+    _configure_ch14_1_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.6, 8.2), facecolor="white")
+    gs = GridSpec(2, 2, figure=fig, hspace=0.38, wspace=0.24, height_ratios=[1.05, 1.0])
+    fig.suptitle(
+        "図 14.12  優先度スケジューリングの時系列・応答遅延・TaskB 占有率・餓死 (Starvation)",
+        fontsize=13.4,
+        fontweight="bold",
+        color="#0F172A",
+        y=0.98,
+    )
+
+    color_map = {"Main": "#2563EB", "TaskB": "#16A34A", "Idle1": "#94A3B8", "Idle2": "#CBD5E1"}
+
+    # ---- Top panel (spanning 2 cols): 50-slot (1000 ms) Gantt comparison ----
+    ax_g = fig.add_subplot(gs[0, :])
+    day14c_res = PrioritySchedulerSimulator.simulate_priority_workload(total_slots=50, cursor_period_slots=25, idle_level=1)
+    day14d_res = PrioritySchedulerSimulator.simulate_priority_workload(total_slots=50, cursor_period_slots=25, idle_level=0)
+
+    # Compare with day14b RR (Main wakes at back of lv1-like queue -> waits behind Idle1/Idle2)
+    day14b_tl = ["Main"] + ["TaskB", "Idle1", "Idle2"] * 8
+    day14b_tl = day14b_tl[:25] + ["TaskB", "Idle1", "Idle2", "Main"] + ["TaskB", "Idle1", "Idle2"] * 7
+    day14b_tl = day14b_tl[:50]
+
+    lanes = [
+        ("day14b\n(単一 RR)", day14b_tl, 2.50),
+        ("day14c (本節)\nMain=3, Idle=1", day14c_res["timeline"], 1.25),
+        ("day14d 予告\nMain=3, Idle=0", day14d_res["timeline"], 0.00),
+    ]
+    for label, tl, ybase in lanes:
+        for slot, task_name in enumerate(tl):
+            ax_g.add_patch(Rectangle((slot * 20, ybase - 0.28), 19.2, 0.56, facecolor=color_map[task_name], edgecolor="white", lw=0.4))
+    # Mark cursor timer IRQ at t=500ms
+    ax_g.axvline(500, color="#DC2626", lw=2.0, linestyle="--", zorder=5)
+    ax_g.text(494, 3.02, "t=500ms カーソルタイマ割り込み → Main 起床要求", ha="right", fontsize=7.5, fontweight="bold", color="#B91C1C")
+    ax_g.annotate("RR末尾待機 (+60ms)", xy=(560, 2.79), xytext=(620, 3.02), fontsize=6.9, fontweight="bold", color="#991B1B", va="center", arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
+    ax_g.annotate("lv3 即プリエンプト (次回切替 0〜20ms)", xy=(510, 1.54), xytext=(580, 1.88), fontsize=6.9, fontweight="bold", color="#1D4ED8", va="center",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="white", edgecolor="#93C5FD", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#2563EB", lw=1.2))
+
+    ax_g.set_yticks([0.00, 1.25, 2.50])
+    ax_g.set_yticklabels([l[0] for l in lanes[::-1]], fontsize=8.4, fontweight="bold")
+    ax_g.set_xlim(0, 1000)
+    ax_g.set_ylim(-0.52, 3.45)
+    ax_g.set_xlabel("経過時間 [ms]  (1 スロット = 20 ms, 合計 50 スロット = 1,000 ms)", fontsize=8.8, color="#334155")
+    ax_g.set_title("① 50 スロット (1 s) ガントチャート比較（割り込み応答性と Idle 占有率の変化）", fontsize=10.2, fontweight="bold", color="#1E293B", pad=22)
+    handles = [
+        patches.Patch(facecolor=color_map["Main"], label="Main (GUI/イベント)"),
+        patches.Patch(facecolor=color_map["TaskB"], label="TaskB (カウンタ)"),
+        patches.Patch(facecolor=color_map["Idle1"], label="Idle1 (HLT)"),
+        patches.Patch(facecolor=color_map["Idle2"], label="Idle2 (HLT)"),
+    ]
+    ax_g.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.00), ncol=4, fontsize=7.6, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_g.grid(axis="x", linestyle=":", color="#CBD5E1", alpha=0.7)
+    for spine in ("top", "right"):
+        ax_g.spines[spine].set_visible(False)
+
+    # ---- Bottom-left: Main wakeup latency range & TaskB 10s share ----
+    ax_l = fig.add_subplot(gs[1, 0])
+    lat_data = PrioritySchedulerSimulator.wakeup_latency_comparison()
+    modes = ["day13d\n(常駐 RR)", "day14b\n(単一 RR)", "day14c\n(Main=lv3)", "day14d 予告\n(Idle=lv0)"]
+    x = np.arange(len(modes))
+    width = 0.36
+
+    max_lats = [
+        lat_data["day13d_rr"]["max_ms"],
+        lat_data["day14b_sleep_rr"]["max_ms"],
+        lat_data["day14c_lv3"]["max_ms"],
+        lat_data["day14c_lv3"]["max_ms"],
+    ]
+    taskb_shares = [25.0, 32.0, 32.0, 96.0]
+
+    bars1 = ax_l.bar(x - width / 2, max_lats, width, color="#2563EB", alpha=0.88, label="Main 最大起床遅延 [ms] (左軸)")
+    ax_l.set_ylabel("Main 最大起床遅延 [ms]", fontsize=8.5, color="#1D4ED8")
+    ax_l.set_ylim(0, 114)
+    ax_l.set_xticks(x)
+    ax_l.set_xticklabels(modes, fontsize=8.0)
+    for b, v in zip(bars1, max_lats):
+        ax_l.text(b.get_x() + b.get_width() / 2, v + 2.2, f"{v:.0f}ms", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#1D4ED8")
+
+    ax_l2 = ax_l.twinx()
+    bars2 = ax_l2.bar(x + width / 2, taskb_shares, width, color="#16A34A", alpha=0.86, label="TaskB 割当率 [%] (10s, 2Hz) (右軸)")
+    ax_l2.set_ylabel("TaskB スケジューラ割当率 [%]", fontsize=8.5, color="#15803D")
+    ax_l2.set_ylim(0, 132)
+    for b, v in zip(bars2, taskb_shares):
+        ax_l2.text(b.get_x() + b.get_width() / 2, v + 2.2, f"{v:.0f}%", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#15803D")
+
+    ax_l.set_title("② 応答遅延 vs TaskB スループット（10 s / 500 スロット・2 Hz）", fontsize=10.0, fontweight="bold", color="#1E293B", pad=8)
+    h1, lb1 = ax_l.get_legend_handles_labels()
+    h2, lb2 = ax_l2.get_legend_handles_labels()
+    ax_l.legend(h1 + h2, lb1 + lb2, loc="upper left", fontsize=7.0, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_l.grid(axis="y", linestyle=":", color="#CBD5E1", alpha=0.7)
+    ax_l.spines["top"].set_visible(False)
+    ax_l2.spines["top"].set_visible(False)
+
+    # ---- Bottom-right: Starvation demonstration ----
+    ax_s = fig.add_subplot(gs[1, 1])
+    st = PrioritySchedulerSimulator.simulate_starvation_demo(total_slots=60, sleep_at_slot=30)
+    slots = np.arange(st["total_slots"])
+    high_cum = np.cumsum([1 if n == "HighCPU" else 0 for n in st["timeline"]])
+    low_cum = np.cumsum([1 if n == "LowBG" else 0 for n in st["timeline"]])
+
+    ax_s.plot(slots, high_cum, color="#DC2626", lw=2.3, label="HighCPU (level 2, CPU バウンド)")
+    ax_s.plot(slots, low_cum, color="#2563EB", lw=2.3, label="LowBG (level 1, 背景タスク)")
+    ax_s.axvline(st["sleep_at_slot"], color="#475569", lw=1.6, linestyle="--")
+    ax_s.axvspan(0, st["sleep_at_slot"], color="#FEE2E2", alpha=0.38)
+    ax_s.text(10.5, 23.0, "餓死区間 (Starvation)\nLowBG = 0/30 スロット", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#B91C1C",
+              bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#FCA5A5", alpha=0.9))
+    ax_s.annotate("slot 30:\nHighCPU.Sleep()", xy=(30, 30), xytext=(35.0, 24.5), fontsize=7.0, color="#334155", arrowprops=dict(arrowstyle="->", color="#475569", lw=1.1))
+    ax_s.text(46.0, 7.5, "即座に LowBG が\n30/30 スロット取得!", ha="center", va="center", fontsize=7.1, fontweight="bold", color="#1D4ED8")
+
+    ax_s.set_xlabel("経過スロット数 (1 スロット = 20 ms)", fontsize=8.6, color="#334155")
+    ax_s.set_ylabel("累積実行スロット数", fontsize=8.6, color="#334155")
+    ax_s.set_xlim(0, 60)
+    ax_s.set_ylim(-1, 36)
+    ax_s.set_title("③ 固定優先度の餓死 (Starvation) と Sleep() による解放", fontsize=10.0, fontweight="bold", color="#1E293B", pad=8)
+    ax_s.legend(loc="upper left", fontsize=7.3, frameon=True, facecolor="white", edgecolor="#CBD5E1")
+    ax_s.grid(True, linestyle=":", color="#CBD5E1", alpha=0.75)
+    for spine in ("top", "right"):
+        ax_s.spines[spine].set_visible(False)
+
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
