@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-882%20passed%20(ch15%205%2F5)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-49.6%25%20(113%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-887%20passed%20(ch15%2010%2F10)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-50.0%25%20(114%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -102,7 +102,7 @@ cmake --build build
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT、タイマ較正、USBキーボードHID、テキストボックス、カーソル点滅 | [`12_Exercises.ipynb`](12/12_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | [`13_Exercises.ipynb`](13/13_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | [`14_Exercises.ipynb`](14/14_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[-]` 進行中 (1/5) |
+| **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal` | `15_Exercises.ipynb` | `[-]` 進行中 (2/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
@@ -316,6 +316,7 @@ cmake --build build
 | ノートブック | 内容 | Colab で開く |
 |---|---|:---:|
 | [`15.1_Delegating_Window_Draw_to_Main_Task.ipynb`](15/15.1_Delegating_Window_Draw_to_Main_Task.ipynb) | 15.1 ウィンドウ描画はメインスレッドで（`osbook_day15a`・2コミット `2ac44ab`/`a0615ac`・機能差分4ファイル `+75/-1`・`Message` LP64 `24B→32B`（`src_task@8`/`arg.layer=16B` 共用体拡大ゼロ）・`ProcessLayerMessage`（`Move`/`MoveRelative`/`Draw`）・`kLayer`→`kLayerFinish` 同期ハンドシェイクによる `back_buffer_` 競合 `40→0` 根治（`2 ctx_sw/frame`）・6大落とし穴 L1〜L6（`TaskB` 内側 `sti` 漏れ `IF=0` リーク `9/10` 等）・C++20/GCC 13.3 `-Werror`/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/15/15.1_Delegating_Window_Draw_to_Main_Task.ipynb) |
+| [`15.2_Active_Window_Focus_Management.ipynb`](15/15.2_Active_Window_Focus_Management.ipynb) | 15.2 アクティブウィンドウ（`osbook_day15b`・含 コラム15.1・全12コミット・生差分8ファイル `+241/-59`/機能差分7ファイル `+213/-47`・`Window` 仮想デストラクタ/`Activate()`/`Deactivate()`・`ToplevelWindow`（`InnerAreaWriter`/`InnerSize()=(152,24)`/`max_chars=17`）・`DrawWindowTitle`（`#000084`/`#848484`）・`ActiveLayer`（`GetHeight(mouse)-1` 昇格/背景 `Activate(0)`）・`kKeyPush` フォーカスルーティング・コラム15.1（`std::string` SSO 15B 境界・`newlib_support.c` 6スタブ＋`<sys/stat.h>`）・実バグ F1（`InitializeMouse` 前 `Activate`）＋6大落とし穴 F1〜F6・C++20 検証コード（`src/ch15/os_chapter15_active_window.cpp`）・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/15/15.2_Active_Window_Focus_Management.ipynb) |
 
 
 

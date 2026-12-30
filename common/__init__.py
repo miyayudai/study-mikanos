@@ -815,6 +815,11 @@ from common.os_sim import (
     generate_ch15_01_message_layout_and_layer_delegation,
     generate_ch15_02_handshake_sequence_and_race_elimination,
     generate_ch15_03_taskb_if0_leak_and_pitfalls,
+    Day15bDiffCatalog,
+    ActiveWindowSimulator,
+    generate_ch15_04_toplevel_window_and_inner_writer,
+    generate_ch15_05_active_layer_zorder_and_routing,
+    generate_ch15_06_day15b_bugs_and_column15_1,
 )
 
 __all__ = [
@@ -1632,4 +1637,9 @@ __all__ = [
     "generate_ch15_01_message_layout_and_layer_delegation",
     "generate_ch15_02_handshake_sequence_and_race_elimination",
     "generate_ch15_03_taskb_if0_leak_and_pitfalls",
+    "Day15bDiffCatalog",
+    "ActiveWindowSimulator",
+    "generate_ch15_04_toplevel_window_and_inner_writer",
+    "generate_ch15_05_active_layer_zorder_and_routing",
+    "generate_ch15_06_day15b_bugs_and_column15_1",
 ]

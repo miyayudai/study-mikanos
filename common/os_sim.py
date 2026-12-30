@@ -62168,3 +62168,770 @@ def generate_ch15_03_taskb_if0_leak_and_pitfalls(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 15.2: Active Window & Focus Management (osbook_day15b, incl. Column 15.1)
+# ==============================================================================
+
+
+class Day15bDiffCatalog:
+    """Verified git metadata and pitfall audit for osbook_day15a -> osbook_day15b."""
+
+    TAG_FROM = "osbook_day15a"
+    TAG_TO = "osbook_day15b"
+
+    COMMITS = [
+        {"hash": "fcfd28b", "date": "2019-09-17", "summary": "remove review tags"},
+        {"hash": "57c56e1", "date": "2019-09-18", "summary": "implement toplevel window with activate function"},
+        {"hash": "2edd414", "date": "2019-09-19", "summary": "remove a toplevel window for testing purpuse"},
+        {"hash": "ce0e4e7", "date": "2019-09-19", "summary": "use toplevel window for 3 windows"},
+        {"hash": "2e4ce60", "date": "2019-09-19", "summary": "deactivate if user clicks out of windows"},
+        {"hash": "7ac87d5", "date": "2019-09-19", "summary": "change direction of key even based on active layer"},
+        {"hash": "42b60ec", "date": "2019-09-19", "summary": "add getter of inner size of a toplevel window"},
+        {"hash": "aa5cc06", "date": "2019-09-19", "summary": "add review tags"},
+        {"hash": "b975360", "date": "2019-09-20", "summary": "use std::string instead for window title_ variable"},
+        {"hash": "90dfdf0", "date": "2020-03-26", "summary": "add necessary include"},
+        {"hash": "a9073ae", "date": "2019-09-20", "summary": "refactor"},
+        {"hash": "02e2095", "date": "2019-09-20", "summary": "add review tags"},
+    ]
+
+    FILE_STATS_RAW = {
+        "kernel/layer.cpp": (46, 2),
+        "kernel/layer.hpp": (21, 2),
+        "kernel/main.cpp": (39, 32),
+        "kernel/message.hpp": (0, 6),
+        "kernel/mouse.cpp": (9, 0),
+        "kernel/newlib_support.c": (31, 0),
+        "kernel/window.cpp": (49, 16),
+        "kernel/window.hpp": (46, 1),
+    }
+
+    FILE_STATS_FUNC = {
+        "kernel/layer.cpp": (40, 0),
+        "kernel/layer.hpp": (19, 2),
+        "kernel/main.cpp": (33, 28),
+        "kernel/mouse.cpp": (5, 0),
+        "kernel/newlib_support.c": (31, 0),
+        "kernel/window.cpp": (45, 16),
+        "kernel/window.hpp": (40, 1),
+    }
+
+    NEWLIB_STUBS = [
+        {"name": "close", "sig": "int close(int fd)", "errno": "EBADF", "ret": -1},
+        {"name": "lseek", "sig": "off_t lseek(int fd, off_t off, int whence)", "errno": "EBADF", "ret": -1},
+        {"name": "read", "sig": "ssize_t read(int fd, void* buf, size_t count)", "errno": "EBADF", "ret": -1},
+        {"name": "write", "sig": "ssize_t write(int fd, const void* buf, size_t count)", "errno": "EBADF", "ret": -1},
+        {"name": "fstat", "sig": "int fstat(int fd, struct stat* buf)", "errno": "EBADF", "ret": -1},
+        {"name": "isatty", "sig": "int isatty(int fd)", "errno": "EBADF", "ret": -1},
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        raw_add = sum(a for a, _ in cls.FILE_STATS_RAW.values())
+        raw_del = sum(d for _, d in cls.FILE_STATS_RAW.values())
+        func_add = sum(a for a, _ in cls.FILE_STATS_FUNC.values())
+        func_del = sum(d for _, d in cls.FILE_STATS_FUNC.values())
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.FILE_STATS_RAW),
+            "raw_additions": raw_add,
+            "raw_deletions": raw_del,
+            "raw_net": raw_add - raw_del,
+            "func_file_count": len(cls.FILE_STATS_FUNC),
+            "func_additions": func_add,
+            "func_deletions": func_del,
+            "func_net": func_add - func_del,
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "F1",
+                "severity": "高",
+                "file": "main.cpp:199/222",
+                "title": "起動時 mouse_layer_=0 による Hide バグ",
+                "detail": "InitializeMouse() より前に Activate(task_b) → GetHeight(0)=-1 → UpDown(id,-2) で非表示＋Draw 未初期化 UB",
+                "fix": "Activate を InitializeMouse() の後ろへ移動",
+            },
+            {
+                "id": "F2",
+                "severity": "高",
+                "file": "window.hpp:42",
+                "title": "基底デストラクタ非仮想化リスク",
+                "detail": "Window::~Window() が非 virtual だと unique_ptr<Window> 等での派生破棄が UB（day15b で virtual 化）",
+                "fix": "virtual ~Window() = default;",
+            },
+            {
+                "id": "F3",
+                "severity": "中",
+                "file": "layer.cpp:126-127",
+                "title": "UpDown() の vector イテレータ無効化",
+                "detail": "erase(old_pos) 後に無効化された new_pos を insert() に渡している（前方向移動等で UB）",
+                "fix": "index を事前保存し begin()+idx を再計算",
+            },
+            {
+                "id": "F4",
+                "severity": "中",
+                "file": "layer.cpp:203-212",
+                "title": "Activate() の nullptr チェック欠落",
+                "detail": "無効な layer_id や Window 未設定レイヤで layer->GetWindow()->Activate() が NULL 逆参照",
+                "fix": "if (layer && layer->GetWindow()) 検証",
+            },
+            {
+                "id": "F5",
+                "severity": "低",
+                "file": "window.hpp:102",
+                "title": "InnerAreaWriter の境界外クリッピング無し",
+                "detail": "pos >= InnerSize() で枠線・タイトル領域を上書きし得る（Window 全体サイズまで到達）",
+                "fix": "0 <= pos < InnerSize() 検査を追加",
+            },
+            {
+                "id": "F6",
+                "severity": "低",
+                "file": "main.cpp:249-256",
+                "title": "非アクティブ時もテキストカーソル点滅継続",
+                "detail": "text_window 非フォーカス中も 0.5s タイマが動作し続け Draw() を消費（第16.6節で停止）",
+                "fix": "フォーカス喪失時にタイマ・カーソル停止",
+            },
+        ]
+
+
+class ActiveWindowSimulator:
+    """Faithful host simulation of osbook_day15b ToplevelWindow, ActiveLayer, and kKeyPush routing."""
+
+    TOP_LEFT_MARGIN = (4, 24)
+    BOTTOM_RIGHT_MARGIN = (4, 4)
+    TITLE_COLOR_ACTIVE = "#000084"
+    TITLE_COLOR_INACTIVE = "#848484"
+    SSO_CAPACITY_LIBSTDCXX = 15
+
+    def __init__(self, initialize_mouse_first: bool = True) -> None:
+        self.layers: dict[int, dict] = {
+            1: {"name": "bg", "title": "", "pos": (0, 0), "size": (1024, 768), "draggable": False, "active": False},
+            2: {"name": "console", "title": "", "pos": (0, 0), "size": (640, 400), "draggable": False, "active": False},
+            3: {"name": "main_window", "title": "Hello Window", "pos": (300, 100), "size": (160, 52), "draggable": True, "active": False},
+            4: {"name": "text_window", "title": "Text Box Test", "pos": (350, 200), "size": (160, 52), "draggable": True, "active": False},
+            5: {"name": "task_b_window", "title": "TaskB Window", "pos": (100, 100), "size": (160, 52), "draggable": True, "active": False},
+            6: {"name": "mouse", "title": "", "pos": (200, 200), "size": (15, 24), "draggable": False, "active": False},
+        }
+        self.layer_stack: list[int] = [1, 2, 3, 4, 5]
+        self.mouse_layer_id: int = 0
+        self.active_layer_id: int = 0
+        self.draw_log: list[int] = []
+        self.hidden_events: list[tuple[int, int]] = []
+        self.missing_draw_hits: int = 0
+        if initialize_mouse_first:
+            self.initialize_mouse()
+
+    def initialize_mouse(self) -> None:
+        if 6 not in self.layer_stack:
+            self.layer_stack.append(6)
+        self.mouse_layer_id = 6
+
+    @classmethod
+    def inner_size(cls, win_size: tuple[int, int]) -> tuple[int, int]:
+        return (
+            win_size[0] - cls.TOP_LEFT_MARGIN[0] - cls.BOTTOM_RIGHT_MARGIN[0],
+            win_size[1] - cls.TOP_LEFT_MARGIN[1] - cls.BOTTOM_RIGHT_MARGIN[1],
+        )
+
+    @classmethod
+    def inner_to_outer(cls, pos: tuple[int, int]) -> tuple[int, int]:
+        return (pos[0] + cls.TOP_LEFT_MARGIN[0], pos[1] + cls.TOP_LEFT_MARGIN[1])
+
+    @classmethod
+    def max_textbox_chars(cls, win_size: tuple[int, int] = (160, 52)) -> int:
+        inner_w, _ = cls.inner_size(win_size)
+        return (inner_w - 8) // 8 - 1
+
+    def get_height(self, layer_id: int) -> int:
+        try:
+            return self.layer_stack.index(layer_id)
+        except ValueError:
+            return -1
+
+    def up_down(self, layer_id: int, new_height: int) -> None:
+        if new_height < 0:
+            if layer_id in self.layer_stack:
+                self.layer_stack.remove(layer_id)
+                self.hidden_events.append((layer_id, new_height))
+            return
+        new_height = min(new_height, len(self.layer_stack))
+        if layer_id not in self.layer_stack:
+            self.layer_stack.insert(new_height, layer_id)
+            return
+        if new_height == len(self.layer_stack):
+            new_height -= 1
+        self.layer_stack.remove(layer_id)
+        self.layer_stack.insert(new_height, layer_id)
+
+    def draw(self, layer_id: int) -> None:
+        if layer_id not in self.layer_stack:
+            self.missing_draw_hits += 1
+            return
+        self.draw_log.append(layer_id)
+
+    def activate(self, layer_id: int) -> None:
+        if self.active_layer_id == layer_id:
+            return
+        if self.active_layer_id > 0:
+            self.layers[self.active_layer_id]["active"] = False
+            self.draw(self.active_layer_id)
+        self.active_layer_id = layer_id
+        if self.active_layer_id > 0:
+            self.layers[self.active_layer_id]["active"] = True
+            target_h = self.get_height(self.mouse_layer_id) - 1
+            self.up_down(self.active_layer_id, target_h)
+            self.draw(self.active_layer_id)
+
+    def find_layer_by_position(self, x: int, y: int, exclude_id: int) -> int | None:
+        for lid in reversed(self.layer_stack):
+            if lid == exclude_id:
+                continue
+            info = self.layers[lid]
+            lx, ly = info["pos"]
+            lw, lh = info["size"]
+            if lx <= x < lx + lw and ly <= y < ly + lh:
+                return lid
+        return None
+
+    def click(self, x: int, y: int) -> int:
+        hit = self.find_layer_by_position(x, y, self.mouse_layer_id)
+        if hit is not None and self.layers[hit]["draggable"]:
+            self.activate(hit)
+            return hit
+        self.activate(0)
+        return 0
+
+    def route_key(self, ascii_char: str) -> str:
+        if self.active_layer_id == 4:
+            return f"InputTextWindow('{ascii_char}')"
+        if self.active_layer_id == 5:
+            if ascii_char == "s":
+                return "Sleep(taskb_id)"
+            if ascii_char == "w":
+                return "Wakeup(taskb_id)"
+            return "TaskB(ignored)"
+        return "Unhandled"
+
+    @classmethod
+    def sso_title_report(cls) -> list[dict[str, object]]:
+        titles = [
+            ("main_window", "Hello Window"),
+            ("text_window", "Text Box Test"),
+            ("task_b_window", "TaskB Window"),
+            ("future_long_title", "Very Long Terminal Title"),
+        ]
+        return [
+            {
+                "window": win,
+                "title": title,
+                "length": len(title),
+                "fits_sso": len(title) <= cls.SSO_CAPACITY_LIBSTDCXX,
+                "heap_alloc": len(title) > cls.SSO_CAPACITY_LIBSTDCXX,
+            }
+            for win, title in titles
+        ]
+
+
+def generate_ch15_04_toplevel_window_and_inner_writer(
+    output_path: Path | str = "15/result/fig15_4_toplevel_window_and_inner_writer.png",
+) -> Path:
+    """Figure 15.4: ToplevelWindow 160x52 pixel geometry, InnerAreaWriter offset, and vtable hierarchy."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.5, 8.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(1, 2, width_ratios=[1.22, 1.0], wspace=0.16)
+
+    # ---- Left Panel: Zoomed 160x52 ToplevelWindow pixel coordinate map ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_facecolor("#FFFFFF")
+    ax_l.set_xlim(-18, 178)
+    ax_l.set_ylim(66, -16)  # y downwards (screen coordinates)
+    ax_l.axis("off")
+    ax_l.set_title(
+        "A. ToplevelWindow (160×52) 幾何座標 & InnerAreaWriter 写像",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Outer 3D bevel frame
+    ax_l.add_patch(Rectangle((0, 0), 160, 52, facecolor="#C6C6C6", edgecolor="#000000", lw=1.8))
+    ax_l.add_patch(Rectangle((1, 1), 158, 50, facecolor="none", edgecolor="#FFFFFF", lw=1.2))
+    ax_l.add_patch(Rectangle((2, 2), 156, 48, facecolor="#C6C6C6", edgecolor="#848484", lw=0.8))
+
+    # Split title bar: left half Active (#000084), right half Inactive (#848484)
+    ax_l.add_patch(Rectangle((3, 3), 77, 18, facecolor="#000084", edgecolor="none"))
+    ax_l.add_patch(Rectangle((80, 3), 77, 18, facecolor="#848484", edgecolor="none"))
+    ax_l.text(24, 12, "Active #000084", ha="left", va="center", fontsize=8.0, color="#FFFFFF", fontweight="bold")
+    ax_l.text(85, 12, "Inactive #848484", ha="left", va="center", fontsize=7.6, color="#FFFFFF", fontweight="bold")
+
+    # Close button (16x14 at {139, 5})
+    ax_l.add_patch(Rectangle((139, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#000000", lw=1.2))
+    ax_l.plot([142, 152], [8, 16], color="#000000", lw=1.5)
+    ax_l.plot([152, 142], [8, 16], color="#000000", lw=1.5)
+
+    # InnerAreaWriter region: {4, 24} size 152x24
+    ax_l.add_patch(Rectangle((4, 24), 152, 24, facecolor="#FFFFFF", edgecolor="#1565C0", lw=2.0))
+    ax_l.add_patch(Rectangle((4, 24), 152, 1, facecolor="#848484", edgecolor="none"))
+    ax_l.add_patch(Rectangle((4, 24), 1, 24, facecolor="#848484", edgecolor="none"))
+
+    # Cursor {4, 5} -> outer {8, 29}, size 7x15
+    ax_l.add_patch(Rectangle((8, 29), 7, 15, facecolor="#212121", edgecolor="#D32F2F", lw=1.2))
+    # Char sample at {16, 30}
+    ax_l.text(17, 36.5, "A", ha="left", va="center", fontsize=11, fontfamily="monospace", color="#1565C0", fontweight="bold")
+    # Counter box hint {24, 28} size 80x16
+    ax_l.add_patch(Rectangle((24, 28), 80, 16, facecolor="#E3F2FD", edgecolor="#1E88E5", lw=1.0, ls="--"))
+    ax_l.text(64, 36, "0000000042 (TaskB/Main)", ha="center", va="center", fontsize=6.9, color="#0D47A1", fontweight="bold")
+
+    # Dimension arrows
+    ax_l.annotate("", xy=(0, -5), xytext=(160, -5), arrowprops=dict(arrowstyle="<->", color="#263238", lw=1.2))
+    ax_l.text(80, -8.5, "win_w = 160 px", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#263238")
+    ax_l.annotate("", xy=(-5, 0), xytext=(-5, 52), arrowprops=dict(arrowstyle="<->", color="#263238", lw=1.2))
+    ax_l.text(-11.5, 26, "win_h\n52 px", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#263238")
+
+    # kTopLeftMargin = {4, 24}
+    ax_l.annotate(
+        "kTopLeftMargin = {4, 24}",
+        xy=(4, 24), xytext=(22, -13),
+        fontsize=7.8, fontweight="bold", color="#C62828",
+        bbox=dict(facecolor="#FFEBEE", edgecolor="#C62828", boxstyle="round,pad=0.18", lw=0.9),
+        arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.1, connectionstyle="arc3,rad=0.15"),
+    )
+    # Close button annotation
+    ax_l.annotate(
+        "閉じるボタン 16×14\n{win_w-21, 5} = {139, 5}",
+        xy=(147, 5), xytext=(132, -12), ha="center",
+        fontsize=7.5, fontweight="bold", color="#4A148C",
+        bbox=dict(facecolor="#F3E5F5", edgecolor="#6A1B9A", boxstyle="round,pad=0.18", lw=0.9),
+        arrowprops=dict(arrowstyle="->", color="#6A1B9A", lw=1.1),
+    )
+
+    # Bottom annotations pointing inside InnerAreaWriter
+    ax_l.annotate(
+        "カーソル: 内{4,5}→外{8,29}\n(7×15 px, day12f 完全一致)",
+        xy=(11.5, 44), xytext=(26, 58), ha="center",
+        fontsize=7.4, color="#B71C1C", fontweight="bold",
+        bbox=dict(facecolor="#FFF8E1", edgecolor="#F57C00", boxstyle="round,pad=0.18", lw=0.9),
+        arrowprops=dict(arrowstyle="->", color="#F57C00", lw=1.1),
+    )
+    ax_l.annotate(
+        "カウンタ: 内{20,4}→外{24,28}\n(80×16 px, day14d/15a 一致)",
+        xy=(64, 44), xytext=(92, 58), ha="center",
+        fontsize=7.4, color="#0D47A1", fontweight="bold",
+        bbox=dict(facecolor="#E3F2FD", edgecolor="#1976D2", boxstyle="round,pad=0.18", lw=0.9),
+        arrowprops=dict(arrowstyle="->", color="#1976D2", lw=1.1),
+    )
+    ax_l.annotate(
+        "kBottomRightMargin\n= {4, 4}",
+        xy=(158, 50), xytext=(152, 58), ha="center",
+        fontsize=7.2, color="#2E7D32", fontweight="bold",
+        bbox=dict(facecolor="#E8F5E9", edgecolor="#2E7D32", boxstyle="round,pad=0.18", lw=0.9),
+        arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.1),
+    )
+    ax_l.text(
+        80, 19.8, "InnerSize() = (160,52) - (4,24) - (4,4) = (152, 24) / max_chars = (152-8)/8 - 1 = 17",
+        ha="center", va="center", fontsize=7.0, fontweight="bold", color="#1565C0",
+        bbox=dict(facecolor="#FFFFFF", edgecolor="#90CAF9", boxstyle="round,pad=0.14", lw=0.8, alpha=0.95),
+    )
+
+    # ---- Right Panel: Class Hierarchy & Column 15.1 preview ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_facecolor("#FFFFFF")
+    ax_r.set_xlim(0, 10)
+    ax_r.set_ylim(0, 10)
+    ax_r.axis("off")
+    ax_r.set_title(
+        "B. クラス継承階層・仮想ディスパッチ & InnerAreaWriter",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    def draw_cls(x: float, y: float, w: float, h: float, title: str, lines: list[str], fc: str, ec: str) -> None:
+        ax_r.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.05,rounding_size=0.16",
+                                      facecolor=fc, edgecolor=ec, lw=1.5))
+        ax_r.add_patch(FancyBboxPatch((x, y + h - 0.62), w, 0.62, boxstyle="round,pad=0.02,rounding_size=0.12",
+                                      facecolor=ec, edgecolor="none"))
+        ax_r.text(x + w / 2, y + h - 0.31, title, ha="center", va="center",
+                  fontsize=8.3, fontweight="bold", color="#FFFFFF")
+        for i, ln in enumerate(lines):
+            ax_r.text(x + 0.18, y + h - 0.96 - i * 0.40, ln, ha="left", va="center",
+                      fontsize=7.3, fontfamily="monospace", color="#263238")
+
+    draw_cls(
+        0.3, 6.7, 4.7, 2.7,
+        "Window (基底クラス)",
+        [
+            "virtual ~Window() = default;",
+            "virtual void Activate() {}",
+            "virtual void Deactivate() {}",
+            "- int width_, height_;",
+            "- FrameBuffer shadow_buffer_;",
+        ],
+        "#E3F2FD", "#1565C0",
+    )
+    draw_cls(
+        5.6, 7.0, 4.1, 2.1,
+        "PixelWriter (抽象基底)",
+        [
+            "virtual Write(pos, c) = 0;",
+            "virtual Width() const = 0;",
+            "virtual Height() const = 0;",
+        ],
+        "#EDE7F6", "#5E35B1",
+    )
+    draw_cls(
+        0.3, 3.0, 4.7, 2.8,
+        "ToplevelWindow : Window",
+        [
+            "void Activate() override;",
+            "void Deactivate() override;",
+            "InnerAreaWriter* InnerWriter();",
+            "Vector2D<int> InnerSize() const;",
+            "- std::string title_;  // 15.1",
+        ],
+        "#E8F5E9", "#2E7D32",
+    )
+    draw_cls(
+        5.6, 3.2, 4.1, 2.4,
+        "InnerAreaWriter : PixelWriter",
+        [
+            "Write(pos, c):",
+            "  win_.Write(pos + {4, 24}, c);",
+            "Width()  -> win_.Width()  - 8",
+            "Height() -> win_.Height() - 28",
+        ],
+        "#FFF3E0", "#E65100",
+    )
+
+    # Inheritance arrows
+    ax_r.annotate("", xy=(2.65, 6.7), xytext=(2.65, 5.8), arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=1.8))
+    ax_r.text(2.85, 6.25, "public 継承", fontsize=7.4, color="#1565C0", fontweight="bold")
+    ax_r.annotate("", xy=(7.65, 7.0), xytext=(7.65, 5.6), arrowprops=dict(arrowstyle="-|>", color="#5E35B1", lw=1.8))
+    ax_r.text(7.85, 6.3, "override", fontsize=7.4, color="#5E35B1", fontweight="bold")
+    ax_r.annotate("", xy=(5.6, 4.4), xytext=(5.0, 4.4), arrowprops=dict(arrowstyle="<->", color="#E65100", lw=1.5, ls="--"))
+    ax_r.text(5.3, 4.72, "保持", ha="center", fontsize=6.9, color="#E65100", fontweight="bold")
+
+    # Summary strip at bottom of right panel
+    ax_r.add_patch(FancyBboxPatch((0.3, 0.35), 9.4, 2.1, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#F5F5F5", edgecolor="#455A64", lw=1.2))
+    ax_r.text(0.6, 2.08, "Layer::GetWindow() 経由の動的ディスパッチ（osbook_day15b）", fontsize=8.5, fontweight="bold", color="#1A237E")
+    ax_r.text(
+        0.6, 1.50,
+        "1. 背景/コンソール/マウス: Window 実体 → Activate()/Deactivate() は空の仮想関数（無害な no-op）",
+        fontsize=7.3, color="#263238",
+    )
+    ax_r.text(
+        0.6, 1.05,
+        "2. Main / TextBox / TaskB: ToplevelWindow 実体 → vtable 経由で DrawWindowTitle() が自動呼出",
+        fontsize=7.3, color="#263238",
+    )
+    ax_r.text(
+        0.6, 0.60,
+        "3. virtual ~Window() により基底ポインタ経由の破棄でも派生メンバ（std::string title_）を安全解放",
+        fontsize=7.3, color="#B71C1C", fontweight="bold",
+    )
+
+    fig.suptitle(
+        "図 15.4  ToplevelWindow 幾何座標・InnerAreaWriter 写像・仮想関数階層（osbook_day15b）",
+        fontsize=13.4, fontweight="bold", y=0.97, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.05)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_05_active_layer_zorder_and_routing(
+    output_path: Path | str = "15/result/fig15_5_active_layer_zorder_and_routing.png",
+) -> Path:
+    """Figure 15.5: ActiveLayer Z-order stack evolution, click flowchart, and kKeyPush routing."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.6, 8.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, height_ratios=[1.05, 1.15], width_ratios=[1.05, 1.15], hspace=0.30, wspace=0.16)
+
+    # ---- Top Panel: Z-order stack evolution across 4 states ----
+    ax_t = fig.add_subplot(gs[0, :])
+    ax_t.set_facecolor("#FFFFFF")
+    ax_t.set_xlim(-0.4, 15.8)
+    ax_t.set_ylim(-0.3, 7.6)
+    ax_t.axis("off")
+    ax_t.set_title(
+        "A. ActiveLayer::Activate() による Z 順序（layer_stack_）とタイトルバー色の遷移",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    color_map = {
+        "bg": "#78909C",
+        "con": "#546E7A",
+        "main": "#43A047",
+        "text": "#FB8C00",
+        "taskB": "#8E24AA",
+        "mouse": "#263238",
+    }
+    states = [
+        ("State 0: 起動後\nActive = taskB (ID=5)", ["bg", "con", "main", "text", "taskB", "mouse"], "taskB", "GetHeight(mouse)-1 = 4"),
+        ("State 1: main クリック\n(320, 120) → Active = main", ["bg", "con", "text", "taskB", "main", "mouse"], "main", "Draw: taskB, main"),
+        ("State 2: デスクトップ\n(700, 700) → Active = 0", ["bg", "con", "text", "taskB", "main", "mouse"], None, "Draw: main のみ"),
+        ("State 3: text クリック\n(370, 220) → Active = text", ["bg", "con", "taskB", "main", "text", "mouse"], "text", "Draw: text (昇格)"),
+    ]
+    for s_idx, (heading, stack, active_name, note) in enumerate(states):
+        x0 = s_idx * 4.0 + 0.25
+        ax_t.text(x0 + 1.45, 7.05, heading, ha="center", va="center", fontsize=8.3, fontweight="bold", color="#1A237E")
+        for h, name in enumerate(stack):
+            y = 0.7 + h * 0.90
+            is_act = name == active_name
+            fc = "#000084" if is_act else color_map[name]
+            ec = "#FFD600" if is_act else "#FFFFFF"
+            lw = 2.4 if is_act else 1.0
+            ax_t.add_patch(FancyBboxPatch((x0 + 0.35, y), 2.2, 0.72,
+                                          boxstyle="round,pad=0.02,rounding_size=0.10",
+                                          facecolor=fc, edgecolor=ec, lw=lw))
+            label = f"h={h}: {name}" + (" ★" if is_act else "")
+            ax_t.text(x0 + 1.45, y + 0.36, label, ha="center", va="center",
+                      fontsize=8.0, fontweight="bold", color="#FFFFFF")
+        ax_t.text(x0 + 1.45, 0.22, note, ha="center", va="center", fontsize=7.5, color="#37474F",
+                  bbox=dict(facecolor="#ECEFF1", edgecolor="#B0BEC5", boxstyle="round,pad=0.16", lw=0.8))
+        if s_idx < 3:
+            ax_t.annotate("", xy=(x0 + 3.65, 3.6), xytext=(x0 + 2.85, 3.6),
+                          arrowprops=dict(arrowstyle="->", lw=2.0, color="#1565C0"))
+
+    # ---- Bottom-Left: Mouse click & kKeyPush decision flow ----
+    ax_bl = fig.add_subplot(gs[1, 0])
+    ax_bl.set_facecolor("#FFFFFF")
+    ax_bl.set_xlim(0, 10)
+    ax_bl.set_ylim(0, 10)
+    ax_bl.axis("off")
+    ax_bl.set_title(
+        "B. 左クリック検知 & kKeyPush フォーカス配送フロー",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    def box(x: float, y: float, w: float, h: float, text: str, fc: str, ec: str, fs: float = 7.7) -> None:
+        ax_bl.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.16",
+                                       facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_bl.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fs, fontweight="bold", color="#263238")
+
+    box(0.5, 8.2, 4.4, 1.2, "左クリック立ち上がり検知\n!prev_left && left", "#E3F2FD", "#1565C0")
+    box(0.5, 6.1, 4.4, 1.3, "FindLayerByPosition(\n  pos, mouse_layer_id)", "#E8F5E9", "#2E7D32")
+    box(0.5, 3.9, 4.4, 1.3, "layer && IsDraggable() ?", "#FFF8E1", "#F57C00")
+    box(0.3, 1.2, 2.3, 1.6, "YES:\nActivate(id)\nDrag 開始", "#C8E6C9", "#2E7D32", 7.3)
+    box(2.9, 1.2, 2.2, 1.6, "NO:\nActivate(0)\n全非アクティブ", "#FFCDD2", "#C62828", 7.2)
+
+    ax_bl.annotate("", xy=(2.7, 7.45), xytext=(2.7, 8.15), arrowprops=dict(arrowstyle="->", lw=1.6, color="#1565C0"))
+    ax_bl.annotate("", xy=(2.7, 5.25), xytext=(2.7, 6.05), arrowprops=dict(arrowstyle="->", lw=1.6, color="#2E7D32"))
+    ax_bl.annotate("", xy=(1.45, 2.85), xytext=(2.0, 3.85), arrowprops=dict(arrowstyle="->", lw=1.6, color="#2E7D32"))
+    ax_bl.annotate("", xy=(4.0, 2.85), xytext=(3.4, 3.85), arrowprops=dict(arrowstyle="->", lw=1.6, color="#C62828"))
+
+    # Right column inside bottom-left: kKeyPush router
+    box(5.6, 8.2, 4.0, 1.2, "Message::kKeyPush 受信\nact = active_layer->GetActive()", "#EDE7F6", "#5E35B1", 7.3)
+    box(5.6, 5.7, 4.0, 1.4, "act == text_window_layer_id\n→ InputTextWindow(ascii)", "#FFF3E0", "#EF6C00", 7.2)
+    box(5.6, 3.5, 4.0, 1.4, "act == task_b_window_layer_id\n→ 's': Sleep / 'w': Wakeup", "#F3E5F5", "#8E24AA", 7.2)
+    box(5.6, 1.2, 4.0, 1.5, "その他 (main / 0):\nprintk(\"key push not handled\")", "#ECEFF1", "#546E7A", 7.1)
+
+    ax_bl.annotate("", xy=(7.6, 7.15), xytext=(7.6, 8.15), arrowprops=dict(arrowstyle="->", lw=1.5, color="#5E35B1"))
+    ax_bl.annotate("", xy=(7.6, 4.95), xytext=(7.6, 5.65), arrowprops=dict(arrowstyle="->", lw=1.5, color="#EF6C00"))
+    ax_bl.annotate("", xy=(7.6, 2.75), xytext=(7.6, 3.45), arrowprops=dict(arrowstyle="->", lw=1.5, color="#546E7A"))
+
+    # ---- Bottom-Right: Scaled Desktop Mockup ----
+    ax_br = fig.add_subplot(gs[1, 1])
+    ax_br.set_facecolor("#4592C0")
+    ax_br.set_xlim(0, 620)
+    ax_br.set_ylim(340, 0)
+    ax_br.set_xticks([])
+    ax_br.set_yticks([])
+    ax_br.set_title(
+        "C. 画面再現（State 3: Text Box Test がアクティブ・マウス最前面）",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=6,
+    )
+    # Taskbar hint at bottom
+    ax_br.add_patch(Rectangle((0, 315), 620, 25, facecolor="#1F2937", edgecolor="none"))
+    ax_br.text(12, 327.5, "MikanOS Desktop (osbook_day15b) — 座標は 1024×768 左上領域を拡大表示",
+               ha="left", va="center", fontsize=7.6, color="#E5E7EB")
+
+    def draw_mini_win(x: int, y: int, title: str, body: str, active: bool, routing: str) -> None:
+        w, h = 190, 74
+        ax_br.add_patch(Rectangle((x, y), w, h, facecolor="#C6C6C6", edgecolor="#000000", lw=1.5))
+        tb_color = "#000084" if active else "#848484"
+        ax_br.add_patch(Rectangle((x + 3, y + 3), w - 6, 21, facecolor=tb_color, edgecolor="none"))
+        ax_br.text(x + 10, y + 13.5, title, ha="left", va="center", fontsize=8.0, color="#FFFFFF", fontweight="bold")
+        ax_br.add_patch(Rectangle((x + w - 20, y + 6), 14, 14, facecolor="#C6C6C6", edgecolor="#000000", lw=0.8))
+        ax_br.text(x + w - 13, y + 13, "×", ha="center", va="center", fontsize=8.5, color="#000000", fontweight="bold")
+        if "Text" in title:
+            ax_br.add_patch(Rectangle((x + 6, y + 29), w - 12, 38, facecolor="#FFFFFF", edgecolor="#848484", lw=1.0))
+            ax_br.text(x + 14, y + 48, body, ha="left", va="center", fontsize=8.2, fontfamily="monospace", color="#000000")
+            ax_br.add_patch(Rectangle((x + 68, y + 38), 6, 20, facecolor="#000000"))
+        else:
+            ax_br.text(x + w / 2, y + 48, body, ha="center", va="center", fontsize=8.5, fontfamily="monospace", color="#111111")
+        ax_br.text(x + w / 2, y + h + 13, routing, ha="center", va="center", fontsize=7.0,
+                   color="#FFFFFF", fontweight="bold",
+                   bbox=dict(facecolor=tb_color, edgecolor="none", boxstyle="round,pad=0.16", alpha=0.92))
+
+    draw_mini_win(48, 52, "TaskB Window", "0000012345", False, "非アクティブ (#848484) | 's'/'w' 無効")
+    draw_mini_win(285, 52, "Hello Window", "0000000420", False, "非アクティブ (#848484) | 未対応")
+    draw_mini_win(345, 178, "Text Box Test", "hello", True, "アクティブ (#000084) | キー入力受付")
+
+    # Mouse cursor sprite sitting on top of active Text Box Test window
+    from matplotlib.patches import Polygon
+    mx, my = 478, 224
+    cursor_poly = [(mx, my), (mx, my + 24), (mx + 6, my + 18), (mx + 12, my + 26),
+                   (mx + 15, my + 24), (mx + 9, my + 16), (mx + 16, my + 16)]
+    ax_br.add_patch(Polygon(cursor_poly, closed=True, facecolor="#FFFFFF", edgecolor="#000000", lw=1.2, zorder=10))
+    ax_br.annotate(
+        "mouse\n(常に最前面 h=5)",
+        xy=(mx + 12, my + 8), xytext=(542, 192),
+        fontsize=6.9, fontweight="bold", color="#FFFFFF", ha="center", va="center",
+        bbox=dict(facecolor="#263238", edgecolor="#FFFFFF", boxstyle="round,pad=0.18", lw=0.8, alpha=0.95),
+        arrowprops=dict(arrowstyle="->", color="#263238", lw=1.2),
+    )
+
+    fig.suptitle(
+        "図 15.5  ActiveLayer の Z 順序遷移・クリック制御・kKeyPush フォーカス配送（osbook_day15b）",
+        fontsize=13.4, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.05)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_06_day15b_bugs_and_column15_1(
+    output_path: Path | str = "15/result/fig15_6_day15b_bugs_and_column15_1.png",
+) -> Path:
+    """Figure 15.6: Real osbook_day15b F1 boot bug, Column 15.1 std::string SSO & Newlib stubs, and F1-F6 audit."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.6, 9.0))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, height_ratios=[1.05, 1.12], hspace=0.40, wspace=0.28)
+
+    # ---- Top-Left: Real osbook_day15b Bug F1 trace ----
+    ax_tl = fig.add_subplot(gs[0, 0])
+    ax_tl.set_facecolor("#FFFFFF")
+    ax_tl.set_xlim(0, 10)
+    ax_tl.set_ylim(0, 10)
+    ax_tl.axis("off")
+    ax_tl.set_title(
+        "A. 実バグ F1: InitializeMouse() 前の Activate() 呼出",
+        fontsize=10.6, fontweight="bold", color="#B71C1C", pad=6,
+    )
+
+    steps_bad = [
+        ("1. main.cpp:199", "active_layer->Activate(5)  // mouse_layer_==0!", "#FFEBEE", "#C62828"),
+        ("2. layer.cpp:211", "GetHeight(0) → -1   ⇒   new_height = -1 - 1 = -2", "#FFEBEE", "#C62828"),
+        ("3. layer.cpp:110", "UpDown(5, -2) → if (new_height < 0) Hide(5)!", "#FFCDD2", "#B71C1C"),
+        ("4. layer.cpp:85", "Draw(5): 未初期化 window_area で Screen::Copy (UB)!", "#FFCDD2", "#B71C1C"),
+    ]
+    ax_tl.text(2.55, 9.15, "× osbook_day15b 実装順序", ha="center", va="center",
+               fontsize=8.6, fontweight="bold", color="#B71C1C")
+    for idx, (loc, msg, fc, ec) in enumerate(steps_bad):
+        y = 7.2 - idx * 2.05
+        ax_tl.add_patch(FancyBboxPatch((0.2, y), 4.7, 1.45, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                       facecolor=fc, edgecolor=ec, lw=1.3))
+        ax_tl.text(2.55, y + 1.00, loc, ha="center", va="center", fontsize=7.6, fontweight="bold", color=ec)
+        ax_tl.text(2.55, y + 0.45, msg, ha="center", va="center", fontsize=6.7, color="#263238")
+        if idx < 3:
+            ax_tl.annotate("", xy=(2.55, y - 0.56), xytext=(2.55, y - 0.04),
+                           arrowprops=dict(arrowstyle="->", lw=1.4, color="#C62828"))
+
+    steps_good = [
+        ("1. InitializeMouse()", "mouse_layer_id = 6 を登録 (SetMouseLayer)", "#E8F5E9", "#2E7D32"),
+        ("2. Activate(5)", "GetHeight(6) == 5  ⇒  new_height = 4", "#E8F5E9", "#2E7D32"),
+        ("3. UpDown(5, 4)", "TaskB Window がマウス直下 h=4 に配置", "#C8E6C9", "#1B5E20"),
+        ("4. Draw(5)", "layer_stack_ に存在 → 正常描画 & タイトル紺色", "#C8E6C9", "#1B5E20"),
+    ]
+    ax_tl.text(7.45, 9.15, "○ 修正後（Mouse 先行初期化）", ha="center", va="center",
+               fontsize=8.6, fontweight="bold", color="#1B5E20")
+    for idx, (loc, msg, fc, ec) in enumerate(steps_good):
+        y = 7.2 - idx * 2.05
+        ax_tl.add_patch(FancyBboxPatch((5.1, y), 4.7, 1.45, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                       facecolor=fc, edgecolor=ec, lw=1.3))
+        ax_tl.text(7.45, y + 1.00, loc, ha="center", va="center", fontsize=7.6, fontweight="bold", color=ec)
+        ax_tl.text(7.45, y + 0.45, msg, ha="center", va="center", fontsize=6.7, color="#263238")
+        if idx < 3:
+            ax_tl.annotate("", xy=(7.45, y - 0.56), xytext=(7.45, y - 0.04),
+                           arrowprops=dict(arrowstyle="->", lw=1.4, color="#2E7D32"))
+
+    # ---- Top-Right: Column 15.1 std::string SSO & Newlib stubs ----
+    ax_tr = fig.add_subplot(gs[0, 1])
+    ax_tr.set_facecolor("#FFFFFF")
+    report = ActiveWindowSimulator.sso_title_report()
+    labels = [f"{r['window']}\n\"{r['title']}\"" for r in report]
+    lengths = [int(r["length"]) for r in report]
+    colors = ["#2E7D32" if r["fits_sso"] else "#EF6C00" for r in report]
+    y_pos = np.arange(len(labels))[::-1]
+    bars = ax_tr.barh(y_pos, lengths, height=0.56, color=colors, edgecolor="#263238", linewidth=0.9)
+    ax_tr.axvline(15, color="#C62828", linestyle="--", linewidth=2.0, label="libstdc++ SSO 上限 (15 B)", zorder=2)
+    for bar, r in zip(bars, report):
+        tag = f"{r['length']} B (SSO内・ヒープ0)" if r["fits_sso"] else f"{r['length']} B (ヒープ確保)"
+        ax_tr.text(bar.get_width() + 0.55, bar.get_y() + bar.get_height() / 2, tag,
+                   va="center", ha="left", fontsize=7.4, fontweight="bold", color="#263238",
+                   bbox=dict(facecolor="#FFFFFF", edgecolor="none", pad=1.2, alpha=0.92), zorder=4)
+    ax_tr.set_yticks(y_pos)
+    ax_tr.set_yticklabels(labels, fontsize=7.4, fontweight="bold")
+    ax_tr.set_xlim(0, 36)
+    ax_tr.set_ylim(-0.6, 3.6)
+    ax_tr.set_xlabel("文字列長 (byte・終端 NUL 除く)", fontsize=8.6, fontweight="bold")
+    ax_tr.grid(axis="x", alpha=0.25)
+    ax_tr.legend(loc="upper right", fontsize=7.8, frameon=True, facecolor="#FFF8E1", edgecolor="#F57C00")
+    ax_tr.set_title(
+        "B. コラム 15.1: std::string の SSO 収容と Newlib 6 スタブ",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=6,
+    )
+    ax_tr.text(
+        0.5, -0.27,
+        "newlib_support.c 追加 6 スタブ (errno=EBADF, 戻り値=-1): close, lseek, read, write, fstat, isatty (+ <sys/stat.h>)",
+        transform=ax_tr.transAxes, ha="center", va="center", fontsize=6.7, color="#37474F",
+        bbox=dict(facecolor="#ECEFF1", edgecolor="#90A4AE", boxstyle="round,pad=0.20", lw=0.8),
+    )
+
+    # ---- Bottom Panel: 6 Pitfalls Audit Matrix (F1..F6) ----
+    ax_b = fig.add_subplot(gs[1, :])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 16)
+    ax_b.set_ylim(0, 6.8)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "C. osbook_day15b における 6 大落とし穴監査マトリクス（F1〜F6）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    sev_style = {
+        "高": ("#FFEBEE", "#C62828"),
+        "中": ("#FFF8E1", "#EF6C00"),
+        "低": ("#E3F2FD", "#1565C0"),
+    }
+    pitfalls = Day15bDiffCatalog.audit_pitfalls()
+    for idx, pf in enumerate(pitfalls):
+        col = idx % 2
+        row = idx // 2
+        x = 0.25 + col * 7.88
+        y = 4.45 - row * 2.05
+        bg, fg = sev_style[pf["severity"]]
+        ax_b.add_patch(FancyBboxPatch((x, y), 7.55, 1.72, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                      facecolor=bg, edgecolor=fg, lw=1.3))
+        ax_b.add_patch(FancyBboxPatch((x + 0.16, y + 0.92), 0.72, 0.56, boxstyle="round,pad=0.02,rounding_size=0.10",
+                                      facecolor=fg, edgecolor="none"))
+        ax_b.text(x + 0.52, y + 1.20, pf["id"], ha="center", va="center", fontsize=8.4, fontweight="bold", color="#FFFFFF")
+        ax_b.text(x + 1.06, y + 1.22, f"[{pf['severity']}] {pf['title']}  ({pf['file']})",
+                  ha="left", va="center", fontsize=8.0, fontweight="bold", color="#263238")
+        ax_b.text(x + 0.22, y + 0.62, pf["detail"], ha="left", va="center", fontsize=7.0, color="#37474F")
+        ax_b.text(x + 0.22, y + 0.24, f"対策: {pf['fix']}", ha="left", va="center", fontsize=7.0, fontweight="bold", color=fg)
+
+    fig.suptitle(
+        "図 15.6  osbook_day15b 実バグ F1・コラム 15.1 (std::string & Newlib スタブ)・6 大落とし穴監査",
+        fontsize=13.4, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.05)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

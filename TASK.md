@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 15.1 ウィンドウ描画はメインスレッドで (`osbook_day15a`) (`15/15.1_Delegating_Window_Draw_to_Main_Task.ipynb`) (Issue #114)
+- **直前完了タスク**: 15.2 アクティブウィンドウ (`osbook_day15b`) (含 コラム15.1) (`15/15.2_Active_Window_Focus_Management.ipynb`) (Issue #115)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -35,7 +35,7 @@
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
-| **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 進行中 (1/5) |
+| **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 進行中 (2/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **113 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **114 / 228 ユニット完了** |
 
 ---
 
@@ -313,8 +313,8 @@
 ### 第15章 ターミナル (`15/`)
 - [x] **15.1 ウィンドウ描画はメインスレッドで (`osbook_day15a`)** (`15/15.1_Delegating_Window_Draw_to_Main_Task.ipynb`) (Issue #114)
   - `osbook_day14d` → `osbook_day15a` 全2コミット（`2ac44ab` レビュータグ削除 `+0/-6` + `a0615ac` 機能本体4ファイル `+75/-1`）、LP64 `Message` `24B→32B`（`src_task@8`, `arg.layer` 16B で共用体拡大ゼロ）、`ProcessLayerMessage`（`Move`/`MoveRelative` 2回描画 vs `Draw` 1回描画）、`kLayer`→`kLayerFinish` 同期ハンドシェイクによる `back_buffer_` 競合 `40/40→0/40` 解消（`2 ctx_sw/frame`, IRQ 禁止時間増大回避）、6大落とし穴 L1〜L6（`TaskB` 内側 `sti` 漏れ `IF=0` リーク `9/10`・シャドーイング・`ID=1` ハードコード・ウィンドウ単位ティアリング・`Move` NULL 逆参照 & 返信忘れデッドロック・`message.hpp` `<cstdint>` 欠落）を C++20/GCC 13.3 `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・1/1 パス）・Python・300 DPI 図版3枚（視覚検収済・警告ゼロ）・Notebook 全12セル実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch15_layer_message.py` 5/5 警告ゼロ・全体 882/882 パス）で完了
-- [ ] **15.2 アクティブウィンドウ (`osbook_day15b`) (含 コラム15.1)** (`15/15.2_Active_Window_Focus_Management.ipynb`)
-  - クリックされたウィンドウのフォーカス切り替えとタイトルバー色変更（`ToplevelWindow`）
+- [x] **15.2 アクティブウィンドウ (`osbook_day15b`) (含 コラム15.1)** (`15/15.2_Active_Window_Focus_Management.ipynb`) (Issue #115)
+  - `osbook_day15a` → `osbook_day15b` 全12コミット（`fcfd28b`〜`02e2095`）・8ファイル生差分 `+241/-59` / 機能差分7ファイル `+213/-47`、`Window` 仮想デストラクタ & 仮想 `Activate()`/`Deactivate()`、`ToplevelWindow` & `InnerAreaWriter`/`InnerSize()=(152,24)`/`max_chars=17`（`day12e`/`12f`/`14d`/`15a` 座標完全一致）、`DrawWindowTitle`（`#000084`/`#848484`）、`LayerManager::GetHeight()` & `ActiveLayer`（`GetHeight(mouse_layer_)-1` 昇格・背景 `Activate(0)`・同一レイヤ早期リターン）、`kKeyPush` フォーカスルーティング、**コラム15.1**（`title_` `std::string` 化・SSO 15B 境界 `12/13/12 B`・`newlib_support.c` 6スタブ＋`<sys/stat.h>` `90dfdf0`）、実バグ F1（`InitializeMouse()` 前 `Activate()` で `Hide()`＋未初期化 `window_area` UB）＋6大落とし穴 F1〜F6（F3 `UpDown` イテレータ無効化修正済）を C++20 検証コード (`src/ch15/os_chapter15_active_window.cpp`, `CMakeLists.txt` 登録済 ※ホスト `g++` コマンドは権限プロンプトタイムアウトのため未実行)・Python・300 DPI 図版3枚（`fig15_4`〜`fig15_6` 視覚検収済・警告ゼロ）・Notebook 全13セル実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch15_active_window.py` 5/5・Ch15 10/10・全体 `887/887` パス）で完了
 - [ ] **15.3 ターミナルウィンドウ (`osbook_day15c`)** (`15/15.3_Creating_Terminal_Task_and_Window.ipynb`)
   - 独立タスクとして動く `Terminal` クラスとプロンプト `>`・点滅カーソルの実装
 - [ ] **15.4 描画の高速化 (`osbook_day15d`)** (`15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb`)
