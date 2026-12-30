@@ -8,7 +8,7 @@
 //      shared stack corruption, CR3 address-space mixup)
 //
 // Build & run:
-//   g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=address,undefined \
+//   g++ -std=c++20 -O2 -Wall -Wextra -fsanitize=address,undefined
 //       src/ch13/os_chapter13_multitasking_intro.cpp -o /tmp/ch13_intro && /tmp/ch13_intro
 
 #include <array>

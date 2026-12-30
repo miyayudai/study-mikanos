@@ -56637,16 +56637,20 @@ class Chapter13TheoryValidator:
 
 def _configure_ch13_ex_fonts() -> None:
     """Apply cross-platform static CJK font fallback so Windows and Linux/Colab render bold text crisply."""
+    import matplotlib.font_manager as fm
+
     setup_plot_style()
-    plt.rcParams["font.family"] = [
+    available = {f.name for f in fm.fontManager.ttflist}
+    preferred = [
         "Noto Sans CJK JP",
         "Meiryo",
         "BIZ UDPGothic",
         "Yu Gothic",
         "Droid Sans Fallback",
         "DejaVu Sans",
-        "sans-serif",
     ]
+    chosen = [name for name in preferred if name in available] or ["DejaVu Sans"]
+    plt.rcParams["font.family"] = chosen + ["sans-serif"]
     plt.rcParams["axes.unicode_minus"] = False
 
 
@@ -59172,7 +59176,7 @@ def generate_ch14_08_cpu_accounting_and_event_rate_sweep(
 
     ax2.set_xlim(-0.8, 51)
     ax2.set_ylim(0, 82)
-    ax2.set_xlabel("外部イベント到着率 [Hz]（ポアソン到着: 1−e^{−λ·0.02}）", fontsize=8.5, color="#334155")
+    ax2.set_xlabel("外部イベント到着率 [Hz]（ポアソン到着: $1 - e^{-\\lambda \\cdot 0.02}$）", fontsize=8.5, color="#334155")
     ax2.set_ylabel("CPU 割当枠の割合 [%]", fontsize=8.6, color="#334155")
     ax2.set_title("② イベント到着率 Sweep（高負荷時に day14b は day13d へ収束）", fontsize=10.1, fontweight="bold", color="#1E293B", pad=8)
     ax2.legend(loc="center right", fontsize=6.9, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", bbox_to_anchor=(0.98, 0.45))
@@ -59972,7 +59976,7 @@ def generate_ch14_11_change_level_and_bug_fixes(
 
     # Bad box
     ax1.add_patch(FancyBboxPatch((0.2, 5.15), 9.6, 4.15, boxstyle="round,pad=0.08", facecolor="#FEF2F2", edgecolor="#DC2626", lw=1.4))
-    ax1.text(0.45, 8.75, "✗ 3b5d0c8 (バグ): Wakeup(task, 2) で level_ のみ変更", fontsize=8.0, fontweight="bold", color="#B91C1C")
+    ax1.text(0.45, 8.75, "× 3b5d0c8 (バグ): Wakeup(task, 2) で level_ のみ変更", fontsize=8.0, fontweight="bold", color="#B91C1C")
     ax1.add_patch(FancyBboxPatch((0.55, 6.25), 3.3, 1.75, boxstyle="round,pad=0.05", facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.1))
     ax1.text(2.2, 7.12, "running_[1]\n[ ... , Task2* ]", ha="center", va="center", fontsize=7.6, color="#7F1D1D", family="monospace")
     ax1.add_patch(FancyBboxPatch((4.5, 6.25), 2.5, 1.75, boxstyle="round,pad=0.05", facecolor="white", edgecolor="#94A3B8", lw=1.0, linestyle="--"))
@@ -60662,9 +60666,9 @@ def generate_ch14_14_idle_task_hlt_lifecycle_and_faults(
     col_w = [2.25, 2.50, 2.50, 2.02]
     rows = [
         ("Sleep(taskb_id)", "TaskB(2) 停止", "TaskB(3) 停止", "安全 ✓"),
-        ("Sleep(2) 旧記述", "TaskB(2) 停止", "Idle(2) が停止!", "危険 ✗ (UB)"),
-        ("Wakeup(2, 1)", "TaskB(2) lv1", "Idle(2) が lv1!", "性能半減 ✗"),
-        ("Wakeup(2, 3)", "TaskB(2) lv3", "Idle(2) が lv3!", "応答悪化 ✗"),
+        ("Sleep(2) 旧記述", "TaskB(2) 停止", "Idle(2) が停止!", "危険 × (UB)"),
+        ("Wakeup(2, 1)", "TaskB(2) lv1", "Idle(2) が lv1!", "性能半減 ×"),
+        ("Wakeup(2, 3)", "TaskB(2) lv3", "Idle(2) が lv3!", "応答悪化 ×"),
         ("Wakeup(3) 既定", "Idle1(3) lv1", "TaskB(3) lv1", "安全 ✓"),
     ]
     for cx, cw, h in zip(col_x, col_w, headers):

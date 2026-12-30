@@ -254,10 +254,19 @@ def test_cpp20_ch13_exercises_binary() -> None:
     ]
     bin_path = next((p for p in bin_candidates if p.exists()), None)
     if bin_path is None:
-        subprocess.run(
+        if not (repo_root / "build" / "CMakeCache.txt").exists():
+            subprocess.run(["cmake", "-B", "build", "-S", "."], cwd=repo_root, check=True)
+        res_build = subprocess.run(
             ["cmake", "--build", "build", "--target", "ch13_os_chapter13_exercises"],
-            check=True,
+            cwd=repo_root,
         )
+        if res_build.returncode != 0:
+            subprocess.run(["cmake", "-B", "build", "-S", "."], cwd=repo_root, check=True)
+            subprocess.run(
+                ["cmake", "--build", "build", "--target", "ch13_os_chapter13_exercises"],
+                cwd=repo_root,
+                check=True,
+            )
         bin_path = next(p for p in bin_candidates if p.exists())
 
     env = os.environ.copy()
