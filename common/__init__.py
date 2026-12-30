@@ -806,6 +806,10 @@ from common.os_sim import (
     generate_ch14_13_idle_task_sentinel_architecture,
     generate_ch14_14_idle_task_hlt_lifecycle_and_faults,
     generate_ch14_15_day14d_timeline_cpu_and_power,
+    Chapter14Quiz,
+    Chapter14TheoryValidator,
+    plot_chapter14_exercises_summary,
+    plot_chapter14_mastery_radar,
 )
 
 __all__ = [
@@ -1614,4 +1618,8 @@ __all__ = [
     "generate_ch14_13_idle_task_sentinel_architecture",
     "generate_ch14_14_idle_task_hlt_lifecycle_and_faults",
     "generate_ch14_15_day14d_timeline_cpu_and_power",
+    "Chapter14Quiz",
+    "Chapter14TheoryValidator",
+    "plot_chapter14_exercises_summary",
+    "plot_chapter14_mastery_radar",
 ]

@@ -352,6 +352,9 @@ add_test(NAME test_ch14_priority_scheduling COMMAND ch14_priority_scheduling)
 add_executable(ch14_idle_task src/ch14/os_chapter14_idle_task.cpp)
 add_test(NAME test_ch14_idle_task COMMAND ch14_idle_task)
 
+add_executable(ch14_os_chapter14_exercises src/ch14/os_chapter14_exercises.cpp)
+add_test(NAME test_ch14_os_chapter14_exercises COMMAND ch14_os_chapter14_exercises --test)
+
 
 
 

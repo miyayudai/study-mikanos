@@ -60877,3 +60877,563 @@ def generate_ch14_15_day14d_timeline_cpu_and_power(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 14 Comprehensive Exercises (14.1 - 14.5, osbook_day14a..14d)
+# =============================================================================
+
+@dataclass(frozen=True)
+class Chapter14QuizQuestion:
+    """Multiple-choice question for Chapter 14 comprehensive exercises."""
+
+    question_id: str
+    section: str
+    prompt: str
+    options: Tuple[str, ...]
+    correct_index: int
+    explanation: str
+
+
+class Chapter14Quiz:
+    """10-question self-grading quiz covering Chapter 14 (2 questions per section 14.1..14.5)."""
+
+    def __init__(self) -> None:
+        self.questions: List[Chapter14QuizQuestion] = [
+            Chapter14QuizQuestion(
+                question_id="Q14_1_1",
+                section="14.1",
+                prompt="osbook_day14a で TaskManager が tasks_ (vector<unique_ptr<Task>>) と running_ (deque<Task*>) を分離した最大の理由は？",
+                options=[
+                    "スリープ中タスクの所有権とメモリを解放せず、ランキューからのみ O(1)〜O(N) で着脱するため",
+                    "std::deque は unique_ptr を保持できないため",
+                    "Tasks の TaskID を毎回再採番するため",
+                    "HLT 命令を実行するために配列が必須なため",
+                ],
+                correct_index=0,
+                explanation="tasks_ がタスクの実体と寿命を所有し、running_ は実行可能タスクへの非所有ポインタだけを管理することで、Sleep/Wakeup でメモリ再確保や ID 破壊が起きない。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_1_2",
+                section="14.1",
+                prompt="commit e790ec9 で発生したダブルポップバグ (4a22c5f で修正) の直接原因はどれか？",
+                options=[
+                    "Wakeup() が先頭要素を二重に push_back した",
+                    "Sleep() が running_.front() を削除した直後に SwitchTask(true) が再び先頭を pop_front し、隣タスクのコンテキストを破壊した",
+                    "tasks_ の std::vector が再確保されてポインタが宙ぶらりんになった",
+                    "Error::kNoSuchTask の値が負数だった",
+                ],
+                correct_index=1,
+                explanation="先頭タスク自身を眠らせる際、Sleep() 側で先に消去せず SwitchTask(current_sleep=true) に pop_front を1回だけ任せるのが 4a22c5f の修正である。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_2_1",
+                section="14.2",
+                prompt="osbook_day14b でグローバルな ::main_queue = new std::deque<Message>(32) を廃止し Task::msgs_{} に移行したことで解消された起動時不具合は？",
+                options=[
+                    "起動直後に 32 個のデフォルト構築された偽 kInterruptXHCI メッセージが処理されてしまう問題",
+                    "TaskContext のサイズが 704B から 720B に増える問題",
+                    "LAPIC タイマ周波数が 100 Hz から 50 Hz に半減する問題",
+                    "FAT32 のルートクラスタ番号が 0 になる問題",
+                ],
+                correct_index=0,
+                explanation="std::deque<Message>(32) は予約(reserve)ではなく 32 個の値初期化要素を生成するため、type=0 の偽 kInterruptXHCI が起動直後に 32 回届いていた。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_2_2",
+                section="14.2",
+                prompt="Main タスクがイベント待ちスリープに入る直前に cli〜ReceiveMessage()〜Sleep()〜sti で囲む理由は？",
+                options=[
+                    "std::deque::pop_front の計算量を O(1) から O(log N) に改善するため",
+                    "xHCI 割り込みが TaskB のスタックを書き換えるのを防ぐため",
+                    "キュー空確認と Sleep() の間に割り込みが入り SendMessage の Wakeup() が空振りする Lost Wakeup を防ぐため",
+                    "sti を実行すると CPU 電力消費が 96% 削減されるため",
+                ],
+                correct_index=2,
+                explanation="cli 無しで空確認と Sleep() の間に IRQ が割り込むと、Wakeup() が running 中のため NO-OP になり、直後の Sleep() で未処理メッセージを残したまま永久に眠る。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_3_1",
+                section="14.3",
+                prompt="N_idle = 2・外部イベント 0 Hz の理想条件下で、day13d (常駐RR) から day14b (Main睡眠) へ移行した際の TaskB 理論高速化倍率は？",
+                options=[
+                    "1.000×（変化なし）",
+                    "1.280×（160 / 125）",
+                    "3.840×（480 / 125）",
+                    "1.333×（S_14b / S_13d = (1/3) / (1/4) = 4/3）",
+                ],
+                correct_index=3,
+                explanation="S_13d(N_idle)=1/(2+N_idle)=1/4、S_14b(N_idle)=1/(1+N_idle)=1/3 より理論倍率は 4/3=1.333×。2 Hz カーソル点滅込では 160/125=1.280× となる。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_3_2",
+                section="14.3",
+                prompt="14.3 の計測落とし穴監査で「100 ms (5枠) 測定窓では境界ズレで最大誤差が大きくなる」と示された誤差上限と、10 s (500枠) 測定時の誤差上限の組み合わせは？",
+                options=[
+                    "100 ms: 最大 40.0% / 10 s: 最大 0.40%",
+                    "100 ms: 最大 4.0% / 10 s: 最大 0.04%",
+                    "100 ms: 最大 50.0% / 10 s: 最大 5.0%",
+                    "100 ms: 最大 20.0% / 10 s: 最大 2.0%",
+                ],
+                correct_index=0,
+                explanation="quantum=20 ms における前後境界ズレ最大 2 枠は、5 枠窓なら 2/5=40.0%、500 枠窓なら 2/500=0.40% に収束する。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_4_1",
+                section="14.4",
+                prompt="osbook_day14c で導入された 4段優先度キュー (std::array<std::deque<Task*>, 4>) の定常切替およびレベル再探索の計算量は？",
+                options=[
+                    "定常 O(N) / 再探索 O(N log N)",
+                    "定常 O(1) / 再探索 O(L)（L = kMaxLevel + 1 = 4）",
+                    "定常 O(log N) / 再探索 O(N)",
+                    "定常 O(L) / 再探索 O(1)",
+                ],
+                correct_index=1,
+                explanation="current_level_ を保持しているため通常のラウンドロビン切替は O(1)。level_changed_ または現在キューが空になったときだけ kMaxLevel から 0 へ最大 L=4 段走査する。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_4_2",
+                section="14.4",
+                prompt="osbook_day14c (commit 3b5d0c8) で確認された std::array<std::deque<Task*>, 4> に対する誤りの組み合わせとして正しいものは？",
+                options=[
+                    "Wakeup が level_ のみ変更してキューを移動しないバグ & std::array::empty() が常に false を返す誤判定",
+                    "kDefaultLevel が 3 だったバグ & SwitchTask が level 0 から走査したバグ",
+                    "Erase() が C++17 非対応だったバグ & Sleep() が冪等でなかったバグ",
+                    "Main のレベルが 0 に固定されていたバグ & TaskB が lv3 だったバグ",
+                ],
+                correct_index=0,
+                explanation="3b5d0c8 では実行中タスクの Wakeup(task, lv) がキュー移動を忘れ、さらに running_.empty() は固定長配列のサイズ(4)を見るため常に false になるバグが存在した。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_5_1",
+                section="14.5",
+                prompt="osbook_day14d の TaskManager コンストラクタ内で idle タスクを登録する際、idle.Wakeup() を呼ばずに SetLevel(0).SetRunning(true) + running_[0].push_back(&idle) と書く主な理由は？",
+                options=[
+                    "Wakeup() は level 0 を拒否する仕様だから",
+                    "TaskIdle だけ std::vector に保存する必要があるから",
+                    "代入前のグローバル task_manager が nullptr である問題を避け、さらに既定 level 1 ではなく最低レベル 0 の番兵として確実に登録するため",
+                    "running_[0] への push_back は割り込み禁止を自動解除するから",
+                ],
+                correct_index=2,
+                explanation="task_manager = new TaskManager の最中はグローバルポインタが未代入であり、Wakeup() を呼ぶと null 参照または kDefaultLevel=1 登録(TaskB 性能半減)を招く。",
+            ),
+            Chapter14QuizQuestion(
+                question_id="Q14_5_2",
+                section="14.5",
+                prompt="osbook_day14d において TaskIdle の TaskID が 2、TaskB が 3 にシフトしたため必須となった既存コードの対策と、10 s 500 枠（2 Hz カーソル）での TaskB 稼働時割当率は？",
+                options=[
+                    "main.cpp の Sleep(2) 固定呼び出し / 32.0%",
+                    "fae3c5d で導入した taskb_id の動的取得 / 48.0%",
+                    "main.cpp の Sleep(3) 固定呼び出し / 64.0%",
+                    "fae3c5d で導入した taskb_id の動的取得 / 96.0%（'s' 睡眠時は Idle HLT 96.0%）",
+                ],
+                correct_index=3,
+                explanation="TaskManager() 内で Idle が ID=2 として先に作られるため TaskB は ID=3 に移る。fae3c5d の動的 taskb_id により誤睡眠を防ぎ、TaskB 稼働時は 96.0%(day13d比 3.84×) に到達する。",
+            ),
+        ]
+
+    def evaluate(self, answers: Dict[str, int]) -> Dict[str, Any]:
+        """Score submitted answers and compute per-section mastery rates."""
+        section_total: Dict[str, int] = {}
+        section_correct: Dict[str, int] = {}
+        details: List[Dict[str, Any]] = []
+        correct_count = 0
+
+        for q in self.questions:
+            section_total[q.section] = section_total.get(q.section, 0) + 1
+            chosen = answers.get(q.question_id)
+            is_ok = chosen == q.correct_index
+            if is_ok:
+                correct_count += 1
+                section_correct[q.section] = section_correct.get(q.section, 0) + 1
+            details.append({
+                "question_id": q.question_id,
+                "section": q.section,
+                "chosen": chosen,
+                "correct": q.correct_index,
+                "is_correct": is_ok,
+                "explanation": q.explanation,
+            })
+
+        total = len(self.questions)
+        pct = (correct_count / total * 100.0) if total else 0.0
+        mastery_rates = {
+            sec: (section_correct.get(sec, 0) / cnt * 100.0)
+            for sec, cnt in sorted(section_total.items())
+        }
+        return {
+            "total_questions": total,
+            "correct_count": correct_count,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter14TheoryValidator:
+    """Automated answer validators for Chapter 14 fill-in-the-blank exercises."""
+
+    @staticmethod
+    def validate_sleep_and_run_queue(ans: Dict[str, Any]) -> Tuple[bool, str]:
+        errors: List[str] = []
+        if ans.get("day14a_commits") != 5:
+            errors.append("day14a コミット数は 5 件です")
+        if ans.get("buggy_saved_into_n4") != 2 or ans.get("buggy_chosen_next_n4") != 3:
+            errors.append("e790ec9 ダブルポップ (N=4) の保存先は 2、次タスクは 3 です")
+        if ans.get("fixed_saved_into_n4") != 1 or ans.get("fixed_chosen_next_n4") != 2:
+            errors.append("4a22c5f 修正版 (N=4) の保存先は 1、次タスクは 2 です")
+        if abs(float(ans.get("sleep_3task_cycle_ms", 0)) - 60.0) > 1e-6:
+            errors.append("3タスク時の周期は 60.0 ms です")
+        if abs(float(ans.get("sleep_3task_hlt_pct", 0)) - (200.0 / 3.0)) > 1e-2:
+            errors.append("3タスク時の HLT 比率は約 66.67% です")
+        if ans.get("pitfall_count") != 6:
+            errors.append("14.1 落とし穴監査は 6 件です")
+        if not errors:
+            return True, "正解！14.1 ランキュー分離・ダブルポップ修正・ID動的取得の数理が完全一致しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_per_task_event_queue(ans: Dict[str, Any]) -> Tuple[bool, str]:
+        errors: List[str] = []
+        if ans.get("day14b_commits") != 6:
+            errors.append("day14b コミット数は 6 件です")
+        if ans.get("phantom_msgs_day14a") != 32 or ans.get("phantom_msgs_day14b") != 0:
+            errors.append("偽 kInterruptXHCI 件数は day14a=32 → day14b=0 です")
+        if ans.get("lost_wakeup_without_cli") is not True:
+            errors.append("cli 無しでは Lost Wakeup が発生します (True)")
+        if ans.get("lost_wakeup_with_cli") is not False:
+            errors.append("cli 有りでは Lost Wakeup は防止されます (False)")
+        if ans.get("main_slots_14a") != 7 or ans.get("main_slots_14b") != 0:
+            errors.append("500 ms 比較の Main 枠は day14a=7 → day14b=0 です")
+        if ans.get("taskb_slots_14b") != 9 or ans.get("idle_slots_14b") != 16:
+            errors.append("500 ms 比較の day14b 枠は TaskB=9, Idle=16 です")
+        if not errors:
+            return True, "正解！14.2 タスク固有キュー・偽32件解消・Lost Wakeup 防止が完全一致しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_benchmark_math(ans: Dict[str, Any]) -> Tuple[bool, str]:
+        errors: List[str] = []
+        if abs(float(ans.get("speedup_0hz_theory", 0)) - (4.0 / 3.0)) > 1e-4:
+            errors.append("0 Hz 理論倍率は 4/3 (1.3333×) です")
+        if abs(float(ans.get("speedup_2hz_14b", 0)) - 1.28) > 1e-4:
+            errors.append("2 Hz カーソル込の day14b 倍率は 1.280× です")
+        if abs(float(ans.get("speedup_priority_upper", 0)) - 3.84) > 1e-4:
+            errors.append("優先度上限倍率は 3.840× です")
+        if abs(float(ans.get("redraw_traffic_reduction", 0)) - 312.5) > 1e-2:
+            errors.append("Main 再描画転送量の削減倍率は 312.5× です")
+        if ans.get("effective_copy_bytes_per_iter") != 66560:
+            errors.append("TaskB 1反復の実効コピー量は 66,560 B です")
+        if ans.get("pitfall_count") != 6:
+            errors.append("14.3 計測落とし穴 M1〜M6 は 6 件です")
+        if not errors:
+            return True, "正解！14.3 性能測定数理・転送量削減・コスト分解が完全一致しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_priority_scheduling(ans: Dict[str, Any]) -> Tuple[bool, str]:
+        errors: List[str] = []
+        if ans.get("day14c_commits") != 5:
+            errors.append("day14c コミット数は 5 件です")
+        if ans.get("taskb_pct_14c") != 32.0 or ans.get("idle_pct_14c") != 64.0:
+            errors.append("day14c の割当率は TaskB=32.0%, Idle=64.0% です")
+        if ans.get("level_scans_14c") != 39:
+            errors.append("500枠中のレベル再探索回数は 39 回です")
+        if abs(float(ans.get("mean_latency_14b_ms", 0)) - 50.0) > 1e-4 or abs(float(ans.get("mean_latency_14c_ms", 0)) - 10.0) > 1e-4:
+            errors.append("平均起床遅延は day14b=50.0 ms → day14c=10.0 ms です")
+        if ans.get("starve_low_before") != 0 or ans.get("starve_low_after") != 30:
+            errors.append("餓死デモの低優先度枠は睡眠前=0, 睡眠後=30 です")
+        if not errors:
+            return True, "正解！14.4 多段優先度キュー・遅延短縮・餓死機構が完全一致しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+    @staticmethod
+    def validate_idle_task_sentinel(ans: Dict[str, Any]) -> Tuple[bool, str]:
+        errors: List[str] = []
+        if ans.get("day14d_commits") != 1:
+            errors.append("day14d コミット数は 1 件 (67b7722) です")
+        if abs(float(ans.get("taskb_active_pct", 0)) - 96.0) > 1e-4:
+            errors.append("TaskB 稼働時の割当率は 96.0% です")
+        if abs(float(ans.get("idle_hlt_sleep_pct", 0)) - 96.0) > 1e-4:
+            errors.append("'s' 睡眠時の Idle(HLT) 比率は 96.0% です")
+        if ans.get("dyn_before_during_after") != (19, 19, 19):
+            errors.append("動的 's'→HLT→'w' のスロット数は (19, 19, 19) です")
+        if ans.get("ticked_wakeups_10s") != 1000 or ans.get("tickless_wakeups_10s") != 20:
+            errors.append("10s 起床回数は 100Hz 周期=1000, Tickless=20 です")
+        if ans.get("pitfall_count") != 6:
+            errors.append("14.5 落とし穴 I1〜I6 は 6 件です")
+        if not errors:
+            return True, "正解！14.5 アイドル番兵・TaskIDシフト・HLT省電力数理が完全一致しました。"
+        return False, f"不正解です。{'; '.join(errors)}"
+
+
+def _configure_ch14_ex_fonts() -> None:
+    """Apply cross-platform static CJK font fallback with zero findfont/glyph warnings."""
+    import matplotlib.font_manager as fm
+
+    setup_plot_style()
+    available = {f.name for f in fm.fontManager.ttflist}
+    preferred = [
+        "Noto Sans CJK JP",
+        "Meiryo",
+        "BIZ UDPGothic",
+        "Yu Gothic",
+        "Droid Sans Fallback",
+        "DejaVu Sans",
+    ]
+    chosen = [name for name in preferred if name in available] or ["DejaVu Sans"]
+    plt.rcParams["font.family"] = chosen + ["sans-serif"]
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+def plot_chapter14_exercises_summary(
+    output_path: Path | str = "14/result/fig14_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 14 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch14_ex_fonts()
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.6, 11.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第14章 マルチタスク(2) — 総合演習サマリ (osbook_day13d → day14a〜14d)",
+        fontsize=14.2,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1 (Top-Left): 5 Sections roadmap
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第14章 全5節 学習ロードマップ", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("14.1 スリープとランキュー (day14a)", "tasks_/running_ 分離・kNoSuchTask(22)・ダブルポップ修正・動的 ID", "#FCE4EC", "#AD1457"),
+        ("14.2 タスク固有キュー (day14b)", "偽32件廃止・Send/ReceiveMessage・cli/sti Lost Wakeup 防止", "#FFF3E0", "#E65100"),
+        ("14.3 性能測定と数理モデル", "S_14b/S_13d=1.333×・2Hz 1.280×・転送量 312.5× 削減・M1〜M6", "#E3F2FD", "#1565C0"),
+        ("14.4 多段優先度キュー (day14c)", "4段 deque 配列・O(1)/O(L)・Erase・自己降格・3b5d0c8 バグ2件", "#E8F5E9", "#2E7D32"),
+        ("14.5 アイドル番兵 (day14d)", "TaskIdle lv0 常駐・IDシフト(1/2/3)・96%稼働/96%HLT・50×起床差", "#F3E5F5", "#6A1B9A"),
+    ]
+    y_pos = 0.87
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.068), 0.95, 0.142,
+            boxstyle="round,pad=0.010", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.030, title, fontsize=8.5, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.028, desc, fontsize=7.3, color="#263238")
+        y_pos -= 0.190
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): Verification scope donut chart
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全10問 + C++20)", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "14.1 Sleep/\nRunQueue (2問)",
+        "14.2 EventQ/\nCLI保護 (2問)",
+        "14.3 性能測定/\n数理 (2問)",
+        "14.4 優先度/\n餓死 (2問)",
+        "14.5 Idle/\nHLT番兵 (2問)",
+    ]
+    weights = [2, 2, 2, 2, 2]
+    colors = ["#C2185B", "#F57C00", "#1976D2", "#2E7D32", "#7B1FA2"]
+    _, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.0f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.70,
+        labeldistance=1.18,
+        textprops=dict(fontsize=8.0, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.50, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+        at.set_fontsize(8.0)
+    ax2.text(0, 0, "Chapter 14\n5 Sections\n10 Quiz Qs", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): E2E architecture evolution flow
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. day13d → day14d スケジューラ進化 E2E パイプライン", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    stages = [
+        ("day13d: 4タスク常駐 RR", "TaskB 25%・Main 25%・Idle 50%・最大遅延 80 ms", "#ECEFF1", "#455A64"),
+        ("day14a: 手動 Sleep / ランキュー分離", "TaskB 睡眠で周期 80→60 ms・HLT 50→66.7%・ダブルポップ修正", "#FCE4EC", "#AD1457"),
+        ("day14b: イベント駆動 Sleep (Main)", "偽32件解消・TaskB 32% (1.28×)・転送量 208→0.67 MB (312.5×)", "#FFF3E0", "#E65100"),
+        ("day14c: 4段優先度キュー (Main=lv3)", "起床遅延 40〜60 → 0〜20 ms (平均10 ms)・定常 O(1)/再探索 O(4)", "#E8F5E9", "#2E7D32"),
+        ("day14d: level 0 Idle 番兵常駐", "稼働時 TaskB 96% (3.84×) / 's' 睡眠時 Idle(HLT) 96% (非HLT 4%)", "#F3E5F5", "#6A1B9A"),
+    ]
+    for idx, (name, detail, bg, border) in enumerate(stages):
+        y = 0.89 - idx * 0.195
+        box = FancyBboxPatch(
+            (0.03, y - 0.055), 0.94, 0.125,
+            boxstyle="round,pad=0.012", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax3.add_patch(box)
+        ax3.text(0.055, y + 0.025, name, fontsize=8.3, fontweight="bold", color=border)
+        ax3.text(0.055, y - 0.025, detail, fontsize=7.2, color="#37474F")
+        if idx < len(stages) - 1:
+            next_y_top = (0.89 - (idx + 1) * 0.195) + 0.07 + 0.012
+            curr_y_bot = (y - 0.055) - 0.012
+            ax3.annotate(
+                "", xy=(0.5, next_y_top), xytext=(0.5, curr_y_bot),
+                arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.6),
+            )
+    ax3.set_xlim(0, 1.0)
+    ax3.set_ylim(0, 1.0)
+    ax3.axis("off")
+
+    # Panel 4 (Bottom-Right): CPU share & Max wakeup latency evolution
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. CPU 配分と最大起床遅延の進化 (10 s = 500 枠, 2 Hz カーソル)", fontsize=10.5, fontweight="bold", color="#0D47A1", pad=8)
+
+    evo = IdleTaskSchedulerSimulator.chapter14_evolution_table()
+    labels_x = [row["stage"] for row in evo]
+    main_v = np.array([row["main_pct"] for row in evo])
+    taskb_v = np.array([row["taskb_pct"] for row in evo])
+    idle_v = np.array([row["idle_pct"] for row in evo])
+    lat_v = np.array([row["max_lat_ms"] for row in evo])
+
+    x = np.arange(len(evo))
+    w = 0.56
+    ax4.bar(x, main_v, w, color="#1976D2", label="Main 枠 [%]")
+    ax4.bar(x, taskb_v, w, bottom=main_v, color="#EA580C", label="TaskB 枠 [%]")
+    ax4.bar(x, idle_v, w, bottom=main_v + taskb_v, color="#90A4AE", label="Idle(HLT) 枠 [%]")
+
+    for xi, mv, tv, iv in zip(x, main_v, taskb_v, idle_v):
+        if mv >= 20:
+            ax4.text(xi, mv / 2, f"{mv:.0f}%", ha="center", va="center", color="white", fontsize=7.3, fontweight="bold")
+        if tv >= 20:
+            ty = mv + (tv * 0.36 if xi == 3 else tv / 2)
+            ax4.text(xi, ty, f"{tv:.0f}%", ha="center", va="center", color="white", fontsize=7.3, fontweight="bold")
+        if iv >= 20:
+            if xi == 1:
+                iy = mv + tv + iv * 0.74
+            elif xi == 2:
+                iy = mv + tv + iv * 0.76
+            else:
+                iy = mv + tv + iv / 2
+            ax4.text(xi, iy, f"{iv:.0f}%", ha="center", va="center", color="#1E293B", fontsize=7.3, fontweight="bold")
+
+    ax4.set_ylabel("CPU 割当枠 [%]", fontsize=8.6, fontweight="bold", color="#1E293B")
+    ax4.set_ylim(0, 128)
+    ax4.set_xticks(x)
+    ax4.set_xticklabels(labels_x, fontsize=7.1)
+
+    ax4r = ax4.twinx()
+    ax4r.plot(x, lat_v, color="#6A1B9A", marker="D", markersize=6, lw=2.1, label="最大起床遅延 [ms] (右軸)", zorder=5)
+    for xi, lv in zip(x, lat_v):
+        offset_y = 4.2 if xi != 2 else 4.8
+        ax4r.text(
+            xi, lv + offset_y, f"{lv:.0f}ms",
+            ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#6A1B9A",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="#D1C4E9", alpha=0.90, boxstyle="round,pad=0.16", lw=0.6),
+            zorder=6,
+        )
+    ax4r.set_ylabel("最大起床遅延 [ms]", fontsize=8.6, fontweight="bold", color="#6A1B9A")
+    ax4r.set_ylim(0, 112)
+
+    h1, lb1 = ax4.get_legend_handles_labels()
+    h2, lb2 = ax4r.get_legend_handles_labels()
+    ax4.legend(h1 + h2, lb1 + lb2, loc="upper center", ncol=2, fontsize=7.1, framealpha=0.92, bbox_to_anchor=(0.5, 0.99))
+    ax4.grid(axis="y", linestyle="--", alpha=0.45)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter14_mastery_radar(
+    output_path: Path | str = "14/result/fig14_ex2_ch14_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 14 5-axis section-wise mastery radar chart (14.1 to 14.5, DPI 300)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rates = mastery_rates if mastery_rates is not None else {f"14.{i}": 100.0 for i in range(1, 6)}
+
+    _configure_ch14_ex_fonts()
+
+    sections = ["14.1", "14.2", "14.3", "14.4", "14.5"]
+    labels = [
+        "14.1 Sleep/RunQueue\n(分離・ダブルポップ修正)",
+        "14.2 EventQueue/CLI\n(偽32件解消・LW防止)",
+        "14.3 性能測定数理\n(1.333×・312.5×削減)",
+        "14.4 多段優先度\n(4段配列・餓死・遅延)",
+        "14.5 Idle番兵/HLT\n(lv0常駐・IDシフト・96%)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(10.2, 9.0), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#1565C0", linewidth=2.6, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#42A5F5", alpha=0.28)
+    ax.scatter(angles, values, color="#0D47A1", s=46, zorder=5)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 108)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 118, lbl,
+            fontsize=9.1, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(
+            r_label_angle, r + 4, f"{r}%",
+            color="#455A64", fontsize=8.2, fontweight="bold", ha="center", va="center",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="none", alpha=0.82, pad=0.8),
+        )
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第14章 マルチタスク(2) 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13.5,
+        fontweight="bold",
+        color=title_color,
+        y=0.96,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.03, 0.96, 0.89])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
