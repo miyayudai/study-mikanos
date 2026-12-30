@@ -810,6 +810,11 @@ from common.os_sim import (
     Chapter14TheoryValidator,
     plot_chapter14_exercises_summary,
     plot_chapter14_mastery_radar,
+    Day15aDiffCatalog,
+    LayerMessageSimulator,
+    generate_ch15_01_message_layout_and_layer_delegation,
+    generate_ch15_02_handshake_sequence_and_race_elimination,
+    generate_ch15_03_taskb_if0_leak_and_pitfalls,
 )
 
 __all__ = [
@@ -1622,4 +1627,9 @@ __all__ = [
     "Chapter14TheoryValidator",
     "plot_chapter14_exercises_summary",
     "plot_chapter14_mastery_radar",
+    "Day15aDiffCatalog",
+    "LayerMessageSimulator",
+    "generate_ch15_01_message_layout_and_layer_delegation",
+    "generate_ch15_02_handshake_sequence_and_race_elimination",
+    "generate_ch15_03_taskb_if0_leak_and_pitfalls",
 ]

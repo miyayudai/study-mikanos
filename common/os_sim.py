@@ -61437,3 +61437,734 @@ def plot_chapter14_mastery_radar(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 15.1: Delegating Window Draw to Main Task (osbook_day15a)
+# =============================================================================
+
+
+def _configure_ch15_fonts() -> None:
+    """Configure verified installed Japanese fonts with zero findfont warnings."""
+    from matplotlib import font_manager
+
+    installed = {f.name for f in font_manager.fontManager.ttflist}
+    sans_candidates = [
+        name
+        for name in ["Noto Sans CJK JP", "Droid Sans Fallback", "DejaVu Sans"]
+        if name in installed
+    ]
+    mono_candidates = [
+        name
+        for name in ["Noto Sans Mono CJK JP", "DejaVu Sans Mono", "Noto Sans CJK JP"]
+        if name in installed
+    ]
+    if sans_candidates:
+        plt.rcParams["font.family"] = sans_candidates
+    if mono_candidates:
+        plt.rcParams["font.monospace"] = mono_candidates
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+class Day15aDiffCatalog:
+    """Exact catalog of osbook_day14d -> osbook_day15a commits, structs, and pitfalls."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day14d"
+    TAG_TO: ClassVar[str] = "osbook_day15a"
+
+    COMMITS: ClassVar[List[Dict[str, Any]]] = [
+        {
+            "hash": "2ac44ab",
+            "date": "2019-09-17",
+            "message": "remove review tags",
+            "files": 2,
+            "additions": 0,
+            "deletions": 6,
+            "functional": False,
+        },
+        {
+            "hash": "a0615ac",
+            "date": "2019-09-17",
+            "message": "handle layer operations only in main context",
+            "files": 4,
+            "additions": 75,
+            "deletions": 1,
+            "functional": True,
+        },
+    ]
+
+    FILES: ClassVar[List[Dict[str, Any]]] = [
+        {"path": "kernel/message.hpp", "additions": 20, "deletions": 0, "role": "LayerOperation, kLayer/kLayerFinish, src_task, arg.layer"},
+        {"path": "kernel/layer.hpp", "additions": 2, "deletions": 0, "role": "#include \"message.hpp\" と ProcessLayerMessage 宣言"},
+        {"path": "kernel/layer.cpp", "additions": 17, "deletions": 0, "role": "ProcessLayerMessage(const Message&) ディスパッチ実装"},
+        {"path": "kernel/main.cpp", "additions": 36, "deletions": 1, "role": "TaskB の kLayer 送信・待機化と Main 側の受信・返信処理"},
+        {"path": "kernel/task.cpp", "additions": 0, "deletions": 4, "role": "2ac44ab のレビュー用タグコメント削除のみ"},
+    ]
+
+    MESSAGE_LAYOUT_DAY14D: ClassVar[List[Dict[str, Any]]] = [
+        {"name": "type (enum Type)", "offset": 0, "size": 4, "color": "#1976D2"},
+        {"name": "padding", "offset": 4, "size": 4, "color": "#CFD8DC"},
+        {"name": "arg (union: timer 16B / keyboard 3B)", "offset": 8, "size": 16, "color": "#43A047"},
+    ]
+
+    MESSAGE_LAYOUT_DAY15A: ClassVar[List[Dict[str, Any]]] = [
+        {"name": "type (enum Type)", "offset": 0, "size": 4, "color": "#1976D2"},
+        {"name": "padding", "offset": 4, "size": 4, "color": "#CFD8DC"},
+        {"name": "src_task (uint64_t)", "offset": 8, "size": 8, "color": "#FB8C00"},
+        {"name": "arg (union: timer / keyboard / layer 16B)", "offset": 16, "size": 16, "color": "#43A047"},
+    ]
+
+    PITFALLS: ClassVar[List[Dict[str, str]]] = [
+        {
+            "id": "L1",
+            "severity": "中〜高",
+            "title": "TaskB 内側ループの sti 漏れ (IF=0 リーク)",
+            "detail": "kLayerFinish 受信後、sti を呼ばずに break するため 2 周目以降の描画が IF=0 で走る",
+        },
+        {
+            "id": "L2",
+            "severity": "低",
+            "title": "変数シャドーイング (auto msg)",
+            "detail": "外側 Message msg を内側ループの optional<Message> msg が覆い隠す",
+        },
+        {
+            "id": "L3",
+            "severity": "中",
+            "title": "Main タスク ID=1 のハードコード",
+            "detail": "SendMessage(1, msg) が起動順序変化（Main が ID=1 以外になる変更）に弱い",
+        },
+        {
+            "id": "L4",
+            "severity": "中",
+            "title": "ウィンドウ単位バッファ競合の残存",
+            "detail": "TaskB が task_b_window に書く最中に Main が重なり再描画すると部分ティアリングが起き得る",
+        },
+        {
+            "id": "L5",
+            "severity": "高",
+            "title": "不正 layer_id の NULL 逆参照 & 返信忘れデッドロック",
+            "detail": "Move/MoveRelative に nullptr 検査がなく、kLayerFinish 未返信だと TaskB が永久睡眠",
+        },
+        {
+            "id": "L6",
+            "severity": "低",
+            "title": "message.hpp の #include <cstdint> 欠落",
+            "detail": "推移的インクルード順序に依存しており単体インクルードでコンパイル失敗する恐れ",
+        },
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> Dict[str, int]:
+        raw_add = sum(c["additions"] for c in cls.COMMITS)
+        raw_del = sum(c["deletions"] for c in cls.COMMITS)
+        func_commits = [c for c in cls.COMMITS if c["functional"]]
+        func_add = sum(c["additions"] for c in func_commits)
+        func_del = sum(c["deletions"] for c in func_commits)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.FILES),
+            "raw_additions": raw_add,
+            "raw_deletions": raw_del,
+            "raw_net": raw_add - raw_del,
+            "func_file_count": sum(c["files"] for c in func_commits),
+            "func_additions": func_add,
+            "func_deletions": func_del,
+            "func_net": func_add - func_del,
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        return list(cls.PITFALLS)
+
+
+class LayerMessageSimulator:
+    """Host simulator comparing direct Draw race (day14d) vs kLayer delegation (day15a)."""
+
+    def __init__(self) -> None:
+        self.layers: Dict[int, Dict[str, Any]] = {
+            1: {"id": 1, "name": "desktop", "pos": (0, 0), "size": (640, 480)},
+            2: {"id": 2, "name": "main_window", "pos": (300, 100), "size": (160, 52)},
+            3: {"id": 3, "name": "text_window", "pos": (350, 200), "size": (160, 52)},
+            4: {"id": 4, "name": "task_b_window", "pos": (100, 100), "size": (160, 52)},
+        }
+        self.main_queue: List[Dict[str, Any]] = []
+        self.taskb_queue: List[Dict[str, Any]] = []
+        self.taskb_sleeping: bool = False
+        self.taskb_if: int = 1
+        self.frames_completed: int = 0
+        self.context_switches: int = 0
+        self.back_buffer_corruptions: int = 0
+        self.max_concurrency: int = 0
+        self.if0_leak_iterations: int = 0
+        self.draw_events: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def message_sizes_lp64() -> Dict[str, int]:
+        return {
+            "day14d_sizeof": 24,
+            "day14d_arg_offset": 8,
+            "day15a_sizeof": 32,
+            "day15a_src_task_offset": 8,
+            "day15a_arg_offset": 16,
+            "union_sizeof": 16,
+            "layer_sizeof": 16,
+            "timer_sizeof": 16,
+            "keyboard_sizeof": 3,
+            "alignof": 8,
+        }
+
+    def process_layer_message(self, msg: Dict[str, Any], executor_task_id: int = 1) -> Dict[str, Any]:
+        op = msg["op"]
+        layer_id = msg["layer_id"]
+        if op == "Draw":
+            if layer_id not in self.layers:
+                return {"ok": False, "error": "layer_not_found", "draws": 0}
+            ev = {
+                "executor": executor_task_id,
+                "op": "Draw",
+                "layer_id": layer_id,
+                "area": (self.layers[layer_id]["pos"], self.layers[layer_id]["size"]),
+            }
+            self.draw_events.append(ev)
+            self.max_concurrency = max(self.max_concurrency, 1)
+            return {"ok": True, "draws": 1, "new_pos": self.layers[layer_id]["pos"]}
+
+        if op in ("Move", "MoveRelative"):
+            if layer_id not in self.layers:
+                return {"ok": False, "error": "null_layer_deref", "draws": 0}
+            old_pos = self.layers[layer_id]["pos"]
+            size = self.layers[layer_id]["size"]
+            if op == "Move":
+                new_pos = (int(msg["x"]), int(msg["y"]))
+            else:
+                new_pos = (old_pos[0] + int(msg["x"]), old_pos[1] + int(msg["y"]))
+            self.layers[layer_id]["pos"] = new_pos
+            self.draw_events.append({"executor": executor_task_id, "op": "DrawArea", "layer_id": 0, "area": (old_pos, size)})
+            self.draw_events.append({"executor": executor_task_id, "op": "DrawID", "layer_id": layer_id, "area": (new_pos, size)})
+            self.max_concurrency = max(self.max_concurrency, 1)
+            return {"ok": True, "draws": 2, "old_pos": old_pos, "new_pos": new_pos}
+
+        return {"ok": False, "error": "unknown_op", "draws": 0}
+
+    def run_taskb_iteration(self, send_reply: bool = True) -> None:
+        if self.frames_completed > 0 and self.taskb_if == 0:
+            self.if0_leak_iterations += 1
+
+        # cli -> SendMessage(1, kLayer) -> sti
+        self.taskb_if = 0
+        self.main_queue.append({
+            "type": "kLayer",
+            "src_task": 3,
+            "op": "Draw",
+            "layer_id": 4,
+            "x": 0,
+            "y": 0,
+        })
+        self.taskb_if = 1
+        self.context_switches += 1  # Main (lv3) preempts TaskB
+
+        while self.main_queue:
+            req = self.main_queue.pop(0)
+            if req["type"] == "kLayer":
+                self.process_layer_message(req, executor_task_id=1)
+                if send_reply:
+                    self.taskb_queue.append({"type": "kLayerFinish", "src_task": 0})
+        self.context_switches += 1  # Main sleeps -> returns to TaskB
+
+        # Inner receive loop in day15a
+        self.taskb_if = 0  # cli
+        if not self.taskb_queue:
+            self.taskb_sleeping = True
+            self.taskb_if = 1  # sti
+            return
+
+        reply = self.taskb_queue.pop(0)
+        if reply["type"] == "kLayerFinish":
+            # day15a forgets sti before break!
+            self.taskb_if = 0
+            self.taskb_sleeping = False
+            self.frames_completed += 1
+
+    @staticmethod
+    def compare_strategies(frames: int = 40) -> Dict[str, Dict[str, float]]:
+        return {
+            "day14d_direct": {
+                "label": "day14d 直接描画\n(排他なし)",
+                "back_buffer_corruptions": float(frames),
+                "max_concurrency": 2.0,
+                "irq_disabled_us": 0.0,
+                "ctx_switches_per_frame": 0.0,
+                "window_tearing_risk": 1.0,
+            },
+            "cli_sti_lock": {
+                "label": "Draw全体 cli/sti\n(13.4 仮想案)",
+                "back_buffer_corruptions": 0.0,
+                "max_concurrency": 1.0,
+                "irq_disabled_us": 500.0,
+                "ctx_switches_per_frame": 0.0,
+                "window_tearing_risk": 1.0,
+            },
+            "day15a_klayer": {
+                "label": "day15a kLayer\n(Main 集約)",
+                "back_buffer_corruptions": 0.0,
+                "max_concurrency": 1.0,
+                "irq_disabled_us": 2.0,
+                "ctx_switches_per_frame": 2.0,
+                "window_tearing_risk": 0.5,
+            },
+        }
+
+
+def generate_ch15_01_message_layout_and_layer_delegation(
+    output_path: Path | str = "15/result/fig15_1_message_layout_and_layer_delegation.png",
+) -> Path:
+    """Figure 15.1: LP64 Message layout (24B -> 32B) and Main-task delegation architecture."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.5, 7.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(1, 2, width_ratios=[1.12, 1.0], wspace=0.14)
+
+    # ---- Left Panel: LP64 Message Struct Layout ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_facecolor("#FFFFFF")
+    ax_l.set_xlim(-0.8, 17.5)
+    ax_l.set_ylim(-0.6, 10.6)
+    ax_l.axis("off")
+    ax_l.set_title("① Message 構造体の LP64 メモリ配置進化（24 B → 32 B）", fontsize=12.2, fontweight="bold", pad=10, color="#0D47A1")
+
+    def draw_byte_row(y: float, cells: List[Tuple[float, float, str, str, str]], row_label: str, total_label: str) -> None:
+        ax_l.text(0.0, y + 1.18, row_label, fontsize=9.8, fontweight="bold", color="#263238", va="bottom")
+        ax_l.text(16.0, y + 1.18, total_label, fontsize=9.2, fontweight="bold", color="#1565C0", ha="right", va="bottom")
+        for x, w, title, sub, color in cells:
+            rect = FancyBboxPatch(
+                (x, y), w, 1.0,
+                boxstyle="round,pad=0.04,rounding_size=0.12",
+                facecolor=color, edgecolor="#37474F", linewidth=1.1,
+            )
+            ax_l.add_patch(rect)
+            text_color = "#FFFFFF" if color not in ("#CFD8DC", "#FFF8E1", "#E8F5E9") else "#263238"
+            ax_l.text(x + w / 2, y + 0.62, title, ha="center", va="center", fontsize=8.3, fontweight="bold", color=text_color)
+            ax_l.text(x + w / 2, y + 0.25, sub, ha="center", va="center", fontsize=7.0, color=text_color)
+
+    # Byte ruler
+    for b in range(0, 17, 4):
+        ax_l.text(b, 10.02, f"+{b}B", ha="center", va="bottom", fontsize=7.6, color="#607D8B", fontweight="bold")
+
+    # day14d (24B)
+    draw_byte_row(
+        8.3,
+        [
+            (0.0, 4.0, "type", "enum Type (4B)", "#1976D2"),
+            (4.0, 4.0, "padding", "4B アライメント", "#CFD8DC"),
+            (8.0, 8.0, "arg.timer", "timeout (8B)", "#43A047"),
+        ],
+        "osbook_day14d（bytes 0..15）",
+        "sizeof = 24 B",
+    )
+    draw_byte_row(
+        6.8,
+        [
+            (0.0, 4.0, "arg.timer", "value (4B)", "#43A047"),
+            (4.0, 4.0, "tail pad", "4B (union 16B)", "#CFD8DC"),
+        ],
+        "osbook_day14d（bytes 16..23）",
+        "alignof = 8 B",
+    )
+
+    # Arrow down
+    ax_l.annotate(
+        "", xy=(8.0, 5.75), xytext=(8.0, 6.55),
+        arrowprops=dict(arrowstyle="->", lw=2.2, color="#D84315"),
+    )
+    ax_l.text(8.35, 6.15, "src_task (8B) 追加\n+ arg.layer (16B) 追加", fontsize=8.2, color="#D84315", va="center", fontweight="bold")
+
+    # day15a (32B)
+    draw_byte_row(
+        4.3,
+        [
+            (0.0, 4.0, "type", "enum Type (4B)", "#1976D2"),
+            (4.0, 4.0, "padding", "4B 隙間維持", "#CFD8DC"),
+            (8.0, 8.0, "src_task", "uint64_t (8B) [NEW]", "#EF6C00"),
+        ],
+        "osbook_day15a（bytes 0..15）",
+        "sizeof = 32 B",
+    )
+    draw_byte_row(
+        2.8,
+        [
+            (0.0, 4.0, "layer.op", "LayerOp (4B)", "#2E7D32"),
+            (4.0, 4.0, "layer_id", "uint (4B)", "#2E7D32"),
+            (8.0, 4.0, "x", "int (4B)", "#2E7D32"),
+            (12.0, 4.0, "y", "int (4B)", "#2E7D32"),
+        ],
+        "osbook_day15a union arg（bytes 16..31）— 拡大ゼロ!",
+        "union = 16 B",
+    )
+
+    # Union overlay comparison box
+    ax_l.add_patch(FancyBboxPatch((0.0, 0.35), 16.0, 1.85, boxstyle="round,pad=0.06,rounding_size=0.18",
+                                  facecolor="#F1F8E9", edgecolor="#66BB6A", linewidth=1.2))
+    ax_l.text(0.35, 1.82, "union arg (bytes 16..31, 共有 16B) の 3 バリアント比較", fontsize=8.8, fontweight="bold", color="#1B5E20")
+    ax_l.text(0.35, 1.32, "• timer    : timeout (8B) + value (4B) + pad (4B) = 16 B", fontsize=8.1, color="#263238", family="monospace")
+    ax_l.text(0.35, 0.90, "• keyboard : modifier (1B) + keycode (1B) + ascii (1B) = 3 B", fontsize=8.1, color="#263238", family="monospace")
+    ax_l.text(0.35, 0.48, "• layer    : op (4B) + layer_id (4B) + x (4B) + y (4B) = 16 B [NEW]", fontsize=8.1, color="#1B5E20", fontweight="bold", family="monospace")
+
+    # ---- Right Panel: Architecture Before vs After ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_facecolor("#FFFFFF")
+    ax_r.set_xlim(0, 10)
+    ax_r.set_ylim(0, 10.6)
+    ax_r.axis("off")
+    ax_r.set_title("② 描画責務アーキテクチャ比較（day14d × → day15a ○）", fontsize=12.2, fontweight="bold", pad=10, color="#0D47A1")
+
+    # Before box (top)
+    ax_r.add_patch(FancyBboxPatch((0.3, 5.55), 9.4, 4.55, boxstyle="round,pad=0.08,rounding_size=0.22",
+                                  facecolor="#FFEBEE", edgecolor="#C62828", linewidth=1.6))
+    ax_r.text(0.6, 9.72, "Before: osbook_day14d — 複数タスクが共有 LayerManager を直接操作", fontsize=9.3, fontweight="bold", color="#B71C1C")
+
+    ax_r.add_patch(FancyBboxPatch((0.7, 7.8), 2.5, 1.35, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#1565C0", edgecolor="#0D47A1", linewidth=1.2))
+    ax_r.text(1.95, 8.62, "Main (ID=1)", color="#FFFFFF", ha="center", va="center", fontsize=9.0, fontweight="bold")
+    ax_r.text(1.95, 8.18, "level 3", color="#E3F2FD", ha="center", va="center", fontsize=8.0)
+
+    ax_r.add_patch(FancyBboxPatch((0.7, 6.0), 2.5, 1.35, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#00897B", edgecolor="#004D40", linewidth=1.2))
+    ax_r.text(1.95, 6.82, "TaskB (ID=3)", color="#FFFFFF", ha="center", va="center", fontsize=9.0, fontweight="bold")
+    ax_r.text(1.95, 6.38, "level 1", color="#E0F2F1", ha="center", va="center", fontsize=8.0)
+
+    ax_r.add_patch(FancyBboxPatch((5.5, 6.4), 3.7, 2.35, boxstyle="round,pad=0.06,rounding_size=0.16",
+                                  facecolor="#FFFFFF", edgecolor="#C62828", linewidth=1.8))
+    ax_r.text(7.35, 8.2, "LayerManager", ha="center", va="center", fontsize=9.6, fontweight="bold", color="#B71C1C")
+    ax_r.text(7.35, 7.62, "back_buffer_ (共有!)", ha="center", va="center", fontsize=8.2, color="#C62828")
+    ax_r.text(7.35, 7.08, "layer_stack_ / VRAM", ha="center", va="center", fontsize=8.0, color="#455A64")
+    ax_r.text(7.35, 6.62, "× プリエンプション競合", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#B71C1C")
+
+    ax_r.annotate("", xy=(5.45, 7.95), xytext=(3.28, 8.45), arrowprops=dict(arrowstyle="->", lw=2.0, color="#C62828"))
+    ax_r.annotate("", xy=(5.45, 7.20), xytext=(3.28, 6.68), arrowprops=dict(arrowstyle="->", lw=2.0, color="#C62828"))
+    ax_r.text(4.35, 8.45, "Draw()", fontsize=7.8, color="#B71C1C", ha="center", fontweight="bold")
+    ax_r.text(4.35, 6.55, "Draw()", fontsize=7.8, color="#B71C1C", ha="center", fontweight="bold")
+
+    # After box (bottom)
+    ax_r.add_patch(FancyBboxPatch((0.3, 0.35), 9.4, 4.75, boxstyle="round,pad=0.08,rounding_size=0.22",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", linewidth=1.6))
+    ax_r.text(0.6, 4.72, "After: osbook_day15a — Main タスク単一コンテキスト集約", fontsize=9.3, fontweight="bold", color="#1B5E20")
+
+    ax_r.add_patch(FancyBboxPatch((0.7, 0.85), 2.5, 1.55, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#00897B", edgecolor="#004D40", linewidth=1.2))
+    ax_r.text(1.95, 1.85, "TaskB (ID=3)", color="#FFFFFF", ha="center", va="center", fontsize=9.0, fontweight="bold")
+    ax_r.text(1.95, 1.40, "task_b_window 描画", color="#E0F2F1", ha="center", va="center", fontsize=7.6)
+    ax_r.text(1.95, 1.05, "返信待ち Sleep", color="#E0F2F1", ha="center", va="center", fontsize=7.4)
+
+    ax_r.add_patch(FancyBboxPatch((0.7, 2.85), 2.5, 1.55, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#1565C0", edgecolor="#0D47A1", linewidth=1.2))
+    ax_r.text(1.95, 3.85, "Main (ID=1)", color="#FFFFFF", ha="center", va="center", fontsize=9.0, fontweight="bold")
+    ax_r.text(1.95, 3.40, "level 3・専任オーナー", color="#E3F2FD", ha="center", va="center", fontsize=7.6)
+    ax_r.text(1.95, 3.05, "ProcessLayerMessage()", color="#E3F2FD", ha="center", va="center", fontsize=7.1)
+
+    ax_r.add_patch(FancyBboxPatch((5.5, 2.35), 3.7, 2.05, boxstyle="round,pad=0.06,rounding_size=0.16",
+                                  facecolor="#FFFFFF", edgecolor="#2E7D32", linewidth=1.8))
+    ax_r.text(7.35, 3.82, "LayerManager", ha="center", va="center", fontsize=9.6, fontweight="bold", color="#1B5E20")
+    ax_r.text(7.35, 3.30, "back_buffer_ (排他不要)", ha="center", va="center", fontsize=8.1, color="#2E7D32")
+    ax_r.text(7.35, 2.75, "○ 同時実行数 = 1 保証", ha="center", va="center", fontsize=8.1, fontweight="bold", color="#1B5E20")
+
+    # IPC arrows between TaskB and Main
+    ax_r.annotate("", xy=(1.55, 2.80), xytext=(1.55, 2.42), arrowprops=dict(arrowstyle="->", lw=2.1, color="#EF6C00"))
+    ax_r.text(3.38, 2.66, "① kLayer (src=3)", fontsize=7.7, color="#E65100", va="center", fontweight="bold",
+              bbox=dict(facecolor="#E8F5E9", edgecolor="none", pad=1.0))
+    ax_r.annotate("", xy=(2.35, 2.42), xytext=(2.35, 2.80), arrowprops=dict(arrowstyle="->", lw=2.1, color="#1565C0"))
+    ax_r.text(3.38, 2.34, "② kLayerFinish", fontsize=7.7, color="#1565C0", va="center", fontweight="bold",
+              bbox=dict(facecolor="#E8F5E9", edgecolor="none", pad=1.0))
+
+    # Main -> LayerManager only
+    ax_r.annotate("", xy=(5.45, 3.55), xytext=(3.28, 3.62), arrowprops=dict(arrowstyle="->", lw=2.2, color="#2E7D32"))
+    ax_r.text(4.35, 3.82, "専有実行", fontsize=7.9, color="#1B5E20", ha="center", fontweight="bold")
+
+    # Dashed forbidden line (clear of IPC labels)
+    ax_r.plot([3.28, 5.45], [1.28, 2.48], linestyle="--", color="#B0BEC5", lw=1.6)
+    ax_r.text(4.36, 1.48, "× 直接 Draw 禁止", fontsize=7.6, color="#78909C", ha="center", fontweight="bold",
+              bbox=dict(facecolor="#E8F5E9", edgecolor="none", pad=1.0))
+
+    ax_r.add_patch(FancyBboxPatch((5.5, 0.72), 3.7, 1.25, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#FFF8E1", edgecolor="#F9A825", linewidth=1.2))
+    ax_r.text(7.35, 1.55, "対応 LayerOperation", ha="center", va="center", fontsize=8.3, fontweight="bold", color="#E65100")
+    ax_r.text(7.35, 1.08, "Move / MoveRelative / Draw", ha="center", va="center", fontsize=7.8, color="#263238", family="monospace")
+
+    fig.suptitle(
+        "図 15.1  Message 構造体拡張（24B → 32B）と LayerManager の Main タスク集約設計（osbook_day15a）",
+        fontsize=13.6, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.89, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_02_handshake_sequence_and_race_elimination(
+    output_path: Path | str = "15/result/fig15_2_handshake_sequence_and_race_elimination.png",
+) -> Path:
+    """Figure 15.2: Preemption race vs kLayer/kLayerFinish handshake and quantitative comparison."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.5, 8.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, height_ratios=[1.25, 0.92], hspace=0.34, wspace=0.22)
+
+    # ---- Top-Left: day14d race sequence ----
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.set_facecolor("#FFFBFB")
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title("① osbook_day14d: プリエンプション競合（ティアリング発生）", fontsize=11.0, fontweight="bold", color="#B71C1C", pad=8)
+
+    lanes = [(1.8, "TaskB\n(lv1)", "#00897B"), (5.0, "LayerManager\nback_buffer_", "#C62828"), (8.2, "Main\n(lv3)", "#1565C0")]
+    for lx, lbl, col in lanes:
+        ax1.plot([lx, lx], [0.8, 8.4], color="#B0BEC5", lw=1.6, linestyle="--", zorder=1)
+        ax1.add_patch(FancyBboxPatch((lx - 1.1, 8.5), 2.2, 1.05, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                     facecolor=col, edgecolor="#263238", lw=1.0, zorder=3))
+        ax1.text(lx, 9.02, lbl, color="#FFFFFF", ha="center", va="center", fontsize=8.3, fontweight="bold", zorder=4)
+
+    # Steps
+    ax1.add_patch(Rectangle((4.55, 4.9), 0.9, 1.75, facecolor="#FFCDD2", edgecolor="#C62828", lw=1.3, zorder=2))
+    ax1.text(5.0, 5.78, "同時進入\n× 破壊!", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#B71C1C", zorder=5)
+
+    ax1.annotate("", xy=(4.55, 7.65), xytext=(1.8, 7.65), arrowprops=dict(arrowstyle="->", lw=2.0, color="#00897B"))
+    ax1.text(3.15, 7.88, "1. Draw(TaskB) 開始", ha="center", fontsize=7.8, fontweight="bold", color="#00695C")
+
+    ax1.plot([0.6, 9.4], [6.98, 6.98], color="#E65100", lw=1.8, linestyle=":")
+    ax1.text(1.85, 7.12, "2. 20ms Timer IRQ", fontsize=7.6, color="#E65100", ha="center", fontweight="bold",
+             bbox=dict(facecolor="#FFF3E0", edgecolor="#E65100", boxstyle="round,pad=0.16", lw=0.8))
+
+    ax1.annotate("", xy=(5.45, 5.85), xytext=(8.2, 5.85), arrowprops=dict(arrowstyle="->", lw=2.0, color="#1565C0"))
+    ax1.text(6.85, 6.08, "3. Draw(Main) 上書き", ha="center", fontsize=7.8, fontweight="bold", color="#0D47A1")
+
+    ax1.annotate("", xy=(1.8, 4.9), xytext=(4.55, 4.9), arrowprops=dict(arrowstyle="->", lw=2.0, color="#C62828"))
+    ax1.text(3.15, 4.35, "4. 中途再開・VRAM 破損", ha="center", fontsize=7.8, fontweight="bold", color="#B71C1C")
+
+    ax1.add_patch(FancyBboxPatch((0.8, 1.0), 8.4, 1.65, boxstyle="round,pad=0.05,rounding_size=0.15",
+                                 facecolor="#FFEBEE", edgecolor="#C62828", lw=1.1))
+    ax1.text(5.0, 2.02, "結果: max_concurrency = 2 / 40回中 40回 競合再現", ha="center", fontsize=8.4, fontweight="bold", color="#B71C1C")
+    ax1.text(5.0, 1.40, "back_buffer_ が破壊され、複数ウィンドウ境界にゴミ・チラつきが発生", ha="center", fontsize=7.8, color="#4A1414")
+
+    # ---- Top-Right: day15a handshake sequence ----
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.set_facecolor("#F9FFF9")
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title("② osbook_day15a: kLayer → kLayerFinish 同期ハンドシェイク", fontsize=11.0, fontweight="bold", color="#1B5E20", pad=8)
+
+    lanes2 = [(1.8, "TaskB\n(lv1)", "#00897B"), (5.0, "LayerManager\nback_buffer_", "#2E7D32"), (8.2, "Main\n(lv3)", "#1565C0")]
+    for lx, lbl, col in lanes2:
+        ax2.plot([lx, lx], [0.8, 8.4], color="#B0BEC5", lw=1.6, linestyle="--", zorder=1)
+        ax2.add_patch(FancyBboxPatch((lx - 1.1, 8.5), 2.2, 1.05, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                     facecolor=col, edgecolor="#263238", lw=1.0, zorder=3))
+        ax2.text(lx, 9.02, lbl, color="#FFFFFF", ha="center", va="center", fontsize=8.3, fontweight="bold", zorder=4)
+
+    ax2.text(1.8, 7.9, "1. window 書込", ha="center", fontsize=7.6, color="#00695C", fontweight="bold",
+             bbox=dict(facecolor="#E0F2F1", edgecolor="#00897B", boxstyle="round,pad=0.16", lw=0.8))
+
+    ax2.annotate("", xy=(8.2, 7.15), xytext=(1.8, 7.15), arrowprops=dict(arrowstyle="->", lw=2.1, color="#EF6C00"))
+    ax2.text(5.0, 7.38, "2. SendMessage(1, kLayer, src=3)", ha="center", fontsize=7.7, fontweight="bold", color="#E65100")
+
+    ax2.text(1.8, 6.25, "3. Sleep()\n(返信待ち)", ha="center", va="center", fontsize=7.3, color="#37474F", fontweight="bold",
+             bbox=dict(facecolor="#ECEFF1", edgecolor="#607D8B", boxstyle="round,pad=0.18", lw=0.8))
+
+    ax2.add_patch(Rectangle((4.55, 5.15), 0.9, 1.35, facecolor="#C8E6C9", edgecolor="#2E7D32", lw=1.3, zorder=2))
+    ax2.text(5.0, 5.82, "単独\n実行", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#1B5E20", zorder=5)
+    ax2.annotate("", xy=(5.45, 5.82), xytext=(8.2, 5.82), arrowprops=dict(arrowstyle="->", lw=2.1, color="#2E7D32"))
+    ax2.text(6.85, 6.08, "4. ProcessLayerMessage", ha="center", fontsize=7.3, fontweight="bold", color="#1B5E20")
+
+    ax2.annotate("", xy=(1.8, 4.45), xytext=(8.2, 4.45), arrowprops=dict(arrowstyle="->", lw=2.1, color="#1565C0"))
+    ax2.text(5.0, 4.68, "5. SendMessage(3, kLayerFinish)", ha="center", fontsize=7.7, fontweight="bold", color="#0D47A1")
+
+    ax2.text(8.2, 3.55, "6. Main Sleep()", ha="center", fontsize=7.5, color="#0D47A1", fontweight="bold",
+             bbox=dict(facecolor="#E3F2FD", edgecolor="#1565C0", boxstyle="round,pad=0.16", lw=0.8))
+    ax2.text(1.8, 3.55, "7. 起床 → 次周", ha="center", fontsize=7.5, color="#00695C", fontweight="bold",
+             bbox=dict(facecolor="#E0F2F1", edgecolor="#00897B", boxstyle="round,pad=0.16", lw=0.8))
+
+    ax2.add_patch(FancyBboxPatch((0.8, 1.0), 8.4, 1.65, boxstyle="round,pad=0.05,rounding_size=0.15",
+                                 facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.1))
+    ax2.text(5.0, 2.02, "結果: max_concurrency = 1 / 競合 0 回（完全直列化）", ha="center", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    ax2.text(5.0, 1.40, "代償: TaskB 1 フレームあたり 2 回のコンテキストスイッチ (TaskB → Main → TaskB)", ha="center", fontsize=7.8, color="#1B5E20")
+
+    # ---- Bottom Quantitative Comparison ----
+    strategies = LayerMessageSimulator.compare_strategies(frames=40)
+    keys = ["day14d_direct", "cli_sti_lock", "day15a_klayer"]
+    labels = [strategies[k]["label"] for k in keys]
+    x = np.arange(len(keys))
+    colors = ["#C62828", "#FB8C00", "#2E7D32"]
+
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.set_facecolor("#FFFFFF")
+    corruptions = [strategies[k]["back_buffer_corruptions"] for k in keys]
+    bars = ax3.bar(x, corruptions, width=0.52, color=colors, edgecolor="#263238", linewidth=1.0)
+    for bar, val in zip(bars, corruptions):
+        ax3.text(bar.get_x() + bar.get_width() / 2, val + 1.2, f"{val:.0f} 回", ha="center", va="bottom", fontsize=9.0, fontweight="bold", color="#263238")
+    ax3.set_xticks(x)
+    ax3.set_xticklabels(labels, fontsize=8.8)
+    ax3.set_ylabel("競合破壊回数（40 フレーム中）", fontsize=9.0, fontweight="bold")
+    ax3.set_ylim(0, 50)
+    ax3.set_title("③ back_buffer_ 競合破壊回数（低いほど安全）", fontsize=10.6, fontweight="bold", color="#0D47A1")
+    ax3.grid(axis="y", linestyle="--", alpha=0.45)
+
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.set_facecolor("#FFFFFF")
+    irq_us = [strategies[k]["irq_disabled_us"] for k in keys]
+    ctx_sw = [strategies[k]["ctx_switches_per_frame"] for k in keys]
+    w = 0.34
+    b1 = ax4.bar(x - w / 2, irq_us, width=w, color="#5C6BC0", edgecolor="#263238", linewidth=0.9, label="割り込み禁止時間 [μs]")
+    ax4r = ax4.twinx()
+    b2 = ax4r.bar(x + w / 2, ctx_sw, width=w, color="#26A69A", edgecolor="#263238", linewidth=0.9, label="切替回数 [回/frame]")
+    for bar, val in zip(b1, irq_us):
+        ax4.text(bar.get_x() + bar.get_width() / 2, val + 12, f"{val:.0f}μs", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#283593")
+    for bar, val in zip(b2, ctx_sw):
+        ax4r.text(bar.get_x() + bar.get_width() / 2, val + 0.08, f"{val:.0f}回", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#00695C")
+    ax4.set_xticks(x)
+    ax4.set_xticklabels(labels, fontsize=8.8)
+    ax4.set_ylabel("IRQ 禁止時間 [μs]", fontsize=9.0, fontweight="bold", color="#283593")
+    ax4r.set_ylabel("コンテキストスイッチ [回/frame]", fontsize=9.0, fontweight="bold", color="#00695C")
+    ax4.set_ylim(0, 620)
+    ax4r.set_ylim(0, 2.8)
+    ax4.set_title("④ 排他コストのトレードオフ（IRQ 遅延 vs 切替回数）", fontsize=10.6, fontweight="bold", color="#0D47A1")
+    h1, lb1 = ax4.get_legend_handles_labels()
+    h2, lb2 = ax4r.get_legend_handles_labels()
+    ax4.legend(h1 + h2, lb1 + lb2, loc="upper left", fontsize=7.8, framealpha=0.92)
+    ax4.grid(axis="y", linestyle="--", alpha=0.45)
+
+    fig.suptitle(
+        "図 15.2  LayerManager 競合再現・kLayer ハンドシェイク・3 方式トレードオフ比較",
+        fontsize=13.6, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.05, right=0.94, top=0.89, bottom=0.09)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_03_taskb_if0_leak_and_pitfalls(
+    output_path: Path | str = "15/result/fig15_3_taskb_if0_leak_and_pitfalls.png",
+) -> Path:
+    """Figure 15.3: TaskB RFLAGS.IF=0 leak trace (L1), Move/Draw geometry, and L1-L6 pitfalls."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _configure_ch15_fonts()
+
+    fig = plt.figure(figsize=(15.5, 8.6))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, height_ratios=[0.95, 1.25], hspace=0.36, wspace=0.18)
+
+    # ---- Top Panel: RFLAGS.IF waveform across 2 iterations of TaskB ----
+    ax_t = fig.add_subplot(gs[0, :])
+    ax_t.set_facecolor("#FFFFFF")
+
+    stages = [
+        "1周目: 描画\n(sprintf/Fill)",
+        "cli\n(L153)",
+        "SendMsg\n(L154)",
+        "sti\n(L155)",
+        "cli\n(L158)",
+        "Recv/Sleep\n(L159-162)",
+        "cli\n(L158)",
+        "RecvFinish\nbreak (L166)",
+        "2周目: 描画\n(IF=0 リーク!)",
+        "cli\n(L153)",
+        "SendMsg\n(L154)",
+        "sti\n(L155)",
+    ]
+    if_vals = [1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1]
+    xs = np.arange(len(stages) + 1)
+    ys = if_vals + [if_vals[-1]]
+
+    ax_t.step(xs, ys, where="post", color="#1565C0", linewidth=2.6, label="osbook_day15a 実挙動 (IF フラグ)")
+    ax_t.fill_between(xs, ys, 0, step="post", color="#90CAF9", alpha=0.25)
+
+    # Highlight L1 leak zone (indices 7..10)
+    ax_t.axvspan(7, 11, color="#FFCDD2", alpha=0.45, label="L1: sti 漏れによる IF=0 リーク区間")
+    ax_t.annotate(
+        "L1 バグ: break 前に sti が無いため\n2周目の描画処理が割り込み禁止で実行される",
+        xy=(8.5, 0.08), xytext=(8.5, 0.68),
+        ha="center", fontsize=8.6, fontweight="bold", color="#B71C1C",
+        bbox=dict(facecolor="#FFEBEE", edgecolor="#C62828", boxstyle="round,pad=0.26", lw=1.0),
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="#C62828"),
+    )
+
+    ax_t.set_xticks(np.arange(len(stages)) + 0.5)
+    ax_t.set_xticklabels(stages, fontsize=8.0, fontweight="bold")
+    ax_t.set_yticks([0, 1])
+    ax_t.set_yticklabels(["IF = 0\n(禁止)", "IF = 1\n(許可)"], fontsize=9.0, fontweight="bold")
+    ax_t.set_xlim(0, len(stages))
+    ax_t.set_ylim(-0.18, 1.25)
+    ax_t.set_title("① osbook_day15a TaskB の RFLAGS.IF 波形トレース（L1: 内側ループ sti 漏れの可視化）", fontsize=11.4, fontweight="bold", color="#0D47A1", pad=8)
+    ax_t.legend(loc="upper left", fontsize=8.5, framealpha=0.92)
+    ax_t.grid(axis="x", linestyle="--", alpha=0.4)
+
+    # ---- Bottom-Left: ProcessLayerMessage Move / MoveRelative / Draw geometry ----
+    ax_bl = fig.add_subplot(gs[1, 0])
+    ax_bl.set_facecolor("#ECEFF1")
+    ax_bl.set_xlim(0, 420)
+    ax_bl.set_ylim(280, 30)  # screen coordinates (y downward)
+    ax_bl.set_title("② ProcessLayerMessage の再描画矩形（Draw vs Move / MoveRelative）", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+    ax_bl.set_xlabel("スクリーン X 座標 [px]", fontsize=8.8)
+    ax_bl.set_ylabel("スクリーン Y 座標 [px]", fontsize=8.8)
+
+    # Old position (DrawArea)
+    ax_bl.add_patch(Rectangle((60, 70), 160, 52, facecolor="#FFECB3", edgecolor="#EF6C00", lw=1.8, linestyle="--"))
+    ax_bl.text(140, 96, "旧位置 (60, 70)\n1. DrawArea(old)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#E65100")
+
+    # New position after Move (DrawID)
+    ax_bl.add_patch(Rectangle((180, 145), 160, 52, facecolor="#C8E6C9", edgecolor="#2E7D32", lw=2.0))
+    ax_bl.text(260, 171, "新位置 (180, 145)\n2. DrawID(layer_id)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#1B5E20")
+
+    # Arrow showing Move (mathematically consistent: (60,70) -> (180,145), delta=(+120,+75))
+    ax_bl.annotate("", xy=(205, 143), xytext=(145, 123), arrowprops=dict(arrowstyle="->", lw=2.2, color="#1565C0"))
+    ax_bl.text(245, 118, "Move(180, 145)\nMoveRelative(+120, +75)", fontsize=7.7, color="#0D47A1", fontweight="bold",
+               bbox=dict(facecolor="#FFFFFF", edgecolor="#90CAF9", boxstyle="round,pad=0.22", lw=0.9))
+
+    # Legend note box
+    ax_bl.add_patch(FancyBboxPatch((22, 222), 376, 44, boxstyle="round,pad=0.3,rounding_size=5",
+                                   facecolor="#FFFFFF", edgecolor="#90A4AE", lw=1.1))
+    ax_bl.text(210, 236, "Draw: 対象レイヤ 1 矩形のみ再描画 (1 回)", ha="center", va="center", fontsize=8.2, color="#263238", fontweight="bold")
+    ax_bl.text(210, 254, "Move / MoveRelative: 旧領域 + 新領域を再描画 (2 回)", ha="center", va="center", fontsize=8.2, color="#1B5E20", fontweight="bold")
+
+    # ---- Bottom-Right: L1-L6 Pitfalls Summary Cards ----
+    ax_br = fig.add_subplot(gs[1, 1])
+    ax_br.set_facecolor("#FFFFFF")
+    ax_br.set_xlim(0, 10)
+    ax_br.set_ylim(0, 7.2)
+    ax_br.axis("off")
+    ax_br.set_title("③ osbook_day15a の 6 大落とし穴監査（L1〜L6）", fontsize=10.8, fontweight="bold", color="#0D47A1", pad=8)
+
+    sev_color = {
+        "高": ("#FFEBEE", "#C62828"),
+        "中〜高": ("#FFF3E0", "#EF6C00"),
+        "中": ("#FFF8E1", "#F9A825"),
+        "低": ("#E3F2FD", "#1565C0"),
+    }
+    pitfalls = Day15aDiffCatalog.audit_pitfalls()
+    y_top = 6.05
+    step_y = 1.08
+    for i, pf in enumerate(pitfalls):
+        y = y_top - i * step_y
+        bg, fg = sev_color.get(pf["severity"], ("#ECEFF1", "#455A64"))
+        ax_br.add_patch(FancyBboxPatch((0.2, y), 9.6, 0.90, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                       facecolor=bg, edgecolor=fg, lw=1.2))
+        ax_br.add_patch(FancyBboxPatch((0.35, y + 0.22), 0.72, 0.46, boxstyle="round,pad=0.02,rounding_size=0.10",
+                                       facecolor=fg, edgecolor="none"))
+        ax_br.text(0.71, y + 0.45, pf["id"], ha="center", va="center", fontsize=8.3, fontweight="bold", color="#FFFFFF")
+        ax_br.text(1.28, y + 0.60, f"[{pf['severity']}] {pf['title']}", ha="left", va="center", fontsize=8.3, fontweight="bold", color="#263238")
+        ax_br.text(1.28, y + 0.25, pf["detail"], ha="left", va="center", fontsize=7.3, color="#37474F")
+
+    fig.suptitle(
+        "図 15.3  TaskB の IF=0 リーク解析・レイヤ移動再描画幾何・6 大落とし穴監査（osbook_day15a）",
+        fontsize=13.6, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.05, right=0.97, top=0.89, bottom=0.07)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

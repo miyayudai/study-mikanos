@@ -355,6 +355,10 @@ add_test(NAME test_ch14_idle_task COMMAND ch14_idle_task)
 add_executable(ch14_os_chapter14_exercises src/ch14/os_chapter14_exercises.cpp)
 add_test(NAME test_ch14_os_chapter14_exercises COMMAND ch14_os_chapter14_exercises --test)
 
+# Chapter 15
+add_executable(ch15_layer_message src/ch15/os_chapter15_layer_message.cpp)
+add_test(NAME test_ch15_layer_message COMMAND ch15_layer_message)
+
 
 
 
