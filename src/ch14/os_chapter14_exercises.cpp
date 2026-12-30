@@ -102,7 +102,7 @@ constexpr int kCounterBoxPixels = 80 * 16;                        // 1,280
 constexpr int kConsoleScrollPixels = 800 * 320;                   // 256,000
 
 static_assert(static_cast<int>(ErrorCode::kNoSuchTask) == 22);
-static_assert(sizeof(Message) == 24);
+static_assert(sizeof(Message) == 32);  // 4B type + 4B pad + 8B src_task + 16B arg (LP64)
 static_assert(sizeof(TaskContext) == 704);
 static_assert(sizeof(TaskContext) % 16 == 0);
 static_assert(kWindowPixels == 8320);
@@ -812,6 +812,7 @@ void VerifySection14_5() {
       }
       if (slot == 40) {
         m.Wakeup(main_ref);
+        m.SwitchTask(false);
         m.Wakeup(tb);
         m.Sleep(main_ref);
         continue;
