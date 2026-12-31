@@ -384,6 +384,9 @@ add_test(NAME test_ch16_clear_command COMMAND ch16_clear_command)
 add_executable(ch16_lspci_command src/ch16/os_chapter16_lspci_command.cpp)
 add_test(NAME test_ch16_lspci_command COMMAND ch16_lspci_command)
 
+add_executable(ch16_command_history src/ch16/os_chapter16_command_history.cpp)
+add_test(NAME test_ch16_command_history COMMAND ch16_command_history)
+
 
 
 

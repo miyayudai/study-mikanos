@@ -855,6 +855,11 @@ from common.os_sim import (
     generate_ch16_10_pci_make_address_and_lspci_format,
     generate_ch16_11_lspci_terminal_output_and_scroll,
     generate_ch16_12_day16d_commits_and_pitfalls,
+    Day16eDiffCatalog,
+    TerminalHistorySimulator,
+    generate_ch16_13_history_deque_and_keycodes,
+    generate_ch16_14_history_navigation_and_draw_area,
+    generate_ch16_15_day16e_commits_and_pitfalls,
 )
 
 __all__ = [
@@ -1712,4 +1717,9 @@ __all__ = [
     "generate_ch16_10_pci_make_address_and_lspci_format",
     "generate_ch16_11_lspci_terminal_output_and_scroll",
     "generate_ch16_12_day16d_commits_and_pitfalls",
+    "Day16eDiffCatalog",
+    "TerminalHistorySimulator",
+    "generate_ch16_13_history_deque_and_keycodes",
+    "generate_ch16_14_history_navigation_and_draw_area",
+    "generate_ch16_15_day16e_commits_and_pitfalls",
 ]

@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 16.4 lspciコマンド (`osbook_day16d`) (`16/16.4_Implementing_lspci_Command.ipynb`) (Issue #122)
+- **直前完了タスク**: 16.5 コマンド履歴 (`osbook_day16e`) (`16/16.5_Command_History_with_Up_Down_Keys.ipynb`) (Issue #123)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -36,7 +36,7 @@
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
-| **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 進行中 (4/7) |
+| **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 進行中 (5/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **121 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **122 / 228 ユニット完了** |
 
 ---
 
@@ -331,8 +331,8 @@
   - `osbook_day16b` → `osbook_day16c` 全2コミット（`8f31848` `-8`, `240c745` `+6`）・`kernel/terminal.cpp` 1ファイル net `+6/-8` (`197→195`行)、`FillRectangle(*window_->InnerWriter(), {4, 4}, {8*kColumns, 16*kRows}, {0, 0, 0}); cursor_.y = 0;`、`InnerSize (488×248 = 121,024 px)` の厳密4分割（`115,200` 消去 + `4,356` 黒余白 + `735` 暗枠 + `733` 未描画端）、6大落とし穴 `C1`〜`C6`（`cursor_.x=0` 暗黙依存/余剰引数・先頭空白/破壊的消去と転送帯域 `450 KiB`+`472.75 KiB`/`cursor_visible_` 位相/`C5 Writer()` 混同によるタイトルバー `8,160 px`・閉じるボタン `126 px`・未消去 `12,384 px` (`11,520`下+`864`右)/`strcmp` 線形コスト $\mathcal{O}(K)$）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・3/3 パス）・Python・300 DPI 図版3枚（`fig16_7`〜`fig16_9` 視覚検収済・フォント警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch16_clear_command.py` 5/5 警告ゼロ・Ch16 15/15・全体 `919/919` パス）で完了
 - [x] **16.4 lspciコマンド (`osbook_day16d`)** (`16/16.4_Implementing_lspci_Command.ipynb`) (Issue #122)
   - `osbook_day16c` → `osbook_day16d` 全2コミット（`ab7ee99` `+12/-2`, `c68deff` `+5/-4`）・`kernel/terminal.cpp` 1ファイル net `+13/-2`（raw `+17/-6`, `195→206`行）、`pci::MakeAddress()` 32-bit ビット符号化と `CONFIG_ADDRESS (0x0cf8)`/`CONFIG_DATA (0x0cfc)` 実時間読取、`pci::ClassCode` (3 B) / `pci::Device` (7 B, `alignof=1`, `vendor_id` 未保持) / `devices[32]` (224 B)、出力書式比較（`ab7ee99` 33文字/34B vs `c68deff` 41文字/42B・最悪43文字/44B/64B・余裕20B）、6大落とし穴 `P1`〜`P6`（`P1` 非原子ペア競合と `IF=0` リークの皮肉・`P2` `sprintf` 境界・`P3` `<cstdio>` 欠落・`P4` 3引数呼出・`P5` `InitializePCI()` `%08x` LE 逆転 `0x0030030c`・`P6` 60×15 表示上限14台/32台上限 `kFull`/`2N` カーソル描画）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・4/4 パス）・Python・300 DPI 図版3枚（`fig16_10`〜`fig16_12` 視覚検収済・フォント警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch16_lspci_command.py` 5/5・Ch16 20/20・全体 `924/924` パス）で完了
-- [ ] **16.5 コマンド履歴 (`osbook_day16e`)** (`16/16.5_Command_History_with_Up_Down_Keys.ipynb`)
-  - `std::deque` を用いた上下矢印キーによるコマンドヒストリ呼び出し
+- [x] **16.5 コマンド履歴 (`osbook_day16e`)** (`16/16.5_Command_History_with_Up_Down_Keys.ipynb`) (Issue #123)
+  - `osbook_day16d` → `osbook_day16e` 全3コミット（`cfdeb11` `0/-2`, `1dfc4f3` `+51/0`, `ab695ed` `+1/-1`）・2ファイル net `+51/-2`（raw `+52/-3`、`terminal.hpp` `42→48`行 / `terminal.cpp` `206→249`行）、`cmd_history_` (`std::deque<std::array<char, 128>>`, `resize(8)` = `1,024 B`, 先頭挿入・末尾削除・添字参照すべて $\mathcal{O}(1)$ vs `vector` シフト `896 B`)、`cmd_history_index_{-1}`、USB HID `0x52`(Up→`+1`)/`0x51`(Down→`-1`, `ascii==0`)、`draw_area={{16,28+16y},{472,16}}` (`7,552 px`, `Enter` `121,024 px` 比 `1/16.03`, `'>'` 保護)、実バグ `H1`（`1dfc4f3` `linebuf_index_=0;` 先行代入で0件保存 → `ab695ed` 1行移動復旧）＋6大落とし穴 `H1`〜`H6`（`H2` `int`/`size_t` 符号混在/`H3` 空8枠と重複・再実行重複/`H4` 過大再描画・`cursor_.x` 上限未検査/`H5` `strcpy` 境界非検査と NUL 後残留バイト/`H6` 編集中入力喪失・未対応修飾キー再描画）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・5/5 パス）・Python・300 DPI 図版3枚（`fig16_13`〜`fig16_15` 視覚検収済・フォント警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch16_command_history.py` 5/5・Ch16 25/25・全体 `929/929` パス）で完了
 - [ ] **16.6 省電力化 (`osbook_day16f`)** (`16/16.6_Power_Saving_when_Inactive.ipynb`)
   - 非アクティブウィンドウのカーソル点滅タイマ停止による省電力・省リソース化
 - [ ] **第16章 演習問題** (`16/16_Exercises.ipynb`)

@@ -68035,3 +68035,806 @@ def generate_ch16_12_day16d_commits_and_pitfalls(output_path: Path | str) -> Pat
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+class Day16eDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day16d -> osbook_day16e."""
+
+    TAG_FROM = "osbook_day16d"
+    TAG_TO = "osbook_day16e"
+    UNIQUE_FILES = ["kernel/terminal.cpp", "kernel/terminal.hpp"]
+    COMMITS = [
+        {
+            "hash": "cfdeb11",
+            "date": "2019-09-29",
+            "title": "remove review tags",
+            "files": 1,
+            "add": 0,
+            "del": 2,
+            "note": "kernel/terminal.cpp から lspci のレビュー用範囲タグ 2 行を削除",
+        },
+        {
+            "hash": "1dfc4f3",
+            "date": "2019-10-01",
+            "title": "implement command history",
+            "files": 2,
+            "add": 51,
+            "del": 0,
+            "note": "cmd_history_ (deque<array<char,128>>), resize(8), HistoryUpDown() を実装（H1 バグ混入）",
+        },
+        {
+            "hash": "ab695ed",
+            "date": "2019-10-27",
+            "title": "fix bug of command history",
+            "files": 1,
+            "add": 1,
+            "del": 1,
+            "note": "linebuf_index_ = 0; を if (linebuf_index_ > 0) の後ろへ移動し H1 バグを根治",
+        },
+    ]
+
+    TERMINAL_CPP_LINES = [
+        ("day16a", 146, "InputKey / Scroll1"),
+        ("day16b", 197, "+ExecuteLine / echo"),
+        ("day16c", 195, "+clear / -8 tags"),
+        ("day16d", 206, "+lspci / +pci.hpp"),
+        ("day16e", 249, "+cmd_history_ / Up/Down"),
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        raw_add = sum(int(c["add"]) for c in cls.COMMITS)
+        raw_del = sum(int(c["del"]) for c in cls.COMMITS)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.UNIQUE_FILES),
+            "net_additions": 51,
+            "net_deletions": 2,
+            "net_delta": 49,
+            "raw_commit_additions": raw_add,
+            "raw_commit_deletions": raw_del,
+            "terminal_hpp_before": 42,
+            "terminal_hpp_after": 48,
+            "terminal_cpp_before": 206,
+            "terminal_cpp_after": 249,
+        }
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "H1",
+                "severity": "高",
+                "title": "linebuf_index_=0 先行代入バグ (修正済)",
+                "file": "1dfc4f3 → ab695ed",
+                "detail": "if (linebuf_index_ > 0) の直前で 0 を代入し条件が常に偽。履歴が 1 件も保存されなかった（26 日後に修正）",
+                "fix": "保存判定ブロックの後へ linebuf_index_ = 0; を移動",
+            },
+            {
+                "id": "H2",
+                "severity": "中",
+                "title": "int と size_t の符号混在比較",
+                "file": "kernel/terminal.cpp:180",
+                "detail": "cmd_history_index_ + 1 < cmd_history_.size() は -Wsign-compare 対象。idx=-2 等では unsigned 折返しで偽になる",
+                "fix": "static_cast<int>(cmd_history_.size()) と比較する",
+            },
+            {
+                "id": "H3",
+                "severity": "中",
+                "title": "空スロット 8 個と重複コマンド保存",
+                "file": "kernel/terminal.cpp:24,54-57",
+                "detail": "resize(8) が空配列を 8 個用意するため Up で空行まで辿る。また同じコマンドを連続実行・再実行しても重複格納",
+                "fix": "実サイズを 0 から増やし上限超過時のみ pop_back()＋重複抑止",
+            },
+            {
+                "id": "H4",
+                "severity": "中",
+                "title": "過大 draw_area と cursor_.x 上限未検査",
+                "file": "kernel/terminal.cpp:187,199",
+                "detail": "毎回 472×16 = 7,552 px を黒塗り再描画。kLineMax(128) > kColumns-1(59) でも cursor_.x = len+1 を無検証代入",
+                "fix": "旧/新の長い方だけ再描画し cursor_.x を kColumns-1 で制限",
+            },
+            {
+                "id": "H5",
+                "severity": "中",
+                "title": "strcpy 境界非検査と NUL 後の残留バイト",
+                "file": "kernel/terminal.cpp:56,116,195",
+                "detail": "array<char,128> に前回長文や strchr 分割の '\\0' 以降が残留。NUL が欠落すると strcpy がバッファ溢れを起こす",
+                "fix": "保存時にゼロ初期化または memchr/memcpy で上限 kLineMax-1 保護",
+            },
+            {
+                "id": "H6",
+                "severity": "低",
+                "title": "編集中入力の消失と未対応修飾キー再描画",
+                "file": "kernel/terminal.cpp:90-94,195",
+                "detail": "入力途中 'ech' で Up→Down すると編集中文字列が消滅。Shift/Ctrl 単体キーでも cursor 再描画が毎回走る",
+                "fix": "cmd_history_index_==-1 離脱時に draft 退避し不要描画を省略",
+            },
+        ]
+
+
+class TerminalHistorySimulator:
+    """Faithful Python model of MikanOS osbook_day16e command history."""
+
+    K_ROWS = 15
+    K_COLS = 60
+    K_LINE_MAX = 128
+    K_HISTORY_SIZE = 8
+    TOP_LEFT_MARGIN = (4, 24)
+    KEY_DOWN_ARROW = 0x51
+    KEY_UP_ARROW = 0x52
+
+    def __init__(self, buggy_1dfc4f3_order: bool = False) -> None:
+        self.buggy_1dfc4f3_order = buggy_1dfc4f3_order
+        self.screen_grid: list[list[str]] = [[" "] * self.K_COLS for _ in range(self.K_ROWS)]
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.linebuf: list[str] = ["\0"] * self.K_LINE_MAX
+        self.linebuf_index = 0
+        self.cmd_history: deque[str] = deque([""] * self.K_HISTORY_SIZE, maxlen=None)
+        self.cmd_history_raw: deque[list[str]] = deque(
+            [["\0"] * self.K_LINE_MAX for _ in range(self.K_HISTORY_SIZE)], maxlen=None
+        )
+        self.cmd_history_index = -1
+        self.scroll_count = 0
+        self.draw_cursor_calls = 0
+        self.fill_rect_calls = 0
+        self.write_string_calls = 0
+        self.history_saves = 0
+        self.last_draw_area: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self.print_str(">")
+        self.reset_stats()
+
+    def calc_cursor_pos(self, cx: int | None = None, cy: int | None = None) -> tuple[int, int]:
+        x = self.cursor_x if cx is None else cx
+        y = self.cursor_y if cy is None else cy
+        return (self.TOP_LEFT_MARGIN[0] + 4 + 8 * x, self.TOP_LEFT_MARGIN[1] + 4 + 16 * y)
+
+    def reset_stats(self) -> None:
+        self.scroll_count = 0
+        self.draw_cursor_calls = 0
+        self.fill_rect_calls = 0
+        self.write_string_calls = 0
+        self.history_saves = 0
+
+    def _draw_cursor(self, visible: bool) -> None:
+        _ = visible
+        self.draw_cursor_calls += 1
+        self.fill_rect_calls += 1
+
+    def _scroll1(self) -> None:
+        self.screen_grid = self.screen_grid[1:] + [[" "] * self.K_COLS]
+        self.fill_rect_calls += 1
+        self.scroll_count += 1
+
+    def _newline(self) -> None:
+        self.cursor_x = 0
+        if self.cursor_y < self.K_ROWS - 1:
+            self.cursor_y += 1
+        else:
+            self._scroll1()
+
+    def print_str(self, text: str) -> None:
+        self._draw_cursor(False)
+        for ch in text:
+            if ch == "\n":
+                self._newline()
+            else:
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                if self.cursor_x == self.K_COLS - 1:
+                    self._newline()
+                else:
+                    self.cursor_x += 1
+        self._draw_cursor(True)
+
+    def _linebuf_cstr(self) -> str:
+        out: list[str] = []
+        for ch in self.linebuf:
+            if ch == "\0":
+                break
+            out.append(ch)
+        return "".join(out)
+
+    @property
+    def current_linebuf(self) -> str:
+        return self._linebuf_cstr()
+
+    def _execute_line(self) -> str:
+        raw = self._linebuf_cstr()
+        if " " in raw:
+            sp = raw.index(" ")
+            self.linebuf[sp] = "\0"
+            cmd = raw[:sp]
+            arg: str | None = raw[sp + 1 :]
+        else:
+            cmd = raw
+            arg = None
+        if cmd == "echo":
+            out = (arg or "") + "\n"
+            if arg is not None:
+                self.print_str(arg)
+            self.print_str("\n")
+            return out
+        if cmd == "clear":
+            self.screen_grid = [[" "] * self.K_COLS for _ in range(self.K_ROWS)]
+            self.fill_rect_calls += 1
+            self.cursor_y = 0
+            return ""
+        if cmd == "lspci":
+            line = "00:04.0 vend=1b36 head=00 class=0c.03.30\n"
+            self.print_str(line)
+            return line
+        if cmd != "":
+            out = f"no such command: {cmd}\n"
+            self.print_str("no such command: ")
+            self.print_str(cmd)
+            self.print_str("\n")
+            return out
+        return ""
+
+    def _history_up_down(self, direction: int) -> tuple[int, int, int, int]:
+        if direction == -1 and self.cmd_history_index >= 0:
+            self.cmd_history_index -= 1
+        elif direction == 1 and self.cmd_history_index + 1 < len(self.cmd_history):
+            self.cmd_history_index += 1
+
+        self.cursor_x = 1
+        first_pos = self.calc_cursor_pos()
+        draw_area = (first_pos[0], first_pos[1], 8 * (self.K_COLS - 1), 16)
+        self.fill_rect_calls += 1
+        for col in range(1, self.K_COLS):
+            self.screen_grid[self.cursor_y][col] = " "
+
+        history = self.cmd_history[self.cmd_history_index] if self.cmd_history_index >= 0 else ""
+        hlen = min(len(history), self.K_LINE_MAX - 1)
+        for i in range(hlen):
+            self.linebuf[i] = history[i]
+        self.linebuf[hlen] = "\0"
+        self.linebuf_index = hlen
+
+        self.write_string_calls += 1
+        for i in range(min(hlen, self.K_COLS - 1)):
+            self.screen_grid[self.cursor_y][1 + i] = history[i]
+        self.cursor_x = self.linebuf_index + 1
+        return draw_area
+
+    def input_key(self, keycode: int = 0, ascii_char: str = "") -> tuple[int, int, int, int]:
+        self._draw_cursor(False)
+        cx, cy = self.calc_cursor_pos()
+        draw_area = (cx, cy, 8 * 2, 16)
+
+        if ascii_char == "\n":
+            self.linebuf[self.linebuf_index] = "\0"
+            if self.buggy_1dfc4f3_order:
+                self.linebuf_index = 0
+                if self.linebuf_index > 0:
+                    self.cmd_history.pop()
+                    self.cmd_history.appendleft(self._linebuf_cstr())
+                    self.cmd_history_raw.pop()
+                    self.cmd_history_raw.appendleft(list(self.linebuf))
+                    self.history_saves += 1
+            else:
+                if self.linebuf_index > 0:
+                    self.cmd_history.pop()
+                    self.cmd_history.appendleft(self._linebuf_cstr())
+                    self.cmd_history_raw.pop()
+                    self.cmd_history_raw.appendleft(list(self.linebuf))
+                    self.history_saves += 1
+                self.linebuf_index = 0
+            self.cmd_history_index = -1
+
+            self.cursor_x = 0
+            if self.cursor_y < self.K_ROWS - 1:
+                self.cursor_y += 1
+            else:
+                self._scroll1()
+            self._execute_line()
+            self.print_str(">")
+            draw_area = (self.TOP_LEFT_MARGIN[0], self.TOP_LEFT_MARGIN[1], 488, 248)
+        elif ascii_char == "\b":
+            if self.cursor_x > 0:
+                self.cursor_x -= 1
+                self.fill_rect_calls += 1
+                self.screen_grid[self.cursor_y][self.cursor_x] = " "
+                nx, ny = self.calc_cursor_pos()
+                draw_area = (nx, ny, 8 * 2, 16)
+                if self.linebuf_index > 0:
+                    self.linebuf_index -= 1
+        elif ascii_char != "":
+            if self.cursor_x < self.K_COLS - 1 and self.linebuf_index < self.K_LINE_MAX - 1:
+                self.linebuf[self.linebuf_index] = ascii_char
+                self.linebuf_index += 1
+                self.screen_grid[self.cursor_y][self.cursor_x] = ascii_char
+                self.cursor_x += 1
+        elif keycode == self.KEY_DOWN_ARROW:
+            draw_area = self._history_up_down(-1)
+        elif keycode == self.KEY_UP_ARROW:
+            draw_area = self._history_up_down(1)
+
+        self._draw_cursor(True)
+        self.last_draw_area = draw_area
+        return draw_area
+
+    def type_line(self, line: str) -> None:
+        for ch in line:
+            self.input_key(0, ch)
+        self.input_key(0, "\n")
+
+    @property
+    def screen_lines(self) -> list[str]:
+        return ["".join(r).rstrip(" ") for r in self.screen_grid]
+
+    @staticmethod
+    def draw_area_comparison() -> dict[str, int]:
+        return {
+            "blink_cursor_px": 7 * 15,
+            "input_char_px": 16 * 16,
+            "history_updown_px": 8 * (60 - 1) * 16,
+            "enter_full_inner_px": 488 * 248,
+        }
+
+
+def generate_ch16_13_history_deque_and_keycodes(output_path: Path | str) -> Path:
+    """Figure 16.13: std::deque 8-slot history layout, container trade-offs, and HID arrow keycodes."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.1, 1.0], hspace=0.34, wspace=0.16)
+
+    # ---- Panel A (top, spanning both columns): std::deque<std::array<char, 128>> ----
+    ax_a = fig.add_subplot(gs[0, :])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-0.8, 8.8)
+    ax_a.set_ylim(-1.8, 2.7)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. cmd_history_ = std::deque<std::array<char, 128>> (resize(8) = 1,024 B) の先頭挿入・末尾削除構造",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    entries = [
+        ("lspci", "#1565C0", "#FFFFFF", "最新"),
+        ("echo second", "#1E88E5", "#FFFFFF", ""),
+        ("echo first", "#42A5F5", "#FFFFFF", ""),
+        ('"" (空)', "#ECEFF1", "#455A64", ""),
+        ('"" (空)', "#ECEFF1", "#455A64", ""),
+        ('"" (空)', "#ECEFF1", "#455A64", ""),
+        ('"" (空)', "#ECEFF1", "#455A64", ""),
+        ('"" (空)', "#CFD8DC", "#37474F", "最古"),
+    ]
+    for i, (txt, fc, tc, role) in enumerate(entries):
+        ax_a.add_patch(FancyBboxPatch((i + 0.06, 0.35), 0.88, 1.25, boxstyle="round,pad=0.04",
+                                      facecolor=fc, edgecolor="#263238", lw=1.2))
+        ax_a.text(i + 0.5, 1.06, txt, ha="center", va="center", fontsize=7.6,
+                  fontweight="bold", color=tc)
+        ax_a.text(i + 0.5, 0.60, "128 B", ha="center", va="center", fontsize=6.6,
+                  color=tc if fc != "#ECEFF1" else "#607D8B", family="monospace")
+        ax_a.text(i + 0.5, 1.76, f"[{i}]", ha="center", va="bottom", fontsize=7.4,
+                  fontweight="bold", color="#1A237E", family="monospace")
+        if role:
+            ax_a.text(i + 0.5, 2.08, role, ha="center", va="bottom", fontsize=7.2,
+                      fontweight="bold", color="#C62828" if role == "最古" else "#1565C0")
+
+    # Sentinel slot -1
+    ax_a.add_patch(FancyBboxPatch((-0.72, 0.35), 0.62, 1.25, boxstyle="round,pad=0.04",
+                                  facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.3, ls="--"))
+    ax_a.text(-0.41, 1.02, '""\n(新規)', ha="center", va="center", fontsize=6.9,
+              fontweight="bold", color="#E65100")
+    ax_a.text(-0.41, 1.76, "[-1]", ha="center", va="bottom", fontsize=7.2,
+              fontweight="bold", color="#E65100", family="monospace")
+
+    # push_front / pop_back arrows
+    ax_a.annotate("", xy=(0.06, -0.25), xytext=(-0.62, -0.25),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=2.2))
+    ax_a.text(0.45, -0.58, "Enter 時: push_front(linebuf_) — O(1), 既存要素シフト 0 B",
+              ha="left", va="top", fontsize=7.5, fontweight="bold", color="#1B5E20")
+
+    ax_a.annotate("", xy=(8.62, -0.25), xytext=(7.94, -0.25),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=2.2))
+    ax_a.text(7.92, -0.58, "Enter 時: pop_back() — O(1), 容量 8 維持",
+              ha="right", va="top", fontsize=7.5, fontweight="bold", color="#B71C1C")
+
+    # Up / Down index movement arrow
+    ax_a.annotate("", xy=(6.8, -1.25), xytext=(0.4, -1.25),
+                  arrowprops=dict(arrowstyle="<->", color="#4A148C", lw=1.8))
+    ax_a.text(3.6, -1.52,
+              "Up (0x52, dir=+1): cmd_history_index_++ (古い方へ)   |   Down (0x51, dir=-1): cmd_history_index_-- (新しい方 / -1 へ)",
+              ha="center", va="top", fontsize=7.5, fontweight="bold", color="#4A148C")
+
+    # ---- Panel B (bottom left): Container complexity comparison table ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.axis("off")
+    ax_b.set_title("B. コンテナ選定比較（要素数 N=8, 1 要素 = 128 B）",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    rows = [
+        ["std::deque (採用)", "O(1)", "O(1)", "O(1)", "0 B", "◎ 最適"],
+        ["std::vector", "O(N)", "O(1)", "O(1)", "896 B", "× 毎回移動"],
+        ["std::list", "O(1)", "O(1)", "O(N)", "0 B", "× 添字遅い"],
+        ["固定リング配列", "O(1)", "O(1)", "O(1)", "0 B", "○ ヒープ0"],
+    ]
+    tbl = ax_b.table(
+        cellText=rows,
+        colLabels=["コンテナ", "先頭挿入", "末尾削除", "添字参照", "シフト量", "評価"],
+        cellLoc="center",
+        colWidths=[0.27, 0.12, 0.12, 0.12, 0.14, 0.23],
+        bbox=[0.0, 0.14, 1.0, 0.80],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.6)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#B0BEC5")
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 1:
+            cell.set_facecolor("#E8F5E9")
+            if c in (0, 5):
+                cell.set_text_props(fontweight="bold", color="#1B5E20")
+        elif r == 2 and c == 4:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(fontweight="bold", color="#C62828")
+        else:
+            cell.set_facecolor("#FAFAFA" if r % 2 == 0 else "#FFFFFF")
+    ax_b.text(0.5, 0.04, "※ vector のシフト量 = (8 - 1) × 128 B = 896 B / コマンド",
+              ha="center", va="center", fontsize=7.2, color="#37474F", fontweight="bold")
+
+    # ---- Panel C (bottom right): USB HID Arrow Keycodes ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(0, 10)
+    ax_c.set_ylim(0, 4.8)
+    ax_c.axis("off")
+    ax_c.set_title("C. USB HID Boot キーコードと ascii == 0 経路",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    key_boxes = [
+        (3.8, 3.0, "Up Arrow\n0x52 (82)\ndir = +1", "#1565C0", "#FFFFFF"),
+        (1.1, 1.3, "Left Arrow\n0x50 (80)\n(未対応)", "#ECEFF1", "#455A64"),
+        (3.8, 1.3, "Down Arrow\n0x51 (81)\ndir = -1", "#2E7D32", "#FFFFFF"),
+        (6.5, 1.3, "Right Arrow\n0x4F (79)\n(未対応)", "#ECEFF1", "#455A64"),
+    ]
+    for kx, ky, lbl, fc, tc in key_boxes:
+        ax_c.add_patch(FancyBboxPatch((kx, ky), 2.35, 1.35, boxstyle="round,pad=0.06",
+                                      facecolor=fc, edgecolor="#263238", lw=1.3))
+        ax_c.text(kx + 1.175, ky + 0.675, lbl, ha="center", va="center",
+                  fontsize=7.3, fontweight="bold", color=tc)
+
+    ax_c.add_patch(FancyBboxPatch((0.35, 0.15), 9.3, 0.85, boxstyle="round,pad=0.05",
+                                  facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.1))
+    ax_c.text(5.0, 0.58,
+              "keycode_map[0x4F..0x52] == 0  かつ  keycode_map_shifted[0x4F..0x52] == 0\n"
+              "→ InputKey() の else if (keycode == 0x51 / 0x52) に到達 (Shift 併用でも動作)",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#37474F")
+
+    fig.suptitle(
+        "図 16.13: std::deque コマンド履歴構造・コンテナ比較・USB HID 矢印キーコード (osbook_day16e)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.05, right=0.97, top=0.89, bottom=0.07)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_14_history_navigation_and_draw_area(output_path: Path | str) -> Path:
+    """Figure 16.14: MikanTerm recall screen with draw_area highlight, index trace, and pixel comparison."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sim = TerminalHistorySimulator()
+    trace_steps: list[tuple[str, int, str]] = [("boot", sim.cmd_history_index, "")]
+    for cmd in ("echo first", "echo second", "lspci"):
+        sim.type_line(cmd)
+        trace_steps.append((cmd, sim.cmd_history_index, ""))
+
+    sim.input_key(sim.KEY_UP_ARROW, "")
+    trace_steps.append(("Up#1", sim.cmd_history_index, sim.current_linebuf))
+    sim.input_key(sim.KEY_UP_ARROW, "")
+    trace_steps.append(("Up#2", sim.cmd_history_index, sim.current_linebuf))
+
+    # Capture screenshot right here while "echo second" is recalled!
+    recall_lines = list(sim.screen_lines)
+    recall_cx = sim.cursor_x
+    recall_cy = sim.cursor_y
+
+    sim.input_key(sim.KEY_DOWN_ARROW, "")
+    trace_steps.append(("Down#1", sim.cmd_history_index, sim.current_linebuf))
+    sim.input_key(sim.KEY_DOWN_ARROW, "")
+    trace_steps.append(("Down#2", sim.cmd_history_index, sim.current_linebuf))
+    sim.input_key(sim.KEY_DOWN_ARROW, "")
+    trace_steps.append(("Down#3\n(clamp)", sim.cmd_history_index, sim.current_linebuf))
+    sim.input_key(sim.KEY_UP_ARROW, "")
+    sim.input_key(0, "\b")
+    sim.input_key(0, "!")
+    trace_steps.append(("Up+BS+'!'", sim.cmd_history_index, "lspc!"))
+
+    fig = plt.figure(figsize=(16.5, 9.0), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.16, 1.0], height_ratios=[1.05, 1.0], hspace=0.35, wspace=0.18)
+
+    # ---- Panel A (left, spanning both rows): MikanTerm 60x15 recall screenshot ----
+    ax_a = fig.add_subplot(gs[:, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-14, 510)
+    ax_a.set_ylim(316, -24)
+    ax_a.set_aspect("equal")
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. MikanTerm (60×15) で Up 2 回押下直後（draw_area = 472×16 px 強調）",
+        fontsize=10.0, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Window outer frame + title bar
+    ax_a.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.6))
+    ax_a.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_a.text(10, 12.2, "MikanTerm", color="#FFFFFF", fontsize=8.0, fontweight="bold", va="center")
+    ax_a.add_patch(Rectangle((475, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+    ax_a.text(483, 12.2, "×", color="#000000", fontsize=8.5, fontweight="bold", ha="center", va="center")
+    ax_a.add_patch(Rectangle((4, 24), 488, 248, facecolor="#000000", edgecolor="#848484", lw=1.6))
+
+    # Highlight draw_area on active recall row: first_pos = (16, 28 + 16*recall_cy), size = (472, 16)
+    da_x, da_y = 16, 28 + 16 * recall_cy
+    ax_a.add_patch(Rectangle((da_x, da_y), 472, 16, facecolor="#FFB300", alpha=0.28,
+                             edgecolor="#FFCA28", lw=1.8, ls="--"))
+    # Highlight protected '>' prompt cell at x=8..16
+    ax_a.add_patch(Rectangle((8, da_y), 8, 16, facecolor="#00ACC1", alpha=0.35,
+                             edgecolor="#26C6DA", lw=1.2))
+
+    for r, line in enumerate(recall_lines):
+        if not line:
+            continue
+        col = "#FFFFFF"
+        if r == recall_cy:
+            col = "#FFE082"
+        elif line.startswith(">"):
+            col = "#81D4FA"
+        ax_a.text(9, 28 + r * 16 + 7.5, line, color=col, fontsize=6.8,
+                  family="monospace", va="center", ha="left")
+
+    # Cursor block at recall_cx, recall_cy
+    ax_a.add_patch(Rectangle((8 + 8 * recall_cx, 28 + 16 * recall_cy), 7, 15,
+                             facecolor="#FFFFFF", edgecolor="none"))
+
+    # Callout text beneath window
+    ax_a.text(248, 290,
+              f"黄破線: draw_area = {{ {{16, {da_y}}}, {{472, 16}} }} = 7,552 px（プロンプト '>' 保護）",
+              ha="center", va="center", fontsize=7.0, fontweight="bold", color="#E65100")
+    ax_a.text(248, 306,
+              f"青枠: '>' (x=8..15) は消去対象外  |  呼出結果: cursor_ = ({recall_cx}, {recall_cy})",
+              ha="center", va="center", fontsize=6.8, fontweight="bold", color="#006064")
+
+    # ---- Panel B (top right): cmd_history_index_ state trace ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FAFAFA")
+    xs = np.arange(len(trace_steps))
+    ys = [t[1] for t in trace_steps]
+    ax_b.step(xs, ys, where="post", color="#1565C0", lw=2.2)
+    ax_b.scatter(xs, ys, color="#C62828", s=46, zorder=4)
+    for x, (lbl, y, rec) in zip(xs, trace_steps):
+        if rec:
+            dx = 0.08 if lbl == "Down#1" else 0.0
+            dy = 0.14 if lbl != "Up#1" else 0.15
+            ax_b.text(x + dx, y + dy, f'"{rec}"', ha="center" if dx == 0.0 else "left",
+                      va="bottom", fontsize=6.0, color="#1A237E", fontweight="bold",
+                      bbox=dict(boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="none", alpha=0.88))
+    ax_b.axhline(-1, color="#EF6C00", ls="--", lw=1.0, label="sentinel -1 (未選択 / 空)")
+    ax_b.set_xticks(xs)
+    ax_b.set_xticklabels([t[0] for t in trace_steps], fontsize=6.5, rotation=18)
+    ax_b.set_yticks([-1, 0, 1, 2])
+    ax_b.set_ylim(-1.45, 2.05)
+    ax_b.set_ylabel("cmd_history_index_", fontsize=8.4, fontweight="bold")
+    ax_b.set_title("B. 操作シーケンスに対する cmd_history_index_ 遷移",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.legend(loc="upper left", fontsize=6.8, frameon=True)
+    ax_b.grid(True, alpha=0.35, ls=":")
+
+    # ---- Panel C (bottom right): Redraw pixel area log-scale comparison ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FAFAFA")
+    stats = TerminalHistorySimulator.draw_area_comparison()
+    labels = [
+        "BlinkCursor\n(7×15)",
+        "InputKey 文字\n(16×16)",
+        "HistoryUpDown\n(472×16)",
+        "Enter 全画面\n(488×248)",
+    ]
+    vals = [
+        stats["blink_cursor_px"],
+        stats["input_char_px"],
+        stats["history_updown_px"],
+        stats["enter_full_inner_px"],
+    ]
+    cols = ["#43A047", "#1E88E5", "#FB8C00", "#C62828"]
+    y_pos = np.arange(len(labels))
+    bars = ax_c.barh(y_pos, vals, color=cols, edgecolor="#263238", height=0.58, lw=0.9)
+    ax_c.set_xscale("log")
+    ax_c.set_xlim(40, 1200000)
+    for bar, v in zip(bars, vals):
+        ratio = ""
+        if v == stats["history_updown_px"]:
+            ratio = "  (Enter 比 1/16.0)"
+        elif v == stats["enter_full_inner_px"]:
+            ratio = "  (基準 1.0×)"
+        ax_c.text(v * 1.15, bar.get_y() + bar.get_height() / 2, f"{v:,} px{ratio}",
+                  va="center", fontsize=7.2, fontweight="bold", color="#263238")
+    ax_c.set_yticks(y_pos)
+    ax_c.set_yticklabels(labels, fontsize=7.4)
+    ax_c.invert_yaxis()
+    ax_c.set_xlabel("再描画ピクセル数（対数スケール）", fontsize=8.2, fontweight="bold")
+    ax_c.set_title("C. イベント別の draw_area 転送画素数比較",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_c.grid(axis="x", alpha=0.35, ls=":")
+
+    fig.suptitle(
+        "図 16.14: 履歴呼出画面再現・cmd_history_index_ 遷移・draw_area 画素数比較 (osbook_day16e)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.09)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_15_day16e_commits_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.15: osbook_day16e commit growth, H1 1dfc4f3->ab695ed bug fix, and H1-H6 audit."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[0.98, 1.12], width_ratios=[1.0, 1.1], hspace=0.34, wspace=0.16)
+
+    # ---- Panel A (top left): terminal.cpp line growth ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FAFAFA")
+    stages = [t[0] for t in Day16eDiffCatalog.TERMINAL_CPP_LINES]
+    lines = [t[1] for t in Day16eDiffCatalog.TERMINAL_CPP_LINES]
+    colors = ["#BBDEFB", "#90CAF9", "#64B5F6", "#42A5F5", "#1565C0"]
+    bars = ax_a.bar(stages, lines, color=colors, edgecolor="#263238", width=0.58, lw=1.0)
+    for b, v, note in zip(bars, lines, [t[2] for t in Day16eDiffCatalog.TERMINAL_CPP_LINES]):
+        ax_a.text(b.get_x() + b.get_width() / 2, v + 4, f"{v} 行",
+                  ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#1A237E")
+        ax_a.text(b.get_x() + b.get_width() / 2, v / 2, note.replace(" / ", "\n"),
+                  ha="center", va="center", fontsize=5.8,
+                  color="#FFFFFF" if v >= 206 else "#0D47A1", fontweight="bold")
+    ax_a.set_ylim(0, 315)
+    ax_a.set_ylabel("kernel/terminal.cpp 行数", fontsize=8.5, fontweight="bold")
+    ax_a.set_title("A. terminal.cpp 規模推移と day16e 3 コミット (net +51/-2)",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="y", alpha=0.35, ls=":")
+    ax_a.text(
+        0.5, 0.95,
+        "cfdeb11 (0/-2) → 1dfc4f3 (+51/0) → ab695ed (+1/-1)  |  hpp: 42→48 行",
+        transform=ax_a.transAxes, ha="center", va="top",
+        fontsize=6.7, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF8E1", edgecolor="#F9A825"),
+    )
+
+    # ---- Panel B (top right): H1 real bug (1dfc4f3 vs ab695ed) + H2 sign-compare ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 10)
+    ax_b.set_ylim(0, 4.6)
+    ax_b.axis("off")
+    ax_b.set_title("B. 実バグ H1（1dfc4f3 → ab695ed）と符号混在 H2 の比較",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    # Left bug box
+    ax_b.add_patch(FancyBboxPatch((0.15, 1.85), 4.65, 2.45, boxstyle="round,pad=0.06",
+                                  facecolor="#FFEBEE", edgecolor="#C62828", lw=1.4))
+    ax_b.text(2.475, 4.00, "× 1dfc4f3 (2019-10-01): バグあり",
+              ha="center", va="center", fontsize=7.6, fontweight="bold", color="#B71C1C")
+    ax_b.text(0.35, 3.05,
+              "linebuf_[linebuf_index_] = 0;\n"
+              "linebuf_index_ = 0;  // <- 先行!\n"
+              "if (linebuf_index_ > 0) { // 常に偽\n"
+              "  cmd_history_.pop_back();\n"
+              "  cmd_history_.push_front(linebuf_);\n"
+              "}",
+              ha="left", va="center", fontsize=6.4, color="#263238")
+    ax_b.text(2.475, 2.08, "保存件数 = 0 件（Up が常に空文字）",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#C62828")
+
+    # Right fixed box
+    ax_b.add_patch(FancyBboxPatch((5.20, 1.85), 4.65, 2.45, boxstyle="round,pad=0.06",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4))
+    ax_b.text(7.525, 4.00, "○ ab695ed (2019-10-27): 修正済",
+              ha="center", va="center", fontsize=7.6, fontweight="bold", color="#1B5E20")
+    ax_b.text(5.40, 3.05,
+              "linebuf_[linebuf_index_] = 0;\n"
+              "if (linebuf_index_ > 0) {\n"
+              "  cmd_history_.pop_back();\n"
+              "  cmd_history_.push_front(linebuf_);\n"
+              "}\n"
+              "linebuf_index_ = 0;  // <- 後置!",
+              ha="left", va="center", fontsize=6.4, color="#263238")
+    ax_b.text(7.525, 2.08, "26 日後の 1 行移動で完全復旧",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#1B5E20")
+
+    ax_b.annotate("", xy=(5.18, 3.05), xytext=(4.82, 3.05),
+                  arrowprops=dict(arrowstyle="->", color="#263238", lw=2.0))
+
+    # H2 bottom bar
+    ax_b.add_patch(FancyBboxPatch((0.15, 0.22), 9.70, 1.25, boxstyle="round,pad=0.06",
+                                  facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.2))
+    ax_b.text(5.0, 1.12, "H2 注意: int と std::size_t の暗黙変換 (-Wsign-compare)",
+              ha="center", va="center", fontsize=7.4, fontweight="bold", color="#E65100")
+    ax_b.text(5.0, 0.58,
+              "(-1 < 8uz) → FALSE (SIZE_MAX < 8)   |   ((-1)+1 < 8uz) → TRUE (偶然安全)\n"
+              "((-2)+1 < 8uz) → FALSE (破綻)   |   対策: idx + 1 < static_cast<int>(size)",
+              ha="center", va="center", fontsize=6.6, fontweight="bold", color="#37474F")
+
+    # ---- Panel C (bottom, spanning both columns): H1-H6 Pitfall Audit Table ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day16e (コマンド履歴) 6 大落とし穴監査マトリクス (H1〜H6)",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    def _wrap_cjk(text: str, width: int) -> str:
+        lines_out: list[str] = []
+        cur = ""
+        cur_w = 0
+        for ch in text:
+            w = 2 if ord(ch) > 127 else 1
+            if cur_w + w > width and cur:
+                lines_out.append(cur)
+                cur = ch
+                cur_w = w
+            else:
+                cur += ch
+                cur_w += w
+        if cur:
+            lines_out.append(cur)
+        return "\n".join(lines_out)
+
+    pitfalls = Day16eDiffCatalog.audit_pitfalls()
+    cell_text = [
+        [
+            p["id"],
+            p["severity"],
+            _wrap_cjk(p["title"], 28),
+            _wrap_cjk(p["file"], 30),
+            _wrap_cjk(p["detail"], 68),
+            _wrap_cjk(p["fix"], 40),
+        ]
+        for p in pitfalls
+    ]
+    table = ax_c.table(
+        cellText=cell_text,
+        colLabels=["ID", "重要度", "落とし穴", "該当箇所", "現象・根拠", "推奨対策"],
+        cellLoc="left",
+        colWidths=[0.04, 0.055, 0.175, 0.16, 0.355, 0.215],
+        loc="center",
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(6.65)
+    sev_bg = {"高": "#FFEBEE", "中": "#FFF8E1", "低": "#E8F5E9"}
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor("#B0BEC5")
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.4)
+        else:
+            p = pitfalls[r - 1]
+            cell.set_facecolor(sev_bg[p["severity"]] if c == 1 else ("#FAFAFA" if r % 2 == 0 else "#FFFFFF"))
+            if c in (0, 1):
+                cell.set_text_props(fontweight="bold", ha="center")
+            elif c == 2:
+                cell.set_text_props(fontweight="bold", color="#1A237E")
+            elif c == 3:
+                cell.set_text_props(fontsize=6.4, color="#37474F")
+
+    fig.suptitle(
+        "図 16.15: osbook_day16e コミット差分・H1 バグ修正・6 大落とし穴監査 (H1〜H6)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.90, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
