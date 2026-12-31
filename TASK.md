@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 16.1 ターミナルでキー入力 (`osbook_day16a`) (`16/16.1_Routing_Key_Events_to_Active_Window.ipynb`) (Issue #119)
+- **直前完了タスク**: 16.2 echoコマンド (`osbook_day16b`) (`16/16.2_Command_Line_Parsing_and_Echo.ipynb`) (Issue #120)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -36,7 +36,7 @@
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
-| **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 進行中 (1/7) |
+| **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 進行中 (2/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **118 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **119 / 228 ユニット完了** |
 
 ---
 
@@ -325,8 +325,8 @@
 ### 第16章 コマンド (`16/`)
 - [x] **16.1 ターミナルでキー入力 (`osbook_day16a`)** (`16/16.1_Routing_Key_Events_to_Active_Window.ipynb`) (Issue #119)
   - `osbook_day15d` → `osbook_day16a` 全8コミット（`a2576e3`〜`f894326`）・8ファイルネット差分 `+113/-38`（コミット生合計 `+133/-58`）、`layer_task_map` (`std::map<unsigned int, uint64_t>*`) による `active_layer`→担当タスク配送（`main.cpp` 4分岐・`TaskTerminal` 起動時 `cli/sti` 登録）、`CalcCursorPos()` 抽出（`y=5→4` 統一）、`InputKey(modifier, keycode, ascii)`（通常文字・`'\b'`・`'\n'`）・`Scroll1()`（`{{8,44},{480,224}} → {8,28}`＋最下行クリア）・`DrawArea(16×16=256 px, 534.75×)` 削減（Enter `488×248=121,024 px`）、実バグ修正（`b79354a` 配列61 vs 上限126 → `2d6e7fc` 128B修正・`6e3c92a` 末尾LF格納 → `f894326` NUL終端のみ）＋6大落とし穴 `K1`〜`K6` を C++20/GCC 13.3 `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・1/1 パス）・Python・300 DPI 図版3枚（`fig16_1`〜`fig16_3` 視覚検収済・フォント警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch16_key_routing.py` 5/5 警告ゼロ・全体 `909/909` パス）で完了
-- [ ] **16.2 echoコマンド (`osbook_day16b`)** (`16/16.2_Command_Line_Parsing_and_Echo.ipynb`)
-  - エンターキー押下時のコマンドライン文字列分割と `echo` コマンドの実装
+- [x] **16.2 echoコマンド (`osbook_day16b`)** (`16/16.2_Command_Line_Parsing_and_Echo.ipynb`) (Issue #120)
+  - `osbook_day16a` → `osbook_day16b` 全7コミット（`57f770f`〜`1c63f62`）・4ファイル net `+67/-21`（raw `+72/-26`）、`Terminal::Terminal()` 初期プロンプト `">"`（1行入力上限58文字）、`ExecuteLine()` `strchr(&linebuf_[0], ' ')` in-place 分割（ヒープ割当ゼロ）& 4分岐（`echo <args>` / 引数なし `echo` / 空行抑止 `342393c` / `no such command` `c166c93`）、`Terminal::Print(const char* s)`（`newline` ラムダ・60列折り返し・`Scroll1()` 連動）、実バグ修正（`c166c93→1c63f62` 引数なし `echo` NULL 逆参照 `E1`）＋6大落とし穴 `E1`〜`E6`（`cursor_visible_` 不整合/`strchr` 空白境界/60文字+`'\n'`二重改行/BSで`'>'`消去/`DrawCursor`10回・Enter `121,024 px`）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・2/2 パス）・Python・300 DPI 図版3枚（`fig16_4`〜`fig16_6` 視覚検収済・フォント警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch16_echo_command.py` 5/5 警告ゼロ・Ch16 10/10・全体 `914/914` パス）で完了
 - [ ] **16.3 clearコマンド (`osbook_day16c`)** (`16/16.3_Implementing_Clear_Command.ipynb`)
   - ターミナル表示領域のクリアとカーソル座標リセット
 - [ ] **16.4 lspciコマンド (`osbook_day16d`)** (`16/16.4_Implementing_lspci_Command.ipynb`)

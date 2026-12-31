@@ -65682,3 +65682,831 @@ def generate_ch16_03_day16a_commits_linebuf_and_pitfalls(output_path: Path | str
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 16.2: Command Line Parsing and echo Command (osbook_day16b)
+# =============================================================================
+
+
+class Day16bDiffCatalog:
+    """Exact osbook_day16a -> osbook_day16b commit history, diff stats, and E1-E6 audit."""
+
+    TAG_FROM = "osbook_day16a"
+    TAG_TO = "osbook_day16b"
+
+    COMMITS = [
+        {
+            "hash": "57f770f",
+            "title": "remove review tags",
+            "files": 4,
+            "add": 0,
+            "del": 18,
+            "note": "前節 #@@range_begin/end タグ整理（機能変更なし）",
+        },
+        {
+            "hash": "6db1abe",
+            "title": "implement echo command",
+            "files": 2,
+            "add": 53,
+            "del": 3,
+            "note": "Print(\">\"), Print(const char*), strncmp(\"echo \",5) 導入",
+        },
+        {
+            "hash": "c166c93",
+            "title": "add 'no such command'",
+            "files": 1,
+            "add": 13,
+            "del": 2,
+            "note": "strchr 分割＋strcmp 化（引数なし echo で NULL 逆参照 E1 混入）",
+        },
+        {
+            "hash": "5994be2",
+            "title": "add LF to echo",
+            "files": 1,
+            "add": 1,
+            "del": 0,
+            "note": "echo 出力末尾に Print(\"\\n\") を追加",
+        },
+        {
+            "hash": "342393c",
+            "title": "don't show 'no such command' if blank",
+            "files": 1,
+            "add": 1,
+            "del": 1,
+            "note": "else -> else if (command[0] != 0) で空 Enter 抑止",
+        },
+        {
+            "hash": "ade9b4f",
+            "title": "fix review tag",
+            "files": 1,
+            "add": 1,
+            "del": 1,
+            "note": "#@@range_end(input_key) 位置調整（機能変更なし）",
+        },
+        {
+            "hash": "1c63f62",
+            "title": "fix bug",
+            "files": 1,
+            "add": 3,
+            "del": 1,
+            "note": "if (first_arg) ガード追加で E1（NULL 逆参照）を修正",
+        },
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": 4,
+            "net_additions": 67,
+            "net_deletions": 21,
+            "net_delta": 46,
+            "raw_commit_additions": sum(c["add"] for c in cls.COMMITS),
+            "raw_commit_deletions": sum(c["del"] for c in cls.COMMITS),
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "E1",
+                "severity": "高",
+                "title": "引数なし echo の NULL 逆参照",
+                "file": "kernel/terminal.cpp:108",
+                "detail": "c166c93 で first_arg==nullptr のまま Print() 呼出→while(*s) で UB/クラッシュ",
+                "fix": "1c63f62 で if (first_arg) ガード追加",
+            },
+            {
+                "id": "E2",
+                "severity": "中",
+                "title": "cursor_visible_ フラグ不整合",
+                "file": "kernel/terminal.cpp:22,83,148",
+                "detail": "Print(\">\")・InputKey が DrawCursor(true) するがフラグ false のまま→初回点滅白→白",
+                "fix": "16.6/後節またはフラグ同期（cursor_visible_=true）で解消",
+            },
+            {
+                "id": "E3",
+                "severity": "中",
+                "title": "strchr 単一空白分割の制限",
+                "file": "kernel/terminal.cpp:101",
+                "detail": "先頭空白 \" echo hi\" は空コマンド無視、連続空白 \"echo  a\" は先頭空白が出力に残る",
+                "fix": "後続章（argv 分割・引用符対応）で拡張",
+            },
+            {
+                "id": "E4",
+                "severity": "中",
+                "title": "60 文字ちょうど + '\\n' の二重改行",
+                "file": "kernel/terminal.cpp:138",
+                "detail": "60 文字目書込直後に newline() し、直後の Print(\"\\n\") でもう 1 行進む（17+43=60 も該当）",
+                "fix": "遅延折り返し（pending wrap）設計が標準的",
+            },
+            {
+                "id": "E5",
+                "severity": "低",
+                "title": "Backspace でプロンプト '>' 消去",
+                "file": "kernel/terminal.cpp:65",
+                "detail": "判定が cursor_.x > 0 のみのため、行頭で BS を押すと画面上の '>' が消える",
+                "fix": "linebuf_index_ > 0 または cursor_.x > 1 で保護",
+            },
+            {
+                "id": "E6",
+                "severity": "低",
+                "title": "Enter 全内枠再描画 & DrawCursor 重複",
+                "file": "kernel/terminal.cpp:61,113,122",
+                "detail": "Enter 時は常に 488×248 (121,024 px) 転送。未知コマンドで DrawCursor が 10 回実行",
+                "fix": "Print 内外でカーソル消去/再描画を 1 組に集約・必要範囲のみ転送",
+            },
+        ]
+
+
+class TerminalEchoSimulator:
+    """Faithful osbook_day16b (commit 1c63f62) Terminal command-line & Print() simulator."""
+
+    ROWS = 15
+    COLUMNS = 60
+    LINE_MAX = 128
+    TOP_LEFT_MARGIN = (4, 24)
+    INNER_SIZE = (488, 248)
+    OUTER_SIZE = (496, 276)
+    MAX_TYPED_AFTER_PROMPT = (COLUMNS - 1) - 1  # 58
+
+    def __init__(self, guard_null_echo: bool = True) -> None:
+        self.guard_null_echo = guard_null_echo
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.cursor_visible = False
+        self.cursor_drawn_white = False
+        self.linebuf: list[str] = []
+        self.screen_grid: list[list[str]] = [[" "] * self.COLUMNS for _ in range(self.ROWS)]
+        self.scroll_count = 0
+        self.draw_cursor_calls = 0
+        self.null_deref_events = 0
+        self.guarded_null_echo_events = 0
+        self.last_split: dict[str, object] | None = None
+        self.history: list[dict[str, object]] = []
+        self.print_str(">")
+
+    @classmethod
+    def split_line(cls, raw_line: str) -> dict[str, object]:
+        """Simulate exact in-place strchr(&linebuf_[0], ' ') split with NUL overwrite."""
+        buf = list(raw_line) + ["\\0"]
+        idx = raw_line.find(" ")
+        if idx >= 0:
+            buf[idx] = "\\0"
+            command = raw_line[:idx]
+            first_arg: str | None = raw_line[idx + 1 :]
+        else:
+            command = raw_line
+            first_arg = None
+        return {
+            "raw": raw_line,
+            "bytes_after": buf,
+            "split_offset": idx,
+            "command": command,
+            "has_arg": first_arg is not None,
+            "first_arg": first_arg,
+        }
+
+    def calc_cursor_pos(self, col: int | None = None, row: int | None = None) -> tuple[int, int]:
+        cx = self.cursor_x if col is None else col
+        cy = self.cursor_y if row is None else row
+        return (self.TOP_LEFT_MARGIN[0] + 4 + 8 * cx, self.TOP_LEFT_MARGIN[1] + 4 + 16 * cy)
+
+    def _draw_cursor(self, visible: bool) -> None:
+        self.cursor_drawn_white = visible
+        self.draw_cursor_calls += 1
+
+    def blink_cursor(self) -> tuple[int, int, int, int]:
+        self.cursor_visible = not self.cursor_visible
+        self._draw_cursor(self.cursor_visible)
+        cx, cy = self.calc_cursor_pos()
+        return (cx, cy, 7, 15)
+
+    def scroll1(self) -> None:
+        for r in range(self.ROWS - 1):
+            self.screen_grid[r] = list(self.screen_grid[r + 1])
+        self.screen_grid[self.ROWS - 1] = [" "] * self.COLUMNS
+        self.scroll_count += 1
+
+    def _newline(self) -> None:
+        self.cursor_x = 0
+        if self.cursor_y < self.ROWS - 1:
+            self.cursor_y += 1
+        else:
+            self.scroll1()
+
+    def print_str(self, s: str) -> None:
+        self._draw_cursor(False)
+        for ch in s:
+            if ch == "\n":
+                self._newline()
+            else:
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                if self.cursor_x == self.COLUMNS - 1:
+                    self._newline()
+                else:
+                    self.cursor_x += 1
+        self._draw_cursor(True)
+
+    def execute_line(self, line: str) -> dict[str, object]:
+        split = self.split_line(line)
+        self.last_split = split
+        cmd = str(split["command"])
+        first_arg = split["first_arg"]
+        outcome = "blank_ignored"
+        if cmd == "echo":
+            if first_arg is not None:
+                self.print_str(str(first_arg))
+                outcome = "echo_arg"
+            elif self.guard_null_echo:
+                self.guarded_null_echo_events += 1
+                outcome = "echo_no_arg_guarded"
+            else:
+                self.null_deref_events += 1
+                outcome = "echo_no_arg_null_deref"
+            self.print_str("\n")
+        elif cmd != "":
+            self.print_str("no such command: ")
+            self.print_str(cmd)
+            self.print_str("\n")
+            outcome = "no_such_command"
+        record = {
+            "raw": line,
+            "command": cmd,
+            "first_arg": first_arg,
+            "split_offset": split["split_offset"],
+            "outcome": outcome,
+        }
+        self.history.append(record)
+        return record
+
+    def input_key(self, ch: str) -> tuple[int, int, int, int]:
+        self._draw_cursor(False)
+        cx, cy = self.calc_cursor_pos()
+        draw_area = (cx, cy, 16, 16)
+
+        if ch == "\n":
+            line = "".join(self.linebuf)
+            self.linebuf.clear()
+            self.cursor_x = 0
+            if self.cursor_y < self.ROWS - 1:
+                self.cursor_y += 1
+            else:
+                self.scroll1()
+            self.execute_line(line)
+            self.print_str(">")
+            draw_area = (
+                self.TOP_LEFT_MARGIN[0],
+                self.TOP_LEFT_MARGIN[1],
+                self.INNER_SIZE[0],
+                self.INNER_SIZE[1],
+            )
+        elif ch == "\b":
+            if self.cursor_x > 0:
+                self.cursor_x -= 1
+                self.screen_grid[self.cursor_y][self.cursor_x] = " "
+                ncx, ncy = self.calc_cursor_pos()
+                draw_area = (ncx, ncy, 16, 16)
+                if self.linebuf:
+                    self.linebuf.pop()
+        elif ch != "":
+            if self.cursor_x < self.COLUMNS - 1 and len(self.linebuf) < self.LINE_MAX - 1:
+                self.linebuf.append(ch)
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                self.cursor_x += 1
+
+        self._draw_cursor(True)
+        return draw_area
+
+    def type_line(self, line: str) -> tuple[int, int, int, int]:
+        for ch in line:
+            self.input_key(ch)
+        return self.input_key("\n")
+
+    @property
+    def screen_lines(self) -> list[str]:
+        return ["".join(r).rstrip(" ") for r in self.screen_grid]
+
+    @staticmethod
+    def draw_cursor_breakdown() -> list[dict[str, object]]:
+        return [
+            {"input": "echo hello", "calls": 8, "note": "InputKey(2) + Print(arg)(2) + Print('\\n')(2) + Print('>')(2)"},
+            {"input": "echo", "calls": 6, "note": "InputKey(2) + Print('\\n')(2) + Print('>')(2)"},
+            {"input": "\"\" (空行)", "calls": 4, "note": "InputKey(2) + Print('>')(2)"},
+            {"input": "unknown", "calls": 10, "note": "InputKey(2) + 3×Print(msg)(6) + Print('>')(2)"},
+        ]
+
+
+def generate_ch16_04_strchr_split_and_execute_line(output_path: Path | str) -> Path:
+    """Figure 16.4: In-place strchr() split, ExecuteLine() flowchart, and MikanTerm output."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.18, 1.0], height_ratios=[0.96, 1.08], hspace=0.28, wspace=0.14)
+
+    # ---- Panel A (top left): In-place strchr() memory transform ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. linebuf_[128] の in-place 分割（strchr + '\\0' 上書き・ヒープ割当ゼロ）",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    sample = "echo hello world"
+    n_cells = len(sample) + 1  # + NUL
+    cell_w = 4.95
+    x0 = 13.0
+
+    # Before row
+    ax_a.text(11.8, 81, "分割前\n(Enter直後)", fontsize=6.6, fontweight="bold",
+              color="#37474F", va="center", ha="right")
+    for i, ch in enumerate(list(sample) + ["\\0"]):
+        cx = x0 + i * cell_w
+        fc = "#FFF9C4" if i == 4 else ("#ECEFF1" if ch == "\\0" else "#E3F2FD")
+        ec = "#F57F17" if i == 4 else ("#78909C" if ch == "\\0" else "#1E88E5")
+        ax_a.add_patch(Rectangle((cx, 73), cell_w - 0.35, 16, facecolor=fc, edgecolor=ec, lw=1.0))
+        disp = "SP" if ch == " " else ch
+        ax_a.text(cx + (cell_w - 0.35) / 2, 81, disp, ha="center", va="center",
+                  fontsize=6.8, fontweight="bold", color="#1A237E" if i != 4 else "#E65100",
+                  family="monospace")
+        ax_a.text(cx + (cell_w - 0.35) / 2, 69.2, str(i), ha="center", va="center",
+                  fontsize=5.8, color="#546E7A", family="monospace")
+
+    # Arrow highlighting *first_arg = 0
+    sp_x = x0 + 4 * cell_w + (cell_w - 0.35) / 2
+    ax_a.annotate("", xy=(sp_x, 54.5), xytext=(sp_x, 66.5),
+                  arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.8))
+    ax_a.text(sp_x + 1.8, 60.5, "*first_arg = 0; ++first_arg;", fontsize=6.9,
+              fontweight="bold", color="#C62828", va="center", family="monospace")
+
+    # After row
+    ax_a.text(11.8, 45, "分割後\n(strchr後)", fontsize=6.6, fontweight="bold",
+              color="#1B5E20", va="center", ha="right")
+    for i, ch in enumerate(list(sample) + ["\\0"]):
+        cx = x0 + i * cell_w
+        if i < 4:
+            fc, ec = "#C8E6C9", "#2E7D32"
+        elif i == 4:
+            fc, ec = "#FFCDD2", "#C62828"
+        elif i < len(sample):
+            fc, ec = "#BBDEFB", "#1565C0"
+        else:
+            fc, ec = "#ECEFF1", "#78909C"
+        ax_a.add_patch(Rectangle((cx, 37), cell_w - 0.35, 16, facecolor=fc, edgecolor=ec, lw=1.0))
+        disp = "\\0" if i == 4 else ch
+        ax_a.text(cx + (cell_w - 0.35) / 2, 45, disp, ha="center", va="center",
+                  fontsize=6.8, fontweight="bold",
+                  color="#B71C1C" if i == 4 else "#1A237E", family="monospace")
+
+    # Pointer annotations
+    ax_a.annotate("command = &linebuf_[0]\n\"echo\"", xy=(x0 + 2.3, 36.5), xytext=(x0 + 0.2, 17),
+                  fontsize=6.8, fontweight="bold", color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.2))
+    ax_a.annotate("first_arg = &linebuf_[5]\n\"hello world\"", xy=(x0 + 5 * cell_w + 2.3, 36.5),
+                  xytext=(x0 + 34.0, 17),
+                  fontsize=6.8, fontweight="bold", color="#0D47A1",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E3F2FD", edgecolor="#1565C0", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.2))
+
+    # Bare echo note
+    ax_a.add_patch(FancyBboxPatch((3.0, 2.5), 94.0, 10.2,
+                                  boxstyle="round,pad=0.25,rounding_size=0.8",
+                                  facecolor="#FFF3E0", edgecolor="#EF6C00", lw=1.0))
+    ax_a.text(50, 7.6,
+              "引数なし \"echo\\0\" の場合: strchr() が nullptr を返す → 1c63f62 の if (first_arg) で NULL 逆参照 (E1) を防止",
+              ha="center", va="center", fontsize=6.7, fontweight="bold", color="#E65100")
+
+    # ---- Panel B (bottom left): ExecuteLine() Decision Flowchart ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. Terminal::ExecuteLine() 4 分岐フロー（osbook_day16b commit 1c63f62）",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    def _fbox(x, y, w, h, fc, ec, title, sub="", tcolor="#1A237E", tsize=7.3):
+        ax_b.add_patch(FancyBboxPatch((x, y), w, h,
+                                      boxstyle="round,pad=0.25,rounding_size=1.0",
+                                      facecolor=fc, edgecolor=ec, lw=1.3))
+        if sub:
+            ax_b.text(x + w / 2, y + h * 0.64, title, ha="center", va="center",
+                      fontsize=tsize, fontweight="bold", color=tcolor)
+            ax_b.text(x + w / 2, y + h * 0.28, sub, ha="center", va="center",
+                      fontsize=6.4, color="#37474F")
+        else:
+            ax_b.text(x + w / 2, y + h / 2, title, ha="center", va="center",
+                      fontsize=tsize, fontweight="bold", color=tcolor)
+
+    def _farr(x1, y1, x2, y2, color="#455A64", label="", lx=None, ly=None):
+        ax_b.annotate("", xy=(x2, y2), xytext=(x1, y1),
+                      arrowprops=dict(arrowstyle="-|>", color=color, lw=1.3))
+        if label:
+            ax_b.text(lx if lx is not None else (x1 + x2) / 2,
+                      ly if ly is not None else (y1 + y2) / 2,
+                      label, fontsize=6.4, fontweight="bold", color=color, ha="center", va="center")
+
+    _fbox(24, 83, 52, 13, "#E3F2FD", "#1565C0",
+          "command = &linebuf_[0]; first_arg = strchr(..., ' ');",
+          "if (first_arg) { *first_arg = 0; ++first_arg; }", "#0D47A1", 6.8)
+    _farr(50, 82.5, 50, 74.5, "#1565C0")
+
+    _fbox(26, 61, 48, 13, "#FFF8E1", "#F57F17",
+          "strcmp(command, \"echo\") == 0 ?",
+          "完全一致比較（\"echo2\" は非一致）", "#E65100", 7.3)
+
+    # Yes -> echo branch (left)
+    _farr(26, 67.5, 16, 67.5, "#2E7D32", "Yes", 21, 70.5)
+    _farr(16, 67.5, 16, 51.5, "#2E7D32")
+    _fbox(2, 37, 29, 14, "#E8F5E9", "#2E7D32",
+          "if (first_arg) Print(first_arg);",
+          "else: NULL ガード (1c63f62)", "#1B5E20", 6.7)
+    _farr(16, 36.5, 16, 26.5, "#2E7D32")
+    _fbox(2, 13, 29, 13, "#C8E6C9", "#1B5E20",
+          "Print(\"\\n\");",
+          "5994be2 で改行追加", "#1B5E20", 7.0)
+
+    # No -> command[0] != 0 check (right)
+    _farr(74, 67.5, 81, 67.5, "#C62828", "No", 77.5, 70.5)
+    _farr(81, 67.5, 81, 51.5, "#C62828")
+    _fbox(64, 37, 34, 14, "#FFF3E0", "#EF6C00",
+          "else if (command[0] != 0)",
+          "342393c: 空行を除外", "#E65100", 6.8)
+
+    # command[0] != 0 -> Yes (bottom right) / No (center bottom)
+    _farr(81, 36.5, 81, 26.5, "#C62828", "非空", 85.5, 31.5)
+    _fbox(64, 13, 34, 13, "#FFEBEE", "#C62828",
+          "Print(\"no such command: \");",
+          "Print(command); Print(\"\\n\");", "#B71C1C", 6.5)
+
+    _farr(64, 44, 48, 44, "#546E7A", "空", 56, 47.0)
+    _farr(48, 44, 48, 26.5, "#546E7A")
+    _fbox(35, 13, 26, 13, "#ECEFF1", "#546E7A",
+          "何もしない",
+          "空白/Enter のみ", "#37474F", 7.0)
+
+    # Bottom merge bar to Print(">")
+    _fbox(22, 1.0, 56, 8.2, "#E8EAF6", "#283593",
+          "呼出元 InputKey() へ復帰 → Print(\">\") で次プロンプト表示", "", "#1A237E", 6.9)
+    _farr(16, 12.5, 30, 9.5, "#455A64")
+    _farr(48, 12.5, 48, 9.5, "#455A64")
+    _farr(81, 12.5, 68, 9.5, "#455A64")
+
+    # ---- Panel C (right, spanning both rows): Simulated MikanTerm Session ----
+    ax_c = fig.add_subplot(gs[:, 1])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(-18, 514)
+    ax_c.set_ylim(316, -24)
+    ax_c.set_aspect("equal")
+    ax_c.set_title(
+        "C. MikanTerm 実行画面シミュレーション（全 7 パターン検証）",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=10,
+    )
+    ax_c.axis("off")
+
+    sim = TerminalEchoSimulator()
+    for cmd in ["echo hello world", "echo", "echo ", "echo  a", " echo hi", "", "foo bar"]:
+        sim.type_line(cmd)
+
+    # Outer window frame
+    ax_c.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.6))
+    ax_c.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_c.text(10, 12.5, "MikanTerm (osbook_day16b)", color="#FFFFFF", fontsize=7.6,
+              fontweight="bold", va="center", family="monospace")
+    ax_c.add_patch(Rectangle((473, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+    ax_c.text(481, 12, "×", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#212121")
+    ax_c.add_patch(Rectangle((4, 24), 488, 248, facecolor="#0A0A0A", edgecolor="#848484", lw=1.2))
+
+    # Render exact rows from simulator
+    for r in range(sim.ROWS):
+        ry = 28 + 16 * r
+        txt = sim.screen_lines[r]
+        if txt:
+            color = "#FFAB91" if txt.startswith("no such command:") else (
+                "#A5D6A7" if r in (1, 7) else "#EEEEEE"
+            )
+            ax_c.text(8, ry + 8.5, txt, color=color, fontsize=7.0, family="monospace", va="center")
+        ax_c.text(-13, ry + 8.5, f"{r:02d}", color="#78909C", fontsize=6.0,
+                  family="monospace", va="center", ha="center")
+
+    # Cursor block
+    cx, cy = sim.calc_cursor_pos()
+    ax_c.add_patch(Rectangle((cx, cy), 7, 15, facecolor="#FFFFFF", edgecolor="#00E676", lw=1.0))
+
+    # Subtle legend below terminal
+    notes = [
+        ("r01: echo hello world → \"hello world\"", "#2E7D32"),
+        ("r02-03: bare echo → NULL ガードで空行 (E1 修正済)", "#E65100"),
+        ("r07: echo  a → 先頭空白 1 個が残存 (E3)", "#1565C0"),
+        ("r08: \" echo hi\" → command=\"\" のため無視 (E3)", "#546E7A"),
+        ("r11: foo bar → \"no such command: foo\"", "#C62828"),
+    ]
+    for i, (ntxt, ncol) in enumerate(notes):
+        ax_c.text(8, 286 + i * 11, f"• {ntxt}", fontsize=6.5, fontweight="bold", color=ncol, va="center")
+
+    fig.suptitle(
+        "図 16.4  osbook_day16b: strchr() によるコマンドライン分割と echo / 未知コマンド実行",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.98, top=0.90, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_05_print_wrap_scroll_and_boundaries(output_path: Path | str) -> Path:
+    """Figure 16.5: Print() 60-col wrap & E4 double newline, DrawCursor overhead (E6), E2/E5."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.0), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.12, 1.0], height_ratios=[1.02, 1.0], hspace=0.34, wspace=0.18)
+
+    # ---- Panel A (top left): 60-col Wrap & E4 Double Newline ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 68)
+    ax_a.set_ylim(-0.6, 5.2)
+    ax_a.set_title(
+        "A. 60 列折り返し境界と E4 二重改行（Print(\"...\") + Print(\"\\n\")）",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+    ax_a.set_xlabel("列番号 cursor_.x (0..59)", fontsize=8.2, color="#37474F")
+    ax_a.set_yticks([])
+
+    # Vertical boundary guides
+    ax_a.axvline(58, color="#1565C0", lw=1.0, ls=":")
+    ax_a.axvline(59, color="#F57F17", lw=1.1, ls="--")
+    ax_a.axvline(60, color="#C62828", lw=1.4, ls="-")
+
+    cases = [
+        (4.1, 1, 58, "#BBDEFB", "#1565C0", "① '>' + 入力上限 (58 文字): cursor_.x = 59 停止"),
+        (3.1, 0, 59, "#C8E6C9", "#2E7D32", "② Print(59 文字): cursor_.x = 59（折り返し無し）"),
+        (2.1, 0, 60, "#FFE0B2", "#EF6C00", "③ Print(60 文字): 60 文字目書込直後に newline() → (0, y+1)"),
+        (1.1, 0, 60, "#FFCDD2", "#C62828", "④ 60 文字 + '\\n': 空行 1 行余分に進行 → (0, y+2)  [E4]"),
+    ]
+    for y, start, width, fc, ec, lbl in cases:
+        if start > 0:
+            ax_a.add_patch(Rectangle((0, y - 0.25), 1, 0.5, facecolor="#CFD8DC", edgecolor="#455A64", lw=0.8))
+            ax_a.text(0.5, y, ">", ha="center", va="center", fontsize=6.5, fontweight="bold", family="monospace")
+        ax_a.add_patch(Rectangle((start, y - 0.25), width, 0.5, facecolor=fc, edgecolor=ec, lw=1.1))
+        ax_a.text(start + 1.0, y, lbl, ha="left", va="center", fontsize=6.7, fontweight="bold", color="#263238")
+
+    # Show extra wrap arrows on case 3 and 4
+    ax_a.annotate("wrap!", xy=(60.2, 2.1), xytext=(62.2, 2.1),
+                  fontsize=6.6, fontweight="bold", color="#E65100", va="center",
+                  arrowprops=dict(arrowstyle="<-", color="#E65100", lw=1.1))
+    ax_a.annotate("+2 行!", xy=(60.2, 1.1), xytext=(62.2, 1.1),
+                  fontsize=6.6, fontweight="bold", color="#B71C1C", va="center",
+                  arrowprops=dict(arrowstyle="<-", color="#B71C1C", lw=1.1))
+
+    # Concrete example at bottom
+    ax_a.add_patch(FancyBboxPatch((0.5, -0.35), 66.5, 0.85,
+                                  boxstyle="round,pad=0.1,rounding_size=0.3",
+                                  facecolor="#FFEBEE", edgecolor="#C62828", lw=0.9))
+    ax_a.text(33.75, 0.075,
+              "実例: \"no such command: \" (17) + 'x'×43 = 60 文字ちょうど → 空行が 1 行挿入され、'>' が y+3 に出力",
+              ha="center", va="center", fontsize=6.5, fontweight="bold", color="#B71C1C")
+    ax_a.text(57.7, 4.78, "58", ha="right", va="center", fontsize=6.2, fontweight="bold", color="#1565C0")
+    ax_a.text(59.0, 4.78, "59", ha="center", va="center", fontsize=6.2, fontweight="bold", color="#E65100")
+    ax_a.text(60.4, 4.78, "60", ha="left", va="center", fontsize=6.2, fontweight="bold", color="#B71C1C")
+    ax_a.set_xticks([0, 10, 20, 30, 40, 50, 60])
+    ax_a.tick_params(labelsize=7.2)
+
+    # ---- Panel B (top right): DrawCursor() Call Count per Enter (E6) ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    br = TerminalEchoSimulator.draw_cursor_breakdown()
+    labels = [str(r["input"]) for r in br]
+    counts = [int(r["calls"]) for r in br]
+    bar_colors = ["#1E88E5", "#43A047", "#78909C", "#E53935"]
+    ys = np.arange(len(labels))
+    bars = ax_b.barh(ys, counts, color=bar_colors, edgecolor="#263238", height=0.58, alpha=0.9)
+    ax_b.set_yticks(ys)
+    ax_b.set_yticklabels(labels, fontsize=8.0, fontweight="bold")
+    ax_b.invert_yaxis()
+    ax_b.set_xlim(0, 14.5)
+    ax_b.set_xlabel("Enter 1 回あたりの DrawCursor() 呼出回数", fontsize=8.2, color="#37474F")
+    ax_b.set_title(
+        "B. Enter 押下時の DrawCursor() 重複呼出 (E6)  /  転送 121,024 px",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+    ax_b.grid(axis="x", alpha=0.35)
+    ax_b.grid(axis="y", alpha=0.0)
+    for bar, r in zip(bars, br):
+        c = int(r["calls"])
+        ax_b.text(c + 0.25, bar.get_y() + bar.get_height() / 2,
+                  f"{c} 回", va="center", ha="left", fontsize=7.8, fontweight="bold", color="#263238")
+    ax_b.text(0.5, -0.17,
+              "※ 理想は InputKey 開始/終了の 2 回のみ。Print() を複数回呼ぶため最大 5× 重複（VRAM 転送は常に 488×248）",
+              transform=ax_b.transAxes, ha="center", va="top", fontsize=6.4, color="#546E7A")
+
+    # ---- Panel C (bottom left): E2 cursor_visible_ Desync Timeline ----
+    ax_c = fig.add_subplot(gs[1, 0])
+    ax_c.set_facecolor("#FFFFFF")
+    events = ["起動後\nPrint('>')", "Blink #1\n(0.5 s)", "Blink #2\n(1.0 s)", "Blink #3\n(1.5 s)", "Blink #4\n(2.0 s)"]
+    flag_vals = [0, 1, 0, 1, 0]       # internal cursor_visible_
+    screen_vals = [1, 1, 0, 1, 0]     # drawn white on screen
+    x_ev = np.arange(len(events))
+
+    ax_c.step(x_ev, [v + 0.04 for v in screen_vals], where="post", color="#1E88E5", lw=2.4,
+              label="実際の画面カーソル (白=1 / 黒=0)")
+    ax_c.step(x_ev, [v - 0.04 for v in flag_vals], where="post", color="#E53935", lw=2.2, ls="--",
+              label="内部フラグ cursor_visible_")
+    ax_c.axvspan(0, 1, color="#FFEBEE", alpha=0.55, label="不整合区間 (E2)")
+    ax_c.set_xticks(x_ev)
+    ax_c.set_xticklabels(events, fontsize=7.4, fontweight="bold")
+    ax_c.set_yticks([0, 1])
+    ax_c.set_yticklabels(["OFF (0)", "ON (1)"], fontsize=7.8, fontweight="bold")
+    ax_c.set_ylim(-0.3, 1.48)
+    ax_c.set_title("C. E2: Print('>') 後の cursor_visible_ 不整合（初回点滅が空振り）",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_c.legend(loc="upper right", fontsize=6.7, frameon=True)
+    ax_c.grid(axis="both", alpha=0.3)
+    ax_c.annotate("白→白 (1 拍遅延)", xy=(0.5, 1.04), xytext=(0.5, 1.25),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#B71C1C",
+                  arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.1))
+
+    # ---- Panel D (bottom right): E5 Backspace Erasing Prompt '>' ----
+    ax_d = fig.add_subplot(gs[1, 1])
+    ax_d.set_facecolor("#FFFFFF")
+    ax_d.set_xlim(0, 100)
+    ax_d.set_ylim(0, 100)
+    ax_d.axis("off")
+    ax_d.set_title("D. E5: Backspace によるプロンプト '>' 消去の再現",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    steps = [
+        ("Step 1: 初期状態", "画面: [>][■][ ][ ]", "cursor_.x=1, linebuf_index_=0", "#E8F5E9", "#2E7D32"),
+        ("Step 2: BS 押下", "if (cursor_.x > 0) → 真!", "--cursor_.x で x=0 へ移動", "#FFF3E0", "#EF6C00"),
+        ("Step 3: 消去後", "画面: [■][ ][ ][ ]", "'>' 消滅! (index は 0 維持)", "#FFEBEE", "#C62828"),
+    ]
+    for i, (st, scr, meta, fc, ec) in enumerate(steps):
+        y = 70 - i * 28
+        ax_d.add_patch(FancyBboxPatch((3, y), 94, 21,
+                                      boxstyle="round,pad=0.3,rounding_size=1.0",
+                                      facecolor=fc, edgecolor=ec, lw=1.3))
+        ax_d.text(6.0, y + 14.5, st, fontsize=7.6, fontweight="bold", color=ec, va="center")
+        ax_d.text(6.0, y + 6.5, scr, fontsize=7.4, fontweight="bold", color="#263238",
+                  va="center")
+        ax_d.text(94.0, y + 10.5, meta, fontsize=6.7, color="#37474F",
+                  ha="right", va="center")
+        if i < 2:
+            ax_d.annotate("", xy=(50, y - 6.5), xytext=(50, y - 0.5),
+                          arrowprops=dict(arrowstyle="-|>", color="#455A64", lw=1.4))
+
+    ax_d.text(50, 5.0,
+              "原因: 保護条件が linebuf_index_ > 0 ではなく cursor_.x > 0 のみ",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#37474F")
+
+    fig.suptitle(
+        "図 16.5  Terminal::Print() の 60 列折り返し境界・DrawCursor 重複・E2/E4/E5 挙動解剖",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.05, right=0.98, top=0.89, bottom=0.07)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_06_day16b_commits_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.6: 7-commit evolution, ExecuteLine() progression, and E1-E6 pitfalls matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[1.0, 1.05], width_ratios=[1.18, 1.0], hspace=0.32, wspace=0.14)
+
+    # ---- Panel A: 7-Commit Diff Timeline ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    commits = Day16bDiffCatalog.COMMITS
+    xs = np.arange(len(commits))
+    adds = [c["add"] for c in commits]
+    dels = [-c["del"] for c in commits]
+    ax_a.bar(xs, adds, color="#43A047", edgecolor="#1B5E20", width=0.58, label="追加行数 (+)")
+    ax_a.bar(xs, dels, color="#E53935", edgecolor="#B71C1C", width=0.58, label="削除行数 (-)")
+    ax_a.axhline(0, color="#263238", lw=1.0)
+    ax_a.set_xticks(xs)
+    short_labels = [
+        f"{c['hash']}\n" + lbl
+        for c, lbl in zip(
+            commits,
+            ["タグ整理", "echo実装", "未知cmd\n(E1混入)", "echo改行", "空行抑止", "タグ修正", "NULL修正\n(E1解消)"],
+        )
+    ]
+    ax_a.set_xticklabels(short_labels, fontsize=6.9, fontweight="bold")
+    ax_a.set_ylabel("変更行数", fontsize=8.5, color="#37474F")
+    ax_a.set_ylim(-26, 68)
+    ax_a.set_title(
+        "A. osbook_day16a → osbook_day16b 全 7 コミット差分（raw +72/-26, net +67/-21）",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+    ax_a.legend(loc="upper right", fontsize=7.5, frameon=True)
+    ax_a.grid(axis="y", alpha=0.35)
+    ax_a.grid(axis="x", alpha=0.0)
+
+    for i, c in enumerate(commits):
+        if c["add"] > 0:
+            ax_a.text(i, c["add"] + 1.5, f"+{c['add']}", ha="center", va="bottom",
+                      fontsize=6.9, fontweight="bold", color="#1B5E20")
+        if c["del"] > 0:
+            ax_a.text(i, -c["del"] - 1.5, f"-{c['del']}", ha="center", va="top",
+                      fontsize=6.9, fontweight="bold", color="#B71C1C")
+
+    ax_a.annotate("E1 混入", xy=(2, 18.0), xytext=(2.0, 42.0),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#B71C1C",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.1))
+    ax_a.annotate("E1 修正!", xy=(6, 8.0), xytext=(5.8, 34.0),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.1))
+
+    # ---- Panel B: ExecuteLine() 4-Stage Evolution ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. ExecuteLine() の 4 段階進化（6db1abe → 1c63f62）",
+        fontsize=10.2, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    stages = [
+        ("6db1abe", "strncmp(buf, \"echo \", 5) == 0", "echo のみ / 改行なし / 未知 cmd 無視", "△ 最小プロトタイプ", "#FFFDE7", "#B26A00"),
+        ("c166c93", "strchr + strcmp + else 未知cmd", "echo 単独で first_arg==nullptr を参照", "× NULL 逆参照 (E1)", "#FFEBEE", "#C62828"),
+        ("5994be2\n342393c", "Print(\"\\n\") + command[0] != 0", "改行追加・空 Enter でエラー抑止", "△ E1 がまだ残存", "#FFF3E0", "#EF6C00"),
+        ("1c63f62", "if (first_arg) Print(first_arg);", "osbook_day16b 最終版（NULL 安全）", "○ 全テストパス", "#E8F5E9", "#2E7D32"),
+    ]
+    for i, (h, decl, mem, verdict, fc, ec) in enumerate(stages):
+        y = 74 - i * 21.5
+        ax_b.add_patch(FancyBboxPatch((2, y), 96, 16.5,
+                                      boxstyle="round,pad=0.3,rounding_size=1.0",
+                                      facecolor=fc, edgecolor=ec, lw=1.3))
+        label_h = h.replace("\n", "/")
+        ax_b.text(4.2, y + 11.8, f"{label_h}  |  {decl}", fontsize=6.9, fontweight="bold",
+                  color="#263238", va="center")
+        ax_b.text(4.2, y + 4.8, mem, fontsize=6.6, color="#37474F", va="center")
+        ax_b.text(95.5, y + 4.8, verdict, fontsize=6.8, fontweight="bold", color=ec,
+                  ha="right", va="center")
+
+    # ---- Panel C: E1-E6 Pitfalls Matrix ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(0, 100)
+    ax_c.set_ylim(0, 100)
+    ax_c.axis("off")
+    ax_c.set_title(
+        "C. osbook_day16b 実バグ・設計上の落とし穴監査（E1〜E6）",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    col_x = [1.5, 6.5, 13.5, 34.5, 49.0, 77.0]
+    headers = ["ID", "重要度", "項目", "対象箇所", "現象 / 原因", "対策・今後への接続"]
+    ax_c.add_patch(Rectangle((1.0, 86), 98.0, 9.5, facecolor="#1A237E", edgecolor="none"))
+    for x, h in zip(col_x, headers):
+        ax_c.text(x + 0.5, 90.8, h, color="#FFFFFF", fontsize=7.6, fontweight="bold", va="center")
+
+    pitfalls = Day16bDiffCatalog.audit_pitfalls()
+    row_h = 13.2
+    sev_colors = {"高": ("#FFCDD2", "#B71C1C"), "中": ("#FFE0B2", "#E65100"), "低": ("#E3F2FD", "#1565C0")}
+    for i, p in enumerate(pitfalls):
+        y = 86 - (i + 1) * row_h
+        bg = "#FAFAFA" if i % 2 == 0 else "#FFFFFF"
+        ax_c.add_patch(Rectangle((1.0, y), 98.0, row_h, facecolor=bg, edgecolor="#CFD8DC", lw=0.7))
+        sfc, stc = sev_colors[p["severity"]]
+        ax_c.text(col_x[0] + 0.5, y + row_h / 2, p["id"], fontsize=7.6, fontweight="bold",
+                  color="#1A237E", va="center")
+        ax_c.add_patch(FancyBboxPatch((col_x[1] + 0.4, y + 3.2), 5.2, 6.8,
+                                      boxstyle="round,pad=0.1,rounding_size=0.6",
+                                      facecolor=sfc, edgecolor=stc, lw=0.8))
+        ax_c.text(col_x[1] + 3.0, y + row_h / 2, p["severity"], fontsize=7.0, fontweight="bold",
+                  color=stc, ha="center", va="center")
+        ax_c.text(col_x[2] + 0.5, y + row_h / 2, p["title"], fontsize=6.7, fontweight="bold",
+                  color="#263238", va="center")
+        ax_c.text(col_x[3] + 0.5, y + row_h / 2, p["file"], fontsize=6.4, color="#37474F",
+                  family="monospace", va="center")
+        ax_c.text(col_x[4] + 0.5, y + row_h / 2, p["detail"], fontsize=6.3, color="#37474F", va="center")
+        ax_c.text(col_x[5] + 0.5, y + row_h / 2, p["fix"], fontsize=6.4, color="#1B5E20", va="center")
+
+    fig.suptitle(
+        "図 16.6  osbook_day16b コミット進化・ExecuteLine() 修正履歴と 6 大落とし穴監査（E1〜E6）",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.90, bottom=0.03)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

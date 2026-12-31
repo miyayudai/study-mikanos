@@ -375,6 +375,9 @@ add_test(NAME test_ch15_os_chapter15_exercises COMMAND ch15_os_chapter15_exercis
 add_executable(ch16_key_routing src/ch16/os_chapter16_key_routing.cpp)
 add_test(NAME test_ch16_key_routing COMMAND ch16_key_routing)
 
+add_executable(ch16_echo_command src/ch16/os_chapter16_echo_command.cpp)
+add_test(NAME test_ch16_echo_command COMMAND ch16_echo_command)
+
 
 
 

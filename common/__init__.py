@@ -840,6 +840,11 @@ from common.os_sim import (
     generate_ch16_01_layer_task_map_and_key_routing,
     generate_ch16_02_input_key_scroll_and_draw_area,
     generate_ch16_03_day16a_commits_linebuf_and_pitfalls,
+    Day16bDiffCatalog,
+    TerminalEchoSimulator,
+    generate_ch16_04_strchr_split_and_execute_line,
+    generate_ch16_05_print_wrap_scroll_and_boundaries,
+    generate_ch16_06_day16b_commits_and_pitfalls,
 )
 
 __all__ = [
@@ -1682,4 +1687,9 @@ __all__ = [
     "generate_ch16_01_layer_task_map_and_key_routing",
     "generate_ch16_02_input_key_scroll_and_draw_area",
     "generate_ch16_03_day16a_commits_linebuf_and_pitfalls",
+    "Day16bDiffCatalog",
+    "TerminalEchoSimulator",
+    "generate_ch16_04_strchr_split_and_execute_line",
+    "generate_ch16_05_print_wrap_scroll_and_boundaries",
+    "generate_ch16_06_day16b_commits_and_pitfalls",
 ]
