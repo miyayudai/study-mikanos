@@ -69585,3 +69585,658 @@ def generate_ch16_18_day16f_commits_and_pitfalls(output_path: Path | str) -> Pat
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 16 Comprehensive Exercises (16.1–16.6: osbook_day16a–day16f)
+# =============================================================================
+
+
+@dataclass
+class Chapter16QuizQuestion:
+    """Single multiple-choice quiz question for Chapter 16 comprehensive exercises."""
+
+    question_id: str
+    section: str
+    question: str
+    options: list[str]
+    correct_index: int
+    explanation: str
+
+
+class Chapter16Quiz:
+    """Self-graded 12-question quiz spanning 16.1–16.6 (2 questions per section)."""
+
+    SECTIONS: list[str] = ["16.1", "16.2", "16.3", "16.4", "16.5", "16.6"]
+
+    def __init__(self) -> None:
+        self.questions: list[Chapter16QuizQuestion] = [
+            Chapter16QuizQuestion(
+                question_id="Q1",
+                section="16.1",
+                question="osbook_day16a で active_layer のキー入力を担当タスクへ配送するデータ構造と、b79354a→2d6e7fc で修正されたバグは？",
+                options=[
+                    "std::vector<uint64_t> で配送し、linebuf_ が 128 B→61 B に縮小された",
+                    "layer_task_map (std::map<unsigned int, uint64_t>*) で配送し、配列 61 B に対し上限 126 のバッファオーバーフローを 128 B へ修正した",
+                    "グローバル変数 terminal_task_id のみで配送し、modifier バイトを削除した",
+                    "IDT 割り込みベクタ 0x42 を新設し、TaskTerminal が直接 xHCI をポーリングするよう変更した",
+                ],
+                correct_index=1,
+                explanation=(
+                    "main.cpp が layer_task_map を参照して active_layer に対応するタスクへ Message::kKeyPush を送ります。"
+                    "また b79354a では配列サイズ 61 に対して上限 126 を許容するバグが混入し、2d6e7fc で kLineMax=128 に修正されました。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q2",
+                section="16.1",
+                question="osbook_day16a の c4db544 で通常文字・Backspace の再描画領域を 16×16 DrawArea に限定した際の、全画面 Draw (496×276) 比の削減倍率は？",
+                options=[
+                    "約 1.13× 削減 (496×276 → 488×248)",
+                    "約 16.03× 削減 (121,024 → 7,552 px)",
+                    "約 534.75× 削減 (136,896 → 256 px)",
+                    "約 1,303.77× 削減 (136,896 → 105 px)",
+                ],
+                correct_index=2,
+                explanation=(
+                    "通常文字・BS の DrawArea は 16×16 = 256 px のため、496×276 = 136,896 px に対して "
+                    "136,896 / 256 = 534.75× 削減となります（なお Enter 改行は 488×248 = 121,024 px で 1.13×）。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q3",
+                section="16.2",
+                question="osbook_day16b の ExecuteLine() がコマンド名と引数を分割する手法と、c166c93→1c63f62 で修正された実バグ E1 は？",
+                options=[
+                    "std::istringstream でヒープ分割し、空行でパニックするバグを修正した",
+                    "strtok() でグローバル状態を使い、echo の末尾改行を削除した",
+                    "memmove() で linebuf_ を左シフトし、Backspace の文字数を固定した",
+                    "strchr(&linebuf_[0], ' ') で in-place 分割（ヒープ割当ゼロ）し、引数なし echo での first_arg==nullptr 逆参照を修正した",
+                ],
+                correct_index=3,
+                explanation=(
+                    "ExecuteLine() は strchr(&linebuf_[0], ' ') で空白を '\\0' に書き換えて in-place 分割します。"
+                    "c166c93 では first_arg が nullptr でも Print(first_arg) を呼んでしまい、1c63f62 で if (first_arg) ガードが追加されました。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q4",
+                section="16.2",
+                question="MikanTerm (60 列) で初期プロンプト '>' が 1 文字表示されているとき、1 行に入力可能な最大文字数（改行・NUL を除く）は？",
+                options=[
+                    "58 文字（'>' の 1 列とカーソル/右端 1 列を確保）",
+                    "60 文字（プロンプトを上書きして全幅使用）",
+                    "126 文字（kLineMax=128 から自動改行しない）",
+                    "17 文字（Text Box Test と同一上限）",
+                ],
+                correct_index=0,
+                explanation=(
+                    "Terminal::Terminal() が初期プロンプト '>' を描くため 1 列を消費し、"
+                    "右端カーソル位置を含め 1 行あたり 58 文字が折り返し前の実入力上限となります（MAX_TYPED_AFTER_PROMPT=58）。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q5",
+                section="16.3",
+                question="osbook_day16c の clear コマンドが InnerSize (488×248 = 121,024 px) を消去する際、60×15 文字領域 (480×240) などの内訳は？",
+                options=[
+                    "文字領域 115,200 px + タイトルバー 5,824 px = 121,024 px",
+                    "文字領域 115,200 px + 黒余白 4,356 px + 暗枠 735 px + 未描画端 733 px = 121,024 px",
+                    "文字領域 120,000 px + 暗枠 1,024 px = 121,024 px",
+                    "文字領域 102,816 px + 未消去帯 18,208 px = 121,024 px",
+                ],
+                correct_index=1,
+                explanation=(
+                    "FillRectangle(*window_->InnerWriter(), {4, 4}, {8*60, 16*15}, {0, 0, 0}) は 480×240 = 115,200 px を消去します。"
+                    "残り 5,824 px は黒余白 4,356 px・暗枠 735 px・未描画端 733 px の 3 領域に分かれます。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q6",
+                section="16.3",
+                question="落とし穴 C5 で InnerWriter() の代わりに Writer() を誤って渡して {4, 4}, {480, 240} を黒塗りしたとき、破壊されるタイトルバー・閉じるボタン・未消去画素数は？",
+                options=[
+                    "タイトルバー 4,080 px・閉じるボタン 64 px・未消去 5,824 px",
+                    "タイトルバー 0 px・閉じるボタン 0 px・未消去 121,024 px",
+                    "タイトルバー 8,160 px・閉じるボタン 126 px・未消去 12,384 px",
+                    "タイトルバー 12,384 px・閉じるボタン 256 px・未消去 8,160 px",
+                ],
+                correct_index=2,
+                explanation=(
+                    "外枠座標 (4, 4) から 480×240 を塗ると、タイトルバー 8,160 px・閉じるボタン 126 px が黒く破壊され、"
+                    "下端 11,520 px と右端 864 px の計 12,384 px が消去漏れになります。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q7",
+                section="16.4",
+                question="pci::MakeAddress(0, 1, 0, 0) の 32-bit 値と、InitializePCI() が xHCI (0x0c, 0x03, 0x30) を %08x で表示した際にリトルエンディアン逆転する値は？",
+                options=[
+                    "0x00000800 と 0x0c033000",
+                    "0x80010000 と 0x30030c00",
+                    "0x80000100 と 0x000c0330",
+                    "0x80000800 と 0x0030030c",
+                ],
+                correct_index=3,
+                explanation=(
+                    "CONFIG_ADDRESS は (1<<31)|(bus<<16)|(dev<<11)|(func<<8)|(reg&0xfc) なので (0,1,0,0) は 0x80000800 です。"
+                    "ClassCode (base=0x0c, sub=0x03, interface=0x30) を uint32_t としてリトルエンディアン表示すると 0x0030030c になります。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q8",
+                section="16.4",
+                question="osbook_day16d の commit c68deff で Vendor ID 表示を追加した際、char s[64] に対する通常出力文字数と最悪ケースの残り余裕バイト数は？",
+                options=[
+                    "通常 41 文字 (42 B)・最悪 43 文字 (44 B)・余裕 20 B",
+                    "通常 33 文字 (34 B)・最悪 41 文字 (42 B)・余裕 22 B",
+                    "通常 60 文字 (61 B)・最悪 64 文字 (65 B)・オーバーフロー 1 B",
+                    "通常 24 文字 (25 B)・最悪 32 文字 (33 B)・余裕 31 B",
+                ],
+                correct_index=0,
+                explanation=(
+                    "ab7ee99 では 33 文字 (34 B)、vendor_id を追加した c68deff では通常 41 文字 (42 B)・最悪 43 文字 (44 B) となり、"
+                    "64 B バッファに対して 20 B の余裕があります。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q9",
+                section="16.5",
+                question="osbook_day16e で cmd_history_ に採用された型・メモリ量と、Up/Down 矢印キーの USB HID キーコードおよび再描画画素数は？",
+                options=[
+                    "std::vector<std::string> (動的確保)・Up=0x26 / Down=0x28・121,024 px",
+                    "std::deque<std::array<char, 128>> (resize(8)=1,024 B)・Up=0x52 / Down=0x51・7,552 px",
+                    "std::list<char[64]> (512 B)・Up=0x51 / Down=0x52・256 px",
+                    "std::array<char, 1024> (リングバッファ)・Up=0x48 / Down=0x50・105 px",
+                ],
+                correct_index=1,
+                explanation=(
+                    "cmd_history_ は std::deque<std::array<char, 128>> で resize(8) により 1,024 B を確保します（先頭挿入・末尾削除 O(1)）。"
+                    "HID キーコードは Up=0x52 (+1), Down=0x51 (-1)、draw_area は {{16, 28+16y}, {472, 16}} = 7,552 px でプロンプト '>' を保護します。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q10",
+                section="16.5",
+                question="osbook_day16e の commit 1dfc4f3 で混入し ab695ed で 1 行移動により修正された実バグ H1 の原因は？",
+                options=[
+                    "cmd_history_index_ を 0 で初期化したため 1 件目がスキップされた",
+                    "pop_back() の代わりに pop_front() を呼んで履歴が常に空になった",
+                    "ExecuteLine() の先頭で linebuf_index_ = 0; を先行代入したため履歴保存が常に 0 件になった",
+                    "Up と Down の方向符号を逆にして配列境界外へアクセスした",
+                ],
+                correct_index=2,
+                explanation=(
+                    "1dfc4f3 では linebuf_index_ を 0 にクリアした後で if (linebuf_[0] != 0) や履歴保存の判定を行っていたため "
+                    "履歴が空のままになっており、ab695ed で linebuf_index_ = 0; の位置を移動して修正しました。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q11",
+                section="16.6",
+                question="osbook_day16f (68e88c0) の実ソース差分として正しい記述は？（事前メモとの相違点 S1・ID シフト S4）",
+                options=[
+                    "非アクティブウィンドウのカーソル点滅タイマを停止するコードが 75 行追加された",
+                    "TaskIdle が削除され、Main が常時 HLT する単一タスク構成へ戻された",
+                    "Terminal::BlinkCursor() だけを変更し、TaskB と task_b_window は残された",
+                    "TaskB / task_b_window が完全削除 (-75 行) され、TaskTerminal のタスク ID が 4 → 3 へシフトした",
+                ],
+                correct_index=3,
+                explanation=(
+                    "事前メモでは「非アクティブカーソル停止」とされていましたが、実差分 (87a4bad + 68e88c0) は "
+                    "main.cpp (-65), terminal.cpp (-8), terminal.hpp (-2) の計 -75 行で TaskB / task_b_window を完全削除したものです。"
+                    "これにより TaskTerminal ID が 4 → 3 へシフトします。"
+                ),
+            ),
+            Chapter16QuizQuestion(
+                question_id="Q12",
+                section="16.6",
+                question="60 秒 (6,000 ticks) 決定論的シミュレーションにおける day16e → day16f の HLT 滞在率・再描画画素数削減倍率と、残存監査項目 S2 は？",
+                options=[
+                    "HLT 0.00% → 98.00%、画素数 101,849,400 → 3,007,800 px (33.86× 削減)、S2 として TaskTerminal の IF=0 リーク 120 回が残存",
+                    "HLT 50.00% → 100.00%、画素数 3,007,800 → 511,800 px (5.88× 削減)、IF=0 リークは 0 回に解消",
+                    "HLT 0.00% → 50.00%、画素数 136,896 → 105 px (1,303.77× 削減)、100 Hz 割り込みは完全停止",
+                    "HLT 98.00% → 98.00%、画素数変化なし (1.00×)、TaskB が level 0 で常駐",
+                ],
+                correct_index=0,
+                explanation=(
+                    "TaskB 削除により HLT 滞在率は 0.00% → 98.00% (5,880 / 6,000 ticks)、再描画画素数は "
+                    "101,849,400 → 3,007,800 px (33.86× 削減) へ劇的に改善します。"
+                    "ただし TaskTerminal の IF=0 リーク 120 回 (S2) や main_window 二重描画 (S3) は残存し、発展案 bonus では 511,800 px (さらに 5.88× 削減) に到達します。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[str, int]) -> dict[str, object]:
+        """Evaluate submitted answers and compute section-wise mastery rates."""
+        correct_count = 0
+        details: list[dict[str, object]] = []
+        section_totals: dict[str, int] = {}
+        section_correct: dict[str, int] = {}
+
+        for q in self.questions:
+            chosen = user_answers.get(q.question_id, -1)
+            is_correct = chosen == q.correct_index
+            if is_correct:
+                correct_count += 1
+            section_totals[q.section] = section_totals.get(q.section, 0) + 1
+            section_correct[q.section] = section_correct.get(q.section, 0) + (1 if is_correct else 0)
+            details.append(
+                {
+                    "id": q.question_id,
+                    "section": q.section,
+                    "chosen": chosen,
+                    "correct": q.correct_index,
+                    "is_correct": is_correct,
+                    "explanation": q.explanation,
+                }
+            )
+
+        total = len(self.questions)
+        pct = 100.0 * correct_count / total if total else 0.0
+        mastery_rates = {
+            sec: (100.0 * section_correct[sec] / section_totals[sec] if section_totals[sec] else 0.0)
+            for sec in self.SECTIONS
+        }
+        return {
+            "total_questions": total,
+            "correct_count": correct_count,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter16TheoryValidator:
+    """Self-checking validators for Chapter 16 fill-in-the-blank exercises."""
+
+    @staticmethod
+    def validate_key_routing(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16a_commits": 8,
+            "linebuf_size": 128,
+            "bug_61_size": 61,
+            "key_draw_px": 256,
+            "enter_draw_px": 121024,
+            "full_draw_px": 136896,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.1 検証不一致: {key} (期待={exp}, 入力={got})"
+        sp = answers.get("key_speedup")
+        if not isinstance(sp, (int, float)) or abs(float(sp) - (136896 / 256)) > 0.05:
+            return False, f"16.1 検証不一致: key_speedup (期待≈534.75, 入力={sp})"
+        return True, "正解！16.1 (osbook_day16a) の layer_task_map 配送・128B 修正・DrawArea 534.75× 削減を確認しました。"
+
+    @staticmethod
+    def validate_echo_command(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16b_commits": 7,
+            "prompt_char": ">",
+            "max_typed_after_prompt": 58,
+            "split_offset_hello": 4,
+            "split_offset_echo_only": -1,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.2 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！16.2 (osbook_day16b) の strchr in-place 分割・プロンプト上限 58・E1 NULL ガード修正を確認しました。"
+
+    @staticmethod
+    def validate_clear_command(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16c_commits": 2,
+            "net_delta": -2,
+            "inner_total": 121024,
+            "clear_grid": 115200,
+            "black_padding": 4356,
+            "dark_border": 735,
+            "unpainted_edge": 733,
+            "wrong_title_destroyed_px": 8160,
+            "wrong_close_overlap_px": 126,
+            "wrong_bottom_dirty_px": 12384,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.3 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！16.3 (osbook_day16c) の InnerSize 4 分割・C5 Writer() 誤用破壊幾何を確認しました。"
+
+    @staticmethod
+    def validate_lspci_command(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16d_commits": 2,
+            "make_addr_0_1_0_0": 0x80000800,
+            "le_u32_xhci": 0x0030030C,
+            "buf_size": 64,
+            "ab7ee99_chars": 33,
+            "c68deff_chars": 41,
+            "worst_chars": 43,
+            "worst_margin": 20,
+            "race_unmasked_corrupted": True,
+            "race_masked_corrupted": False,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.4 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！16.4 (osbook_day16d) の MakeAddress・LE 逆転・バッファ余裕 20 B・非原子 I/O 競合を確認しました。"
+
+    @staticmethod
+    def validate_command_history(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16e_commits": 3,
+            "history_size": 8,
+            "history_total_bytes": 1024,
+            "key_up": 0x52,
+            "key_down": 0x51,
+            "history_updown_px": 7552,
+            "enter_full_inner_px": 121024,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.5 検証不一致: {key} (期待={exp}, 入力={got})"
+        ratio = answers.get("history_vs_enter_ratio")
+        if not isinstance(ratio, (int, float)) or abs(float(ratio) - (121024 / 7552)) > 0.05:
+            return False, f"16.5 検証不一致: history_vs_enter_ratio (期待≈16.03, 入力={ratio})"
+        return True, "正解！16.5 (osbook_day16e) の deque 1,024 B・HID 0x52/0x51・7,552 px 部分描画・H1 修正を確認しました。"
+
+    @staticmethod
+    def validate_power_saving(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day16f_commits": 2,
+            "net_deletions": 75,
+            "terminal_id_before": 4,
+            "terminal_id_after": 3,
+            "hlt_ratio_before": 0.0,
+            "hlt_ratio_after": 0.98,
+            "pixels_day16e": 101849400,
+            "pixels_day16f": 3007800,
+            "pixels_bonus": 511800,
+            "if0_leaks_day16f": 120,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"16.6 検証不一致: {key} (期待={exp}, 入力={got})"
+        sp_f = answers.get("speedup_day16f")
+        if not isinstance(sp_f, (int, float)) or abs(float(sp_f) - (101849400 / 3007800)) > 0.05:
+            return False, f"16.6 検証不一致: speedup_day16f (期待≈33.86, 入力={sp_f})"
+        sp_b = answers.get("speedup_bonus_vs_f")
+        if not isinstance(sp_b, (int, float)) or abs(float(sp_b) - (3007800 / 511800)) > 0.05:
+            return False, f"16.6 検証不一致: speedup_bonus_vs_f (期待≈5.88, 入力={sp_b})"
+        return True, "正解！16.6 (osbook_day16f) の TaskB 削除実差分・ID シフト 4→3・HLT 98%・33.86× 削減を確認しました。"
+
+
+def plot_chapter16_exercises_summary(
+    output_path: Path | str = "16/result/fig16_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 16 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 11.4), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第16章 コマンド — 総合演習サマリ (osbook_day15d → day16a〜16f, 全24コミット・36監査項目)",
+        fontsize=13.8,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1 (Top-Left): Chapter 16 roadmap cards
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第16章 16.1〜16.6 ロードマップ (8 ファイル net +209/-105)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("16.1 キー入力配送 (day16a, 8 commits)", "layer_task_map・128B 修正・DrawArea 256 px (534.75×)・K1〜K6", "#FCE4EC", "#AD1457"),
+        ("16.2 echo コマンド (day16b, 7 commits)", "strchr in-place 分割・'>' 上限 58 文字・E1 NULL 修正・E1〜E6", "#FFF3E0", "#E65100"),
+        ("16.3 clear コマンド (day16c, 2 commits)", "InnerWriter 4 分割 (115,200+5,824 px)・C5 破壊幾何・C1〜C6", "#E3F2FD", "#1565C0"),
+        ("16.4 lspci コマンド (day16d, 2 commits)", "MakeAddress・LE 0x0030030c・64 B 余裕 20 B・P1〜P6", "#E8F5E9", "#2E7D32"),
+        ("16.5 コマンド履歴 (day16e, 3 commits)", "deque 8×128 B=1,024 B・HID 0x52/0x51・7,552 px・H1〜H6", "#F3E5F5", "#6A1B9A"),
+        ("16.6 省電力化 (day16f, 2 commits)", "TaskB 削除 (-75 行, S1)・ID 4→3・HLT 98%・33.86×・S1〜S6", "#E0F2F1", "#00695C"),
+    ]
+    y_pos = 0.895
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.056), 0.95, 0.120,
+            boxstyle="round,pad=0.008", facecolor=bg, edgecolor=border, lw=1.2,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.024, title, fontsize=8.0, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.026, desc, fontsize=6.9, color="#263238")
+        y_pos -= 0.158
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): Quiz & verification scope donut
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全12問 + C++20)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "16.1 キー配送\n(2問)",
+        "16.2 echo\n(2問)",
+        "16.3 clear\n(2問)",
+        "16.4 lspci\n(2問)",
+        "16.5 履歴\n(2問)",
+        "16.6 省電力\n(2問)",
+    ]
+    weights = [2, 2, 2, 2, 2, 2]
+    colors = ["#C2185B", "#F57C00", "#1976D2", "#2E7D32", "#7B1FA2", "#00796B"]
+    _, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.1f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.72,
+        labeldistance=1.20,
+        textprops=dict(fontsize=7.8, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.48, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+        at.set_fontsize(7.6)
+    ax2.text(0, 0, "Chapter 16\n6 Sections\n12 Quiz Qs", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): Terminal redraw pixel footprint comparison (log scale)
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. ターミナル描画操作ごとの転送画素数比較 (対数)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+
+    op_labels = [
+        "全画面\nDraw\n(496×276)",
+        "Enter/\nclear 内枠\n(488×248)",
+        "clear\n消去格子\n(480×240)",
+        "履歴\nUp/Down\n(472×16)",
+        "文字/BS\n入力\n(16×16)",
+        "カーソル\n点滅\n(7×15)",
+    ]
+    op_px = [136896, 121024, 115200, 7552, 256, 105]
+    op_colors = ["#B71C1C", "#E65100", "#1565C0", "#6A1B9A", "#2E7D32", "#00695C"]
+    xo = np.arange(len(op_labels))
+    bars = ax3.bar(xo, op_px, 0.56, color=op_colors, edgecolor="#263238", lw=0.8)
+    ax3.set_yscale("log")
+    ax3.set_ylim(50, 420000)
+    for bar, px in zip(bars, op_px):
+        ax3.text(
+            bar.get_x() + bar.get_width() / 2,
+            px * 1.18,
+            f"{px:,} px",
+            ha="center",
+            va="bottom",
+            fontsize=6.9,
+            fontweight="bold",
+            color="#263238",
+        )
+    ax3.set_xticks(xo)
+    ax3.set_xticklabels(op_labels, fontsize=7.0, fontweight="bold")
+    ax3.set_ylabel("再描画画素数 [px] (対数スケール)", fontsize=8.2, fontweight="bold")
+    ax3.grid(axis="y", which="both", linestyle="--", alpha=0.38)
+    ax3.annotate(
+        "136,896 / 256\n= 534.75× 削減",
+        xy=(4, 420),
+        xytext=(3.2, 24000),
+        ha="center",
+        fontsize=7.0,
+        fontweight="bold",
+        color="#1B5E20",
+        bbox=dict(facecolor="#E8F5E9", edgecolor="#2E7D32", boxstyle="round,pad=0.22"),
+        arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.2),
+    )
+
+    # Panel 4 (Bottom-Right): 60s (6,000 ticks) power saving comparison (day16e -> day16f -> bonus)
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 60 秒間 (6,000 ticks) 省電力化: 再描画画素数と HLT 滞在率", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+
+    modes = ["day16e\n(TaskB あり\nID=4)", "day16f\n(TaskB 削除\nID=3)", "発展案 bonus\n(IF=0/二重描画\n解消)"]
+    mpx = [101849400 / 1e6, 3007800 / 1e6, 511800 / 1e6]
+    hlt_pct = [0.0, 98.0, 98.0]
+    xm = np.arange(len(modes))
+    bw = 0.42
+    p_bars = ax4.bar(xm, mpx, bw, color=["#C62828", "#00796B", "#1565C0"], edgecolor="#263238", lw=0.85, label="60 秒間総再描画画素数 [Mpx]")
+    ax4.set_yscale("log")
+    ax4.set_ylim(0.2, 350)
+    for bar, val, raw in zip(p_bars, mpx, ["101.85 Mpx", "3.01 Mpx\n(33.86× 減)", "0.51 Mpx\n(5.88× 減)"]):
+        ax4.text(
+            bar.get_x() + bar.get_width() / 2,
+            val * 1.24,
+            raw,
+            ha="center",
+            va="bottom",
+            fontsize=7.0,
+            fontweight="bold",
+            color="#1A237E",
+        )
+    ax4.set_ylabel("総再描画画素数 [Mpx] (対数)", fontsize=8.2, fontweight="bold", color="#1E293B")
+    ax4.set_xticks(xm)
+    ax4.set_xticklabels(modes, fontsize=7.5, fontweight="bold")
+    ax4.grid(axis="y", which="both", linestyle="--", alpha=0.35)
+
+    ax4r = ax4.twinx()
+    ax4r.plot(xm, hlt_pct, color="#E65100", marker="D", markersize=6.8, lw=2.3, label="HLT 滞在率 [%] (右軸)")
+    for xi, hp in zip(xm, hlt_pct):
+        offset_y = 6.5 if hp < 50 else -11.5
+        ax4r.text(
+            xi,
+            hp + offset_y,
+            f"{hp:.0f}%",
+            ha="center",
+            va="center",
+            fontsize=7.6,
+            fontweight="bold",
+            color="#BF360C",
+            bbox=dict(facecolor="#FFF3E0", edgecolor="#FFB74D", boxstyle="round,pad=0.18", lw=0.8),
+        )
+    ax4r.set_ylabel("CPU HLT 滞在率 [%]", fontsize=8.2, fontweight="bold", color="#BF360C")
+    ax4r.set_ylim(-8, 118)
+
+    h1, lb1 = ax4.get_legend_handles_labels()
+    h2, lb2 = ax4r.get_legend_handles_labels()
+    ax4.legend(h1 + h2, lb1 + lb2, loc="upper right", fontsize=7.1, framealpha=0.93)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter16_mastery_radar(
+    output_path: Path | str = "16/result/fig16_ex2_ch16_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 16 6-axis section-wise mastery radar chart (DPI 300)."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    sections = ["16.1", "16.2", "16.3", "16.4", "16.5", "16.6"]
+    default_rates = {sec: 100.0 for sec in sections}
+    rates = mastery_rates if mastery_rates is not None else default_rates
+
+    labels = [
+        "16.1 キー配送\n(layer_task_map・256 px)",
+        "16.2 echo コマンド\n(strchr・E1 修正)",
+        "16.3 clear コマンド\n(InnerWriter・C5)",
+        "16.4 lspci コマンド\n(MakeAddress・LE)",
+        "16.5 コマンド履歴\n(deque 1,024 B・H1)",
+        "16.6 省電力化\n(TaskB 削除・HLT 98%)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(10.4, 9.2), subplot_kw=dict(polar=True), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#00796B", linewidth=2.6, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#4DB6AC", alpha=0.30)
+    ax.scatter(angles, values, color="#004D40", s=48, zorder=5)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 108)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 120, lbl,
+            fontsize=8.8, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(
+            r_label_angle, r + 4.5, f"{r}%",
+            color="#455A64", fontsize=8.0, fontweight="bold", ha="center", va="center",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="none", alpha=0.85, pad=0.8),
+        )
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第16章 コマンド 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13.5,
+        fontweight="bold",
+        color=title_color,
+        y=0.96,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.03, 0.96, 0.89])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

@@ -865,6 +865,11 @@ from common.os_sim import (
     generate_ch16_16_day16f_task_topology_and_id_shift,
     generate_ch16_17_power_saving_timeline_and_metrics,
     generate_ch16_18_day16f_commits_and_pitfalls,
+    Chapter16QuizQuestion,
+    Chapter16Quiz,
+    Chapter16TheoryValidator,
+    plot_chapter16_exercises_summary,
+    plot_chapter16_mastery_radar,
 )
 
 __all__ = [
@@ -1732,4 +1737,9 @@ __all__ = [
     "generate_ch16_16_day16f_task_topology_and_id_shift",
     "generate_ch16_17_power_saving_timeline_and_metrics",
     "generate_ch16_18_day16f_commits_and_pitfalls",
+    "Chapter16QuizQuestion",
+    "Chapter16Quiz",
+    "Chapter16TheoryValidator",
+    "plot_chapter16_exercises_summary",
+    "plot_chapter16_mastery_radar",
 ]
