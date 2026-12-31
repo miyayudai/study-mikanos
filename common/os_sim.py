@@ -66510,3 +66510,782 @@ def generate_ch16_06_day16b_commits_and_pitfalls(output_path: Path | str) -> Pat
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =========================================================================
+# Chapter 16.3: clear Command (osbook_day16c)
+# =========================================================================
+
+
+class Day16cDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day16b -> osbook_day16c."""
+
+    TAG_FROM = "osbook_day16b"
+    TAG_TO = "osbook_day16c"
+    UNIQUE_FILES = ["kernel/terminal.cpp"]
+    COMMITS = [
+        {
+            "hash": "8f31848",
+            "title": "remove review tags",
+            "files": 1,
+            "add": 0,
+            "del": 8,
+            "note": "term_ctor / input_key / execute_line / print のレビュー用コメント4組を削除",
+        },
+        {
+            "hash": "240c745",
+            "title": "implement clear command",
+            "files": 1,
+            "add": 6,
+            "del": 0,
+            "note": "ExecuteLine() に else if (strcmp(command, \"clear\") == 0) 分岐を追加",
+        },
+    ]
+
+    TERMINAL_CPP_LINES = [
+        ("day16a", 146, "InputKey / Scroll1"),
+        ("day16b", 197, "+ExecuteLine / echo / Print"),
+        ("day16c", 195, "+clear / -8 review tags"),
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        raw_add = sum(int(c["add"]) for c in cls.COMMITS)
+        raw_del = sum(int(c["del"]) for c in cls.COMMITS)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.UNIQUE_FILES),
+            "net_additions": 6,
+            "net_deletions": 8,
+            "net_delta": -2,
+            "raw_commit_additions": raw_add,
+            "raw_commit_deletions": raw_del,
+        }
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "C1",
+                "severity": "中",
+                "title": "cursor_.x = 0 暗黙依存",
+                "file": "kernel/terminal.cpp:50,111",
+                "detail": "clear 分岐は cursor_.y = 0 のみ更新。InputKey('\\n') の先行リセットに依存し、直接呼出時は (old_x, 0) に残る",
+                "fix": "clear 分岐内にも cursor_.x = 0; を明示するか不変条件を文書化",
+            },
+            {
+                "id": "C2",
+                "severity": "低",
+                "title": "余剰引数・先頭空白の扱い",
+                "file": "kernel/terminal.cpp:96,108",
+                "detail": "clear foo bar / clear  は first_arg を無視して消去を実行。\" clear\" は command=\"\" のため黙って無視",
+                "fix": "引数検査が必要なら first_arg != nullptr でエラー表示（POSIX clear は無引数）",
+            },
+            {
+                "id": "C3",
+                "severity": "低",
+                "title": "破壊的消去と転送帯域",
+                "file": "kernel/terminal.cpp:58,109",
+                "detail": "115,200 px (450 KiB) 消去＋121,024 px (472.75 KiB) 転送。スクロールバック履歴は 0 行保持で全消滅",
+                "fix": "スクロールバックは別リングバッファに保存（MikanOS は簡潔性優先）",
+            },
+            {
+                "id": "C4",
+                "severity": "中",
+                "title": "cursor_visible_ 不整合継続",
+                "file": "kernel/terminal.cpp:25,147",
+                "detail": "clear 前のフラグが false のまま Print(\">\") が白カーソルを描画するため、次回点滅で白→白の空振り",
+                "fix": "DrawCursor() 側または Print() 末尾で cursor_visible_ = true を同期",
+            },
+            {
+                "id": "C5",
+                "severity": "高",
+                "title": "Writer() / InnerWriter() 混同",
+                "file": "kernel/terminal.cpp:109",
+                "detail": "誤って Writer() に {4,4},{480,240} を渡すとタイトルバー 8,160 px (閉じるボタン 126 px) 破壊＋12,384 px 残存",
+                "fix": "InnerWriter() によるローカル座標隔離（または座標型を区別）",
+            },
+            {
+                "id": "C6",
+                "severity": "低",
+                "title": "strcmp 線形探索の拡張コスト",
+                "file": "kernel/terminal.cpp:103,108",
+                "detail": "if/else if 連鎖のため O(K) 比較（K=2: echo=1, clear=2, 未知=2）。今後 lspci, ls, cat 等で増加",
+                "fix": "コマンド増大時は関数ポインタ表・ハッシュ表ディスパッチへ移行",
+            },
+        ]
+
+
+class TerminalClearSimulator:
+    """Faithful osbook_day16c (commit 240c745) Terminal clear command simulator."""
+
+    ROWS = 15
+    COLUMNS = 60
+    LINE_MAX = 128
+    BYTES_PER_PIXEL = 4
+    TOP_LEFT_MARGIN = (4, 24)
+    BOTTOM_RIGHT_MARGIN = (4, 4)
+    INNER_SIZE = (488, 248)
+    OUTER_SIZE = (496, 276)
+    CLEAR_POS_INNER = (4, 4)
+    CLEAR_SIZE = (8 * COLUMNS, 16 * ROWS)  # (480, 240)
+    CLEAR_POS_OUTER = (TOP_LEFT_MARGIN[0] + CLEAR_POS_INNER[0], TOP_LEFT_MARGIN[1] + CLEAR_POS_INNER[1])  # (8, 28)
+
+    # Exact pixel partition of InnerSize (488 x 248 = 121,024 px)
+    INNER_PIXELS = INNER_SIZE[0] * INNER_SIZE[1]  # 121,024
+    CLEAR_PIXELS = CLEAR_SIZE[0] * CLEAR_SIZE[1]  # 115,200
+    BLACK_PADDING_PIXELS = (INNER_SIZE[0] - 2) * (INNER_SIZE[1] - 2) - CLEAR_PIXELS  # 4,356
+    DARK_BORDER_PIXELS = INNER_SIZE[0] + INNER_SIZE[1] - 1  # 735
+    UNPAINTED_EDGE_PIXELS = (INNER_SIZE[0] - 1) + (INNER_SIZE[1] - 1) - 1  # 733
+    SYNC_EXTRA_PIXELS = INNER_PIXELS - CLEAR_PIXELS  # 5,824
+
+    # Title bar & close button geometry in outer coordinates
+    TITLE_RECT = (3, 3, OUTER_SIZE[0] - 6, 18)  # x=3..492, y=3..20
+    CLOSE_RECT = (OUTER_SIZE[0] - 5 - 16, 5, 16, 14)  # x=475..490, y=5..18
+
+    @staticmethod
+    def _overlap_1d(a0: int, a1: int, b0: int, b1: int) -> int:
+        return max(0, min(a1, b1) - max(a0, b0))
+
+    @classmethod
+    def pixel_partition(cls) -> dict[str, int]:
+        return {
+            "inner_total": cls.INNER_PIXELS,
+            "clear_grid": cls.CLEAR_PIXELS,
+            "black_padding": cls.BLACK_PADDING_PIXELS,
+            "dark_border": cls.DARK_BORDER_PIXELS,
+            "unpainted_edge": cls.UNPAINTED_EDGE_PIXELS,
+            "sync_extra": cls.SYNC_EXTRA_PIXELS,
+        }
+
+    @classmethod
+    def wrong_writer_overlap(cls) -> dict[str, int]:
+        """Pitfall C5: Writer() called with {4, 4}, {480, 240} in outer coords."""
+        rx0, ry0, rx1, ry1 = 4, 4, 4 + cls.CLEAR_SIZE[0], 4 + cls.CLEAR_SIZE[1]
+        tx, ty, tw, th = cls.TITLE_RECT
+        cx, cy, cw, ch = cls.CLOSE_RECT
+        ox, oy = cls.CLEAR_POS_OUTER
+        cleared_text = cls._overlap_1d(rx0, rx1, ox, ox + cls.CLEAR_SIZE[0]) * cls._overlap_1d(
+            ry0, ry1, oy, oy + cls.CLEAR_SIZE[1]
+        )
+        return {
+            "title_destroyed_px": cls._overlap_1d(rx0, rx1, tx, tx + tw) * cls._overlap_1d(ry0, ry1, ty, ty + th),
+            "close_overlap_px": cls._overlap_1d(rx0, rx1, cx, cx + cw) * cls._overlap_1d(ry0, ry1, cy, cy + ch),
+            "text_cleared_px": cleared_text,
+            "bottom_dirty_px": cls.CLEAR_PIXELS - cleared_text,
+            "bottom_strip_px": 480 * 24,
+            "right_strip_px": 4 * 216,
+            "dirty_y_start_outer": ry1,
+            "dirty_y_end_outer": oy + cls.CLEAR_SIZE[1],
+        }
+
+    @classmethod
+    def bandwidth_table(cls) -> list[dict[str, object]]:
+        bpp = cls.BYTES_PER_PIXEL
+        items = [
+            ("BlinkCursor\n(7×15)", 7 * 15, "#43A047"),
+            ("InputKey 文字/BS\n(16×16)", 16 * 16, "#1E88E5"),
+            ("clear FillRect\n(480×240)", cls.CLEAR_PIXELS, "#FB8C00"),
+            ("Enter DrawArea\n(488×248)", cls.INNER_PIXELS, "#E53935"),
+            ("Window 全体\n(496×276)", cls.OUTER_SIZE[0] * cls.OUTER_SIZE[1], "#6A1B9A"),
+        ]
+        return [
+            {
+                "label": lbl,
+                "pixels": px,
+                "bytes": px * bpp,
+                "kib": px * bpp / 1024.0,
+                "color": col,
+            }
+            for lbl, px, col in items
+        ]
+
+    def __init__(self, buggy_outer_writer: bool = False) -> None:
+        self.buggy_outer_writer = buggy_outer_writer
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.cursor_visible = False
+        self.cursor_drawn_white = False
+        self.linebuf: list[str] = []
+        self.screen_grid: list[list[str]] = [[" "] * self.COLUMNS for _ in range(self.ROWS)]
+        self.scroll_count = 0
+        self.clear_count = 0
+        self.last_strcmp_calls = 0
+        self.history_lost_lines = 0
+        self.print_str(">")
+
+    def calc_cursor_pos(self, col: int | None = None, row: int | None = None) -> tuple[int, int]:
+        cx = self.cursor_x if col is None else col
+        cy = self.cursor_y if row is None else row
+        return (self.TOP_LEFT_MARGIN[0] + 4 + 8 * cx, self.TOP_LEFT_MARGIN[1] + 4 + 16 * cy)
+
+    def blink_cursor(self) -> tuple[int, int, int, int]:
+        self.cursor_visible = not self.cursor_visible
+        self.cursor_drawn_white = self.cursor_visible
+        cx, cy = self.calc_cursor_pos()
+        return (cx, cy, 7, 15)
+
+    def scroll1(self) -> None:
+        for r in range(self.ROWS - 1):
+            self.screen_grid[r] = list(self.screen_grid[r + 1])
+        self.screen_grid[self.ROWS - 1] = [" "] * self.COLUMNS
+        self.scroll_count += 1
+
+    def _newline(self) -> None:
+        self.cursor_x = 0
+        if self.cursor_y < self.ROWS - 1:
+            self.cursor_y += 1
+        else:
+            self.scroll1()
+
+    def print_str(self, s: str) -> None:
+        self.cursor_drawn_white = False
+        for ch in s:
+            if ch == "\n":
+                self._newline()
+            else:
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                if self.cursor_x == self.COLUMNS - 1:
+                    self._newline()
+                else:
+                    self.cursor_x += 1
+        self.cursor_drawn_white = True
+
+    def execute_line(self, line: str) -> dict[str, object]:
+        idx = line.find(" ")
+        if idx >= 0:
+            command = line[:idx]
+            first_arg: str | None = line[idx + 1 :]
+        else:
+            command = line
+            first_arg = None
+
+        strcmp_calls = 1
+        if command == "echo":
+            if first_arg is not None:
+                self.print_str(first_arg)
+            self.print_str("\n")
+            outcome = "echo"
+        else:
+            strcmp_calls += 1
+            if command == "clear":
+                non_empty = sum(1 for r in self.screen_grid if "".join(r).strip())
+                self.history_lost_lines += non_empty
+                if self.buggy_outer_writer:
+                    # Rows 0..12 wiped (y=28..235), row 13 partially cut (y=236..243), row 14 untouched (y=252..267)
+                    for r in range(13):
+                        self.screen_grid[r] = [" "] * self.COLUMNS
+                    outcome = "clear_buggy_writer"
+                else:
+                    self.screen_grid = [[" "] * self.COLUMNS for _ in range(self.ROWS)]
+                    outcome = "clear"
+                self.cursor_y = 0
+                self.clear_count += 1
+            elif command != "":
+                self.print_str("no such command: ")
+                self.print_str(command)
+                self.print_str("\n")
+                outcome = "no_such_command"
+            else:
+                outcome = "blank_ignored"
+
+        self.last_strcmp_calls = strcmp_calls
+        return {
+            "raw": line,
+            "command": command,
+            "first_arg": first_arg,
+            "strcmp_calls": strcmp_calls,
+            "outcome": outcome,
+        }
+
+    def input_key(self, ch: str) -> tuple[int, int, int, int]:
+        self.cursor_drawn_white = False
+        cx, cy = self.calc_cursor_pos()
+        draw_area = (cx, cy, 16, 16)
+
+        if ch == "\n":
+            line = "".join(self.linebuf)
+            self.linebuf.clear()
+            self.cursor_x = 0
+            if self.cursor_y < self.ROWS - 1:
+                self.cursor_y += 1
+            else:
+                self.scroll1()
+            self.execute_line(line)
+            self.print_str(">")
+            draw_area = (
+                self.TOP_LEFT_MARGIN[0],
+                self.TOP_LEFT_MARGIN[1],
+                self.INNER_SIZE[0],
+                self.INNER_SIZE[1],
+            )
+        elif ch == "\b":
+            if self.cursor_x > 0:
+                self.cursor_x -= 1
+                self.screen_grid[self.cursor_y][self.cursor_x] = " "
+                ncx, ncy = self.calc_cursor_pos()
+                draw_area = (ncx, ncy, 16, 16)
+                if self.linebuf:
+                    self.linebuf.pop()
+        elif ch != "":
+            if self.cursor_x < self.COLUMNS - 1 and len(self.linebuf) < self.LINE_MAX - 1:
+                self.linebuf.append(ch)
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                self.cursor_x += 1
+
+        self.cursor_drawn_white = True
+        return draw_area
+
+    def type_line(self, line: str) -> tuple[int, int, int, int]:
+        for ch in line:
+            self.input_key(ch)
+        return self.input_key("\n")
+
+    @property
+    def screen_lines(self) -> list[str]:
+        return ["".join(r).rstrip(" ") for r in self.screen_grid]
+
+
+def generate_ch16_07_inner_writer_and_clear_rect(output_path: Path | str) -> Path:
+    """Figure 16.7: InnerWriter() exact 121,024 px partition, C5 Writer() bug, and Before/After MikanTerm."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.4), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.1, 1.0], height_ratios=[1.05, 1.0], hspace=0.28, wspace=0.14)
+
+    # ---- Panel A (top left): Exact InnerSize() 121,024 px partition ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-22, 520)
+    ax_a.set_ylim(298, -28)
+    ax_a.set_aspect("equal")
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. InnerWriter() 座標系と InnerSize (488×248 = 121,024 px) の厳密分割",
+        fontsize=9.9, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Outer frame background showing margin {4, 24}
+    ax_a.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.4))
+    ax_a.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_a.text(12, 12.5, "MikanTerm   (Writer 原点 = (0, 0) / InnerWriter 原点 = (4, 24))",
+              color="#FFFFFF", fontsize=6.7, fontweight="bold", va="center")
+    # Inner dark bevel (0x848484) at top/left
+    ax_a.add_patch(Rectangle((4, 24), 488, 248, facecolor="#CFD8DC", edgecolor="#848484", lw=2.0))
+    # Black 3px padding area (0x000000)
+    ax_a.add_patch(Rectangle((5, 25), 486, 246, facecolor="#37474F", edgecolor="#00E676", lw=0.9))
+    # Cleared text grid {4, 4} local -> {8, 28} outer, size 480x240
+    ax_a.add_patch(Rectangle((8, 28), 480, 240, facecolor="#102A43", edgecolor="#FFD600", lw=1.6, ls="--"))
+
+    # Grid lines hints inside text area
+    for r in range(1, 15):
+        ax_a.plot([8, 488], [28 + 16 * r, 28 + 16 * r], color="#243B53", lw=0.45)
+    ax_a.text(248, 122, "clear 消去矩形 (FillRectangle)", ha="center", va="center",
+              fontsize=9.2, fontweight="bold", color="#FFD600")
+    ax_a.text(248, 146, "InnerWriter: pos={4, 4}, size={480, 240}", ha="center", va="center",
+              fontsize=7.6, color="#FFFFFF", family="monospace")
+    ax_a.text(248, 168, "Writer 換算: pos={8, 28} .. {487, 267}", ha="center", va="center",
+              fontsize=7.2, color="#90CAF9")
+    ax_a.text(248, 192, "115,200 px (450.0 KiB @ 4B/px)", ha="center", va="center",
+              fontsize=8.0, fontweight="bold", color="#A5D6A7")
+
+    # Margin callout arrows
+    ax_a.annotate("kTopLeftMargin = {4, 24}", xy=(4, 24), xytext=(-12, -14),
+                  fontsize=6.5, fontweight="bold", color="#C62828", va="center",
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.1))
+    ax_a.text(248, 288,
+              "内枠合計 121,024 px = 消去 115,200 + 黒余白 4,356 + 暗枠(0x848484) 735 + 未描画端(0xc6c6c6) 733",
+              ha="center", va="center", fontsize=6.5, fontweight="bold", color="#263238")
+
+    # ---- Panel B (top right): C5 Writer() vs InnerWriter() mix-up ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(-14, 514)
+    ax_b.set_ylim(298, -28)
+    ax_b.set_aspect("equal")
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. C5 落とし穴: 誤って Writer() に {4, 4}, {480, 240} を渡した場合",
+        fontsize=9.9, fontweight="bold", color="#B71C1C", pad=8,
+    )
+
+    # Outer window
+    ax_b.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.4))
+    ax_b.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_b.add_patch(Rectangle((475, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+    ax_b.text(483, 12, "×", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#212121")
+    ax_b.add_patch(Rectangle((4, 24), 488, 248, facecolor="#263238", edgecolor="#848484", lw=1.2))
+    # Uncleared bottom rows (y=244..267, 480x24 = 11,520 px) + right strip (x=484..487, y=28..243, 4x216 = 864 px)
+    ax_b.add_patch(Rectangle((8, 244), 480, 24, facecolor="#FFAB91", edgecolor="#C62828", lw=1.1, hatch="///"))
+    ax_b.add_patch(Rectangle((484, 28), 4, 216, facecolor="#FF7043", edgecolor="#C62828", lw=0.8))
+    ax_b.text(248, 256, "未消去: 下端 480×24 (11,520 px) ＋ 右端 4×216 (864 px) = 12,384 px",
+              ha="center", va="center", fontsize=6.1, fontweight="bold", color="#4E342E",
+              bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFEBEE", edgecolor="none", alpha=0.92))
+    # Mistaken FillRectangle at outer {4, 4}, size {480, 240} -> covers y=4..243
+    ax_b.add_patch(Rectangle((4, 4), 480, 240, facecolor="#000000", edgecolor="#FF1744", lw=1.8, alpha=0.86))
+    # Highlight destroyed title bar overlap x=4..483, y=4..20
+    ax_b.add_patch(Rectangle((4, 4), 480, 17, facecolor="#D50000", edgecolor="#FFEB3B", lw=1.1, alpha=0.72))
+    ax_b.text(244, 12.5, "タイトルバー破壊! 480×17 = 8,160 px", ha="center", va="center",
+              fontsize=6.5, fontweight="bold", color="#FFFFFF")
+    ax_b.text(244, 130, "誤: FillRectangle(*window_->Writer(), {4, 4}, {480, 240}, {0,0,0})",
+              ha="center", va="center", fontsize=6.3, color="#FF8A80")
+    ax_b.text(244, 154, "上へ 24 px ズレ → 閉じるボタンも 9×14 = 126 px 重複破壊",
+              ha="center", va="center", fontsize=6.8, fontweight="bold", color="#FFEB3B")
+    ax_b.text(248, 288,
+              "左 4 px・上 24 px (= kTopLeftMargin) ズレ → y=4..20 破壊＆下端 24 px・右端 4 px が未消去",
+              ha="center", va="center", fontsize=6.3, fontweight="bold", color="#B71C1C")
+
+    # ---- Panel C (bottom, spanning both columns): Before / After MikanTerm ----
+    gs_bot = gs[1, :].subgridspec(1, 2, wspace=0.12)
+
+    def _draw_term_window(ax, lines: list[str], cursor_pos: tuple[int, int], title: str, subtitle: str, accent: str):
+        ax.set_facecolor("#FFFFFF")
+        ax.set_xlim(-18, 514)
+        ax.set_ylim(298, -26)
+        ax.set_aspect("equal")
+        ax.axis("off")
+        ax.set_title(title, fontsize=9.8, fontweight="bold", color=accent, pad=6)
+        ax.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.4))
+        ax.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+        ax.text(10, 12.5, "MikanTerm (osbook_day16c)", color="#FFFFFF", fontsize=6.8,
+                  fontweight="bold", va="center", family="monospace")
+        ax.add_patch(Rectangle((475, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+        ax.text(483, 12, "×", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#212121")
+        ax.add_patch(Rectangle((4, 24), 488, 248, facecolor="#0A0A0A", edgecolor="#848484", lw=1.1))
+        for r in range(15):
+            ry = 28 + 16 * r
+            txt = lines[r]
+            if txt:
+                col = "#FFD54F" if txt == ">clear" else ("#A5D6A7" if txt.startswith("line_") else "#EEEEEE")
+                ax.text(8, ry + 8.5, txt, color=col, fontsize=6.7, family="monospace", va="center")
+            ax.text(-11, ry + 8.5, f"{r:02d}", color="#78909C", fontsize=5.8,
+                    family="monospace", va="center", ha="center")
+        cx, cy = cursor_pos
+        ax.add_patch(Rectangle((cx, cy), 7, 15, facecolor="#FFFFFF", edgecolor="#00E676", lw=1.0))
+        ax.text(248, 287, subtitle, ha="center", va="center", fontsize=6.8, fontweight="bold", color="#37474F")
+
+    sim_before = TerminalClearSimulator()
+    for i in range(1, 9):
+        sim_before.type_line(f"echo line_{i}")
+    for ch in "clear":
+        sim_before.input_key(ch)
+    ax_c1 = fig.add_subplot(gs_bot[0, 0])
+    _draw_term_window(
+        ax_c1, sim_before.screen_lines, sim_before.calc_cursor_pos(),
+        "C1. clear 実行前（Enter 直前・スクロール発生済）",
+        f"scroll_count = {sim_before.scroll_count}  /  cursor = ({sim_before.cursor_x}, {sim_before.cursor_y})",
+        "#1A237E",
+    )
+
+    sim_after = TerminalClearSimulator()
+    for i in range(1, 9):
+        sim_after.type_line(f"echo line_{i}")
+    sim_after.type_line("clear")
+    ax_c2 = fig.add_subplot(gs_bot[0, 1])
+    _draw_term_window(
+        ax_c2, sim_after.screen_lines, sim_after.calc_cursor_pos(),
+        "C2. clear 実行後（rows 0..14 全消去 → Print(\">\")）",
+        f"clear_count = {sim_after.clear_count}  /  cursor = ({sim_after.cursor_x}, {sim_after.cursor_y})  /  履歴保持 = 0 行",
+        "#1B5E20",
+    )
+
+    fig.suptitle(
+        "図 16.7  osbook_day16c: InnerWriter() 座標変換・121,024 px 厳密分割と clear 実行前後",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.89, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_08_cursor_reset_and_clear_flow(output_path: Path | str) -> Path:
+    """Figure 16.8: cursor_.x implicit invariant (C1), byte traffic (C3), C4 blink desync, C6 strcmp O(K)."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.05, 1.0], hspace=0.36, wspace=0.20)
+
+    # ---- Panel A (top left): Normal vs C1 direct ExecuteLine("clear") state trace ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. なぜ cursor_.x = 0 が省略できるのか？（正常経路 vs C1 直接呼出）",
+        fontsize=10.1, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    def _sbox(x, y, w, h, fc, ec, title, body, tc="#1A237E"):
+        ax_a.add_patch(FancyBboxPatch((x, y), w, h,
+                                      boxstyle="round,pad=0.25,rounding_size=0.9",
+                                      facecolor=fc, edgecolor=ec, lw=1.2))
+        ax_a.text(x + w / 2, y + h * 0.66, title, ha="center", va="center",
+                  fontsize=7.0, fontweight="bold", color=tc)
+        ax_a.text(x + w / 2, y + h * 0.28, body, ha="center", va="center",
+                  fontsize=6.4, color="#263238")
+
+    # Left lane: Normal InputKey('\n')
+    ax_a.text(25.5, 94, "正常経路: InputKey('\\n') 経由", ha="center", va="center",
+              fontsize=7.8, fontweight="bold", color="#1B5E20")
+    normal_steps = [
+        (74, "#E8F5E9", "#2E7D32", "① >clear 入力直後", "cursor_ = (6, 10)"),
+        (54, "#C8E6C9", "#1B5E20", "② InputKey('\\n') line 50", "cursor_.x = 0; ++y; -> (0, 11)"),
+        (34, "#E3F2FD", "#1565C0", "③ ExecuteLine() clear", "FillRect + cursor_.y=0 -> (0,0)"),
+        (14, "#E8F5E9", "#2E7D32", "④ Print(\">\") 復帰後", "画面: '>' @ (0,0), cursor_=(1,0)"),
+    ]
+    for i, (y, fc, ec, t, b) in enumerate(normal_steps):
+        _sbox(3, y, 45, 14, fc, ec, t, b, ec)
+        if i < 3:
+            ax_a.annotate("", xy=(25.5, y - 5.5), xytext=(25.5, y - 0.5),
+                          arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.3))
+
+    # Right lane: C1 Direct ExecuteLine("clear")
+    ax_a.text(74.5, 94, "C1 落とし穴: 直接 ExecuteLine(\"clear\")", ha="center", va="center",
+              fontsize=7.8, fontweight="bold", color="#B71C1C")
+    bug_steps = [
+        (74, "#FFF3E0", "#EF6C00", "① 任意入力途中 \"abc\"", "cursor_ = (4, 10)"),
+        (54, "#FFCDD2", "#C62828", "② InputKey('\\n') をスキップ", "cursor_.x が 0 にならない!"),
+        (34, "#FFEBEE", "#C62828", "③ ExecuteLine() clear", "FillRect + cursor_.y=0 -> (4,0)"),
+        (14, "#FFCDD2", "#B71C1C", "④ Print(\">\") 呼出時", "画面: '    >' @ (4,0) 浮く!"),
+    ]
+    for i, (y, fc, ec, t, b) in enumerate(bug_steps):
+        _sbox(52, y, 45, 14, fc, ec, t, b, ec)
+        if i < 3:
+            ax_a.annotate("", xy=(74.5, y - 5.5), xytext=(74.5, y - 0.5),
+                          arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.3))
+
+    ax_a.add_patch(FancyBboxPatch((3, 1.5), 94, 8.8,
+                                  boxstyle="round,pad=0.2,rounding_size=0.7",
+                                  facecolor="#FFF8E1", edgecolor="#F57F17", lw=1.0))
+    ax_a.text(50, 5.9,
+              "対策: clear 分岐内に cursor_.x = 0; を 1 行追加すれば、呼出経路によらず常に左上 (0, 0) へ復帰可能",
+              ha="center", va="center", fontsize=6.7, fontweight="bold", color="#E65100")
+
+    # ---- Panel B (top right): Pixel / Byte Volume Comparison (log scale) ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    bw = TerminalClearSimulator.bandwidth_table()
+    labels = [str(r["label"]) for r in bw]
+    kibs = [float(r["kib"]) for r in bw]
+    cols = [str(r["color"]) for r in bw]
+    ys = np.arange(len(labels))
+    bars = ax_b.barh(ys, kibs, color=cols, edgecolor="#263238", height=0.58, alpha=0.9)
+    ax_b.set_xscale("log")
+    ax_b.set_xlim(0.2, 4200)
+    ax_b.set_yticks(ys)
+    ax_b.set_yticklabels(labels, fontsize=7.6, fontweight="bold")
+    ax_b.invert_yaxis()
+    ax_b.set_xlabel("転送 / 書込サイズ [KiB]（32bpp 4 B/px, 対数軸）", fontsize=8.0, color="#37474F")
+    ax_b.set_title("B. 描画操作ごとのピクセル書込・転送量比較 (C3)",
+                   fontsize=10.1, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.grid(axis="x", which="both", alpha=0.3)
+    ax_b.grid(axis="y", alpha=0.0)
+    for bar, r in zip(bars, bw):
+        val = float(r["kib"])
+        px = int(r["pixels"])
+        ax_b.text(val * 1.16, bar.get_y() + bar.get_height() / 2,
+                  f"{val:.2f} KiB ({px:,} px)", va="center", ha="left",
+                  fontsize=6.9, fontweight="bold", color="#263238")
+    ax_b.text(0.5, -0.19,
+              "※ clear 書込 450 KiB ＋ DrawArea R+W 945.5 KiB (差分 5,824 px = 枠余白含む)",
+              transform=ax_b.transAxes, ha="center", va="top", fontsize=6.5, color="#546E7A")
+
+    # ---- Panel C (bottom left): C4 cursor_visible_ timeline across clear ----
+    ax_c = fig.add_subplot(gs[1, 0])
+    ax_c.set_facecolor("#FFFFFF")
+    labels_ev = ["clear直前", "clear直後\nPrint('>')", "Blink +0.5s", "Blink +1.0s", "Blink +1.5s"]
+    x_ev = np.arange(len(labels_ev))
+    # Case 1: flag=0 before clear (desync!)
+    flag_desync = [0, 0, 1, 0, 1]
+    screen_desync = [1, 1, 1, 0, 1]
+    # Case 2: flag=1 before clear (in sync)
+    flag_sync = [1, 1, 0, 1, 0]
+    screen_sync = [1, 1, 0, 1, 0]
+
+    ax_c.step(x_ev, [v + 2.04 for v in screen_desync], where="post", color="#1E88E5", lw=2.2,
+              label="画面カーソル (白=1 / 黒=0)")
+    ax_c.step(x_ev, [v + 1.96 for v in flag_desync], where="post", color="#E53935", lw=2.0, ls="--",
+              label="cursor_visible_ フラグ")
+    ax_c.axvspan(1, 2, ymin=0.52, ymax=0.98, color="#FFEBEE", alpha=0.55)
+
+    ax_c.step(x_ev, [v + 0.04 for v in screen_sync], where="post", color="#1E88E5", lw=2.2)
+    ax_c.step(x_ev, [v - 0.04 for v in flag_sync], where="post", color="#2E7D32", lw=2.0, ls="--",
+              label="同期時フラグ (初期=1)")
+    ax_c.axhline(1.55, color="#B0BEC5", lw=0.9, ls=":")
+
+    ax_c.text(0.02, 3.12, "上段: clear 前 flag=0 → 不整合継続（白→白 空振り）", fontsize=6.7,
+              fontweight="bold", color="#B71C1C")
+    ax_c.text(0.02, 1.15, "下段: clear 前 flag=1 → 同期維持（正常反転）", fontsize=6.7,
+              fontweight="bold", color="#1B5E20")
+    ax_c.set_xticks(x_ev)
+    ax_c.set_xticklabels(labels_ev, fontsize=7.3, fontweight="bold")
+    ax_c.set_yticks([0, 1, 2, 3])
+    ax_c.set_yticklabels(["0", "1", "0", "1"], fontsize=7.3)
+    ax_c.set_ylim(-0.3, 3.45)
+    ax_c.set_title("C. C4: clear 実行時の cursor_visible_ 位相による不整合挙動",
+                   fontsize=10.1, fontweight="bold", color="#1A237E", pad=8)
+    ax_c.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=3, fontsize=6.6, frameon=True)
+    ax_c.grid(axis="x", alpha=0.3)
+
+    # ---- Panel D (bottom right): C6 strcmp O(K) linear dispatch growth ----
+    ax_d = fig.add_subplot(gs[1, 1])
+    ax_d.set_facecolor("#FFFFFF")
+    ks = np.arange(1, 9)
+    worst = ks
+    avg_hit = (ks + 1) / 2.0
+    ax_d.plot(ks, worst, "o-", color="#E53935", lw=2.2, markersize=6, label="最悪 / 未知コマンド: K 回")
+    ax_d.plot(ks, avg_hit, "s--", color="#1E88E5", lw=2.0, markersize=5.5, label="平均一致時: (K+1)/2 回")
+    ax_d.axvline(2, color="#2E7D32", lw=1.4, ls=":")
+    ax_d.scatter([2], [2], color="#2E7D32", s=95, zorder=5)
+    ax_d.annotate("day16c (K=2)\necho=1, clear=2, 未知=2", xy=(2, 2), xytext=(3.1, 1.35),
+                  fontsize=6.9, fontweight="bold", color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.1))
+    ax_d.set_xticks(ks)
+    ax_d.set_yticks(np.arange(0, 10, 2))
+    ax_d.set_ylim(0, 9.2)
+    ax_d.set_xlabel("登録コマンド数 K", fontsize=8.2, color="#37474F")
+    ax_d.set_ylabel("strcmp() 呼出回数", fontsize=8.2, color="#37474F")
+    ax_d.set_title("D. C6: if/else if (strcmp) ディスパッチの線形増加 O(K)",
+                   fontsize=10.1, fontweight="bold", color="#1A237E", pad=8)
+    ax_d.legend(loc="upper left", fontsize=7.0, frameon=True)
+    ax_d.grid(True, alpha=0.35)
+
+    fig.suptitle(
+        "図 16.8  cursor_.x 暗黙依存・clear 転送帯域・cursor_visible_ 不整合・strcmp 線形コスト",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.05, right=0.98, top=0.89, bottom=0.07)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_09_day16c_commits_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.9: 2-commit diff, terminal.cpp growth, ExecuteLine evolution, and C1-C6 matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[1.0, 1.08], width_ratios=[1.12, 1.0], hspace=0.32, wspace=0.16)
+
+    # ---- Panel A (top left): 2-commit diff + terminal.cpp line count ----
+    gs_top_l = gs[0, 0].subgridspec(1, 2, width_ratios=[1.0, 0.95], wspace=0.28)
+    ax_a1 = fig.add_subplot(gs_top_l[0, 0])
+    ax_a1.set_facecolor("#FFFFFF")
+    commits = Day16cDiffCatalog.COMMITS
+    xs = np.arange(len(commits))
+    adds = [int(c["add"]) for c in commits]
+    dels = [-int(c["del"]) for c in commits]
+    ax_a1.bar(xs, adds, color="#43A047", edgecolor="#1B5E20", width=0.52, label="追加 (+)")
+    ax_a1.bar(xs, dels, color="#E53935", edgecolor="#B71C1C", width=0.52, label="削除 (-)")
+    ax_a1.axhline(0, color="#263238", lw=1.0)
+    ax_a1.set_xticks(xs)
+    ax_a1.set_xticklabels(["8f31848\nタグ整理", "240c745\nclear追加"], fontsize=7.6, fontweight="bold")
+    ax_a1.set_ylim(-12, 10)
+    ax_a1.set_ylabel("変更行数", fontsize=8.0, color="#37474F")
+    ax_a1.set_title("A1. 全 2 コミット差分\n(net +6/-8, 1 ファイル)",
+                    fontsize=9.4, fontweight="bold", color="#1A237E", pad=6)
+    ax_a1.legend(loc="lower right", fontsize=6.8, frameon=True)
+    ax_a1.grid(axis="y", alpha=0.35)
+    ax_a1.text(0, -8.5, "-8", ha="center", va="top", fontsize=7.8, fontweight="bold", color="#B71C1C")
+    ax_a1.text(1, 6.4, "+6", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#1B5E20")
+
+    ax_a2 = fig.add_subplot(gs_top_l[0, 1])
+    ax_a2.set_facecolor("#FFFFFF")
+    tags = [t[0] for t in Day16cDiffCatalog.TERMINAL_CPP_LINES]
+    lines = [t[1] for t in Day16cDiffCatalog.TERMINAL_CPP_LINES]
+    ax_a2.plot(np.arange(len(tags)), lines, "o-", color="#1565C0", lw=2.3, markersize=8)
+    ax_a2.fill_between(np.arange(len(tags)), 120, lines, color="#E3F2FD", alpha=0.6)
+    for i, (tag, ln, note) in enumerate(Day16cDiffCatalog.TERMINAL_CPP_LINES):
+        ax_a2.text(i, ln + 4.5, f"{ln} 行", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#0D47A1")
+    ax_a2.set_xticks(np.arange(len(tags)))
+    ax_a2.set_xticklabels(tags, fontsize=7.8, fontweight="bold")
+    ax_a2.set_xlim(-0.3, 2.3)
+    ax_a2.set_ylim(120, 222)
+    ax_a2.set_ylabel("kernel/terminal.cpp 行数", fontsize=8.0, color="#37474F")
+    ax_a2.set_title("A2. terminal.cpp 行数推移\n(146 → 197 → 195 行)",
+                    fontsize=9.4, fontweight="bold", color="#1A237E", pad=6)
+    ax_a2.grid(axis="y", alpha=0.35)
+
+    # ---- Panel B (top right): ExecuteLine() 3-stage comparison ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title("B. ExecuteLine() の段階的進化（day16b → day16c → 次節 day16d）",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    stages = [
+        ("osbook_day16b (16.2)", "echo / 空行抑止 / no such command", "画面消去手段なし (Scroll1 のみ)", "完了", "#E3F2FD", "#1565C0"),
+        ("osbook_day16c (16.3)", "+ clear (InnerWriter + cursor_.y=0)", "わずか +6 行追加 (タグ整理で純減 -2)", "本節", "#E8F5E9", "#2E7D32"),
+        ("osbook_day16d (16.4)", "+ lspci (PCI デバイス一覧出力)", "カーネル内部情報の対話的検査へ", "次節", "#FFF8E1", "#F57F17"),
+    ]
+    for i, (tag, feat, note, badge, fc, ec) in enumerate(stages):
+        y = 66 - i * 29.5
+        ax_b.add_patch(FancyBboxPatch((2, y), 96, 22,
+                                      boxstyle="round,pad=0.3,rounding_size=1.0",
+                                      facecolor=fc, edgecolor=ec, lw=1.35))
+        ax_b.text(4.5, y + 14.5, f"{tag}  |  {feat}", fontsize=7.0, fontweight="bold", color="#263238", va="center")
+        ax_b.text(4.5, y + 6.2, note, fontsize=6.6, color="#37474F", va="center")
+        ax_b.add_patch(FancyBboxPatch((86.5, y + 5.0), 9.0, 12.0,
+                                      boxstyle="round,pad=0.15,rounding_size=0.6",
+                                      facecolor=ec, edgecolor="none"))
+        ax_b.text(91.0, y + 11.0, badge, ha="center", va="center", fontsize=6.8, fontweight="bold", color="#FFFFFF")
+        if i < 2:
+            ax_b.annotate("", xy=(50, y - 6.8), xytext=(50, y - 0.5),
+                          arrowprops=dict(arrowstyle="-|>", color="#546E7A", lw=1.3))
+
+    # ---- Panel C (bottom, full width): C1-C6 Pitfalls Matrix ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(0, 100)
+    ax_c.set_ylim(0, 100)
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day16c 設計上の落とし穴・注意点監査（C1〜C6）",
+                   fontsize=10.5, fontweight="bold", color="#1A237E", pad=8)
+
+    col_x = [1.5, 6.5, 13.5, 31.5, 46.5, 76.5]
+    headers = ["ID", "重要度", "項目", "対象箇所", "現象 / 原因", "対策・今後への接続"]
+    ax_c.add_patch(Rectangle((1.0, 86), 98.0, 9.5, facecolor="#1A237E", edgecolor="none"))
+    for x, h in zip(col_x, headers):
+        ax_c.text(x + 0.5, 90.8, h, color="#FFFFFF", fontsize=7.6, fontweight="bold", va="center")
+
+    pitfalls = Day16cDiffCatalog.audit_pitfalls()
+    row_h = 13.2
+    sev_colors = {"高": ("#FFCDD2", "#B71C1C"), "中": ("#FFE0B2", "#E65100"), "低": ("#E3F2FD", "#1565C0")}
+    for i, p in enumerate(pitfalls):
+        y = 86 - (i + 1) * row_h
+        bg = "#FAFAFA" if i % 2 == 0 else "#FFFFFF"
+        ax_c.add_patch(Rectangle((1.0, y), 98.0, row_h, facecolor=bg, edgecolor="#CFD8DC", lw=0.7))
+        sfc, stc = sev_colors[p["severity"]]
+        ax_c.text(col_x[0] + 0.5, y + row_h / 2, p["id"], fontsize=7.6, fontweight="bold",
+                  color="#1A237E", va="center")
+        ax_c.add_patch(FancyBboxPatch((col_x[1] + 0.4, y + 3.2), 5.2, 6.8,
+                                      boxstyle="round,pad=0.1,rounding_size=0.6",
+                                      facecolor=sfc, edgecolor=stc, lw=0.8))
+        ax_c.text(col_x[1] + 3.0, y + row_h / 2, p["severity"], fontsize=7.0, fontweight="bold",
+                  color=stc, ha="center", va="center")
+        ax_c.text(col_x[2] + 0.5, y + row_h / 2, p["title"], fontsize=6.6, fontweight="bold",
+                  color="#263238", va="center")
+        ax_c.text(col_x[3] + 0.5, y + row_h / 2, p["file"], fontsize=6.2, color="#37474F",
+                  family="monospace", va="center")
+        ax_c.text(col_x[4] + 0.5, y + row_h / 2, p["detail"], fontsize=6.1, color="#37474F", va="center")
+        ax_c.text(col_x[5] + 0.5, y + row_h / 2, p["fix"], fontsize=6.2, color="#1B5E20", va="center")
+
+    fig.suptitle(
+        "図 16.9  osbook_day16c コミット差分・行数推移と 6 大落とし穴監査（C1〜C6）",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.90, bottom=0.03)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

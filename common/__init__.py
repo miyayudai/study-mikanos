@@ -845,6 +845,11 @@ from common.os_sim import (
     generate_ch16_04_strchr_split_and_execute_line,
     generate_ch16_05_print_wrap_scroll_and_boundaries,
     generate_ch16_06_day16b_commits_and_pitfalls,
+    Day16cDiffCatalog,
+    TerminalClearSimulator,
+    generate_ch16_07_inner_writer_and_clear_rect,
+    generate_ch16_08_cursor_reset_and_clear_flow,
+    generate_ch16_09_day16c_commits_and_pitfalls,
 )
 
 __all__ = [
@@ -1692,4 +1697,9 @@ __all__ = [
     "generate_ch16_04_strchr_split_and_execute_line",
     "generate_ch16_05_print_wrap_scroll_and_boundaries",
     "generate_ch16_06_day16b_commits_and_pitfalls",
+    "Day16cDiffCatalog",
+    "TerminalClearSimulator",
+    "generate_ch16_07_inner_writer_and_clear_rect",
+    "generate_ch16_08_cursor_reset_and_clear_flow",
+    "generate_ch16_09_day16c_commits_and_pitfalls",
 ]

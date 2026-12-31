@@ -378,6 +378,9 @@ add_test(NAME test_ch16_key_routing COMMAND ch16_key_routing)
 add_executable(ch16_echo_command src/ch16/os_chapter16_echo_command.cpp)
 add_test(NAME test_ch16_echo_command COMMAND ch16_echo_command)
 
+add_executable(ch16_clear_command src/ch16/os_chapter16_clear_command.cpp)
+add_test(NAME test_ch16_clear_command COMMAND ch16_clear_command)
+
 
 
 
