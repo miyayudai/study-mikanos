@@ -870,6 +870,11 @@ from common.os_sim import (
     Chapter16TheoryValidator,
     plot_chapter16_exercises_summary,
     plot_chapter16_mastery_radar,
+    FatIntroCatalog,
+    FatBasicsSimulator,
+    generate_ch17_01_storage_abstraction_and_fat_layout,
+    generate_ch17_02_sector_cluster_slack_math,
+    generate_ch17_03_fat_table_chain_and_variants_comparison,
 )
 
 __all__ = [
@@ -1742,4 +1747,9 @@ __all__ = [
     "Chapter16TheoryValidator",
     "plot_chapter16_exercises_summary",
     "plot_chapter16_mastery_radar",
+    "FatIntroCatalog",
+    "FatBasicsSimulator",
+    "generate_ch17_01_storage_abstraction_and_fat_layout",
+    "generate_ch17_02_sector_cluster_slack_math",
+    "generate_ch17_03_fat_table_chain_and_variants_comparison",
 ]

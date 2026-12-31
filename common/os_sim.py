@@ -70240,3 +70240,695 @@ def plot_chapter16_mastery_radar(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 17.1: Introduction to File Systems and FAT
+# =============================================================================
+
+
+def _configure_ch17_fonts() -> None:
+    """Configure installed Japanese sans-serif fonts and ASCII-safe monospace font."""
+    from matplotlib import font_manager
+
+    installed = {f.name for f in font_manager.fontManager.ttflist}
+    sans_candidates = [
+        name
+        for name in ["Noto Sans CJK JP", "Droid Sans Fallback", "DejaVu Sans"]
+        if name in installed
+    ]
+    mono_candidates = [
+        name
+        for name in ["DejaVu Sans Mono", "Liberation Mono", "monospace"]
+        if name in installed or name == "monospace"
+    ]
+    if sans_candidates:
+        plt.rcParams["font.family"] = sans_candidates
+        plt.rcParams["font.sans-serif"] = sans_candidates
+    if mono_candidates:
+        plt.rcParams["font.monospace"] = mono_candidates
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+class FatIntroCatalog:
+    """Reference specifications, roadmap, and pitfalls for Chapter 17.1."""
+
+    FAT_VARIANTS: ClassVar[List[Dict[str, Any]]] = [
+        {
+            "name": "FAT12",
+            "entry_bits": 12,
+            "storage_bits": 12,
+            "bytes_per_entry": 1.5,
+            "max_clusters": 4084,
+            "cluster_rule": "< 4,085",
+            "bad_cluster": "0xFF7",
+            "eoc_min": "0xFF8",
+            "eoc_default": "0xFFF",
+            "root_dir_location": "Fixed Root Dir Region",
+            "max_volume_label": "~16 MiB (@4KiB) / ~128 MiB (@32KiB)",
+            "max_file_size": "~16 MiB (@4KiB)",
+            "typical_use": "フロッピーディスク・極小RAMディスク",
+        },
+        {
+            "name": "FAT16",
+            "entry_bits": 16,
+            "storage_bits": 16,
+            "bytes_per_entry": 2.0,
+            "max_clusters": 65524,
+            "cluster_rule": "4,085 .. 65,524",
+            "bad_cluster": "0xFFF7",
+            "eoc_min": "0xFFF8",
+            "eoc_default": "0xFFFF",
+            "root_dir_location": "Fixed Root Dir Region",
+            "max_volume_label": "2 GiB (@32KiB) / 4 GiB (@64KiB)",
+            "max_file_size": "2 GiB (signed) / 4 GiB - 1",
+            "typical_use": "旧USBメモリ・SDカード(<=2GB)・組込み機器",
+        },
+        {
+            "name": "FAT32",
+            "entry_bits": 28,
+            "storage_bits": 32,
+            "bytes_per_entry": 4.0,
+            "max_clusters": 268435444,
+            "cluster_rule": ">= 65,525",
+            "bad_cluster": "0x0FFFFFF7",
+            "eoc_min": "0x0FFFFFF8",
+            "eoc_default": "0x0FFFFFFF",
+            "root_dir_location": "Data Region (Cluster Chain)",
+            "max_volume_label": "2 TiB (@512B sector)",
+            "max_file_size": "4 GiB - 1 (uint32_t limit)",
+            "typical_use": "UEFI ESP・SDHC・USBメモリ・MikanOS",
+        },
+    ]
+
+    CHAPTER17_ROADMAP: ClassVar[List[Dict[str, str]]] = [
+        {"section": "17.1", "tag": "(theory)", "topic": "ファイルとファイルシステム / FAT12・16・32 理論基盤"},
+        {"section": "17.2", "tag": "(theory)", "topic": "BIOSパラメータブロック (BPB) とオフセット計算"},
+        {"section": "17.3", "tag": "(theory)", "topic": "32B ディレクトリエントリ (8.3短名・属性・開始クラスタ)"},
+        {"section": "17.4", "tag": "osbook_day17a", "topic": "ボリュームイメージのメモリ読込とカーネル引き渡し"},
+        {"section": "17.5", "tag": "osbook_day17b", "topic": "fat::Initialize / GetClusterAddr / ReadName と ls コマンド"},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        """Return the 6 canonical pitfalls (F1-F6) in understanding and parsing FAT."""
+        return [
+            {
+                "id": "F1",
+                "title": "fs_type 文字列による誤判定",
+                "detail": "FAT12/16/32 は BPB の fs_type 文字列ではなく CountOfClusters のみで決定する。",
+                "mitigation": "<4085 → FAT12, <65525 → FAT16, >=65525 → FAT32。",
+            },
+            {
+                "id": "F2",
+                "title": "FAT32 上位 4 bit 未マスク",
+                "detail": "FAT32 は実効 28 bit (FAT28)。上位 4 bit は予約領域のため生値比較は誤判定の原因。",
+                "mitigation": "常に entry & 0x0FFFFFFF を適用して比較・追跡する。",
+            },
+            {
+                "id": "F3",
+                "title": "クラスタ番号 0 起点の誤解",
+                "detail": "エントリ 0・1 は予約領域。データ領域の先頭クラスタは必ず 2 から始まる。",
+                "mitigation": "必ず (cluster - 2) * sectors_per_cluster で算出する。",
+            },
+            {
+                "id": "F4",
+                "title": "単位混同と 32-bit 乗算溢れ",
+                "detail": "LBA セクタ番号・クラスタ番号・バイトオフセットを混同し 4 GiB 超で溢れる。",
+                "mitigation": "64-bit 整数 (uint64_t / uintptr_t) に昇格して変換する。",
+            },
+            {
+                "id": "F5",
+                "title": "小ファイル大量格納時のスラック爆発",
+                "detail": "32 KiB クラスタに 100 B × 1,000 個置くと実容量 32.77 MB (効率 0.31%)。",
+                "mitigation": "想定ファイル分布に応じてクラスタサイズ (例: 4 KiB) を選定する。",
+            },
+            {
+                "id": "F6",
+                "title": "EOC 等値比較 & 破損チェーン循環",
+                "detail": "== 0x0FFFFFFF だけでは 0x0FFFFFF8〜E を見逃し、循環破損で無限ループする。",
+                "mitigation": ">= 0x0FFFFFF8 で EOC 判定し、訪問済み集合/上限で循環検知する。",
+            },
+        ]
+
+
+class FatBasicsSimulator:
+    """Simulator for FAT12/16/32 classification, slack space math, and chain tracing."""
+
+    FAT32_MASK: ClassVar[int] = 0x0FFFFFFF
+    FAT32_FREE: ClassVar[int] = 0x00000000
+    FAT32_BAD: ClassVar[int] = 0x0FFFFFF7
+    FAT32_EOC_MIN: ClassVar[int] = 0x0FFFFFF8
+
+    def __init__(
+        self,
+        bytes_per_sector: int = 512,
+        sectors_per_cluster: int = 8,
+        reserved_sector_count: int = 32,
+        num_fats: int = 2,
+        fat_size_32: int = 520,
+        total_sectors_32: int = 525_392,
+        root_cluster: int = 2,
+    ) -> None:
+        self.bytes_per_sector = bytes_per_sector
+        self.sectors_per_cluster = sectors_per_cluster
+        self.reserved_sector_count = reserved_sector_count
+        self.num_fats = num_fats
+        self.fat_size_32 = fat_size_32
+        self.total_sectors_32 = total_sectors_32
+        self.root_cluster = root_cluster
+
+    @staticmethod
+    def classify_fat_type(count_of_clusters: int) -> str:
+        """Classify FAT volume strictly by Microsoft fatgen103 CountOfClusters rule."""
+        if count_of_clusters < 4085:
+            return "FAT12"
+        if count_of_clusters < 65525:
+            return "FAT16"
+        return "FAT32"
+
+    @staticmethod
+    def fat_table_bytes(fat_type: str, total_entries: int) -> int:
+        """Calculate single FAT table size in bytes for a given entry count."""
+        if fat_type == "FAT12":
+            return (total_entries * 3 + 1) // 2
+        if fat_type == "FAT16":
+            return total_entries * 2
+        if fat_type == "FAT32":
+            return total_entries * 4
+        raise ValueError(f"Unsupported FAT type: {fat_type}")
+
+    @staticmethod
+    def required_clusters(file_size: int, cluster_size: int) -> int:
+        """Return number of clusters required to store file_size bytes."""
+        if file_size <= 0 or cluster_size <= 0:
+            return 0
+        return (file_size + cluster_size - 1) // cluster_size
+
+    @staticmethod
+    def allocated_bytes(file_size: int, cluster_size: int) -> int:
+        """Return allocated storage space in bytes."""
+        return FatBasicsSimulator.required_clusters(file_size, cluster_size) * cluster_size
+
+    @staticmethod
+    def slack_bytes(file_size: int, cluster_size: int) -> int:
+        """Return internal fragmentation (slack space) in bytes."""
+        if file_size <= 0 or cluster_size <= 0:
+            return 0
+        rem = file_size % cluster_size
+        return 0 if rem == 0 else (cluster_size - rem)
+
+    @staticmethod
+    def storage_efficiency_pct(file_size: int, cluster_size: int) -> float:
+        """Return useful data ratio (%) for a file stored with cluster_size."""
+        alloc = FatBasicsSimulator.allocated_bytes(file_size, cluster_size)
+        if alloc == 0:
+            return 100.0
+        return (file_size / alloc) * 100.0
+
+    @staticmethod
+    def small_file_experiment(num_files: int, file_size: int, cluster_size: int) -> Dict[str, Any]:
+        """Compute total allocation and slack space for storing many small files."""
+        logical = num_files * file_size
+        allocated = num_files * FatBasicsSimulator.allocated_bytes(file_size, cluster_size)
+        slack = allocated - logical
+        eff = (logical / allocated * 100.0) if allocated > 0 else 100.0
+        return {
+            "num_files": num_files,
+            "file_size": file_size,
+            "cluster_size": cluster_size,
+            "logical_bytes": logical,
+            "allocated_bytes": allocated,
+            "slack_bytes": slack,
+            "efficiency_pct": eff,
+        }
+
+    def cluster_size_bytes(self) -> int:
+        return self.bytes_per_sector * self.sectors_per_cluster
+
+    def first_data_sector(self) -> int:
+        return self.reserved_sector_count + self.num_fats * self.fat_size_32
+
+    def data_sector_count(self) -> int:
+        return max(0, self.total_sectors_32 - self.first_data_sector())
+
+    def count_of_clusters(self) -> int:
+        return self.data_sector_count() // self.sectors_per_cluster
+
+    def volume_fat_type(self) -> str:
+        return self.classify_fat_type(self.count_of_clusters())
+
+    def cluster_to_sector(self, cluster: int) -> int:
+        if cluster < 2:
+            raise ValueError(f"FAT cluster number must be >= 2 (got {cluster})")
+        return self.first_data_sector() + (cluster - 2) * self.sectors_per_cluster
+
+    def cluster_to_byte_offset(self, cluster: int) -> int:
+        return self.cluster_to_sector(cluster) * self.bytes_per_sector
+
+    @classmethod
+    def trace_fat32_chain(cls, fat: List[int], start_cluster: int) -> Dict[str, Any]:
+        """Trace a FAT32 cluster chain with 28-bit masking, EOC range, and cycle detection."""
+        clusters: List[int] = []
+        visited: set[int] = set()
+        current = start_cluster
+
+        if current < 2 or current >= len(fat):
+            return {"clusters": clusters, "status": "out_of_bounds"}
+
+        while True:
+            if current in visited:
+                return {"clusters": clusters, "status": "cycle"}
+            if current < 2 or current >= len(fat):
+                return {"clusters": clusters, "status": "out_of_bounds"}
+
+            visited.add(current)
+            clusters.append(current)
+            raw = fat[current]
+            val = raw & cls.FAT32_MASK
+            if val >= cls.FAT32_EOC_MIN:
+                return {"clusters": clusters, "status": "eoc"}
+            if val == cls.FAT32_BAD:
+                return {"clusters": clusters, "status": "bad"}
+            if val == cls.FAT32_FREE:
+                return {"clusters": clusters, "status": "unexpected_free"}
+            current = val
+
+
+def generate_ch17_01_storage_abstraction_and_fat_layout(output_path: Path | str) -> Path:
+    """Figure 17.1: File system 5-layer abstraction stack and FAT12/16 vs FAT32 volume layout."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.0, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.05, 1.15], wspace=0.16)
+
+    def draw_box(ax, x, y, w, h, fc, ec, title, sub="", title_color="#1A237E", fs=8.8, sub_fs=7.4, lw=1.6):
+        ax.add_patch(
+            FancyBboxPatch(
+                (x, y),
+                w,
+                h,
+                boxstyle="round,pad=0.35,rounding_size=1.2",
+                facecolor=fc,
+                edgecolor=ec,
+                lw=lw,
+            )
+        )
+        if sub:
+            ax.text(x + w / 2, y + h * 0.67, title, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=title_color)
+            ax.text(x + w / 2, y + h * 0.30, sub, ha="center", va="center",
+                    fontsize=sub_fs, color="#37474F")
+        else:
+            ax.text(x + w / 2, y + h / 2, title, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=title_color)
+
+    # ---- Panel A: 5-layer Abstraction Stack & UEFI Boundary ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. ファイルシステム 5 層抽象化と ExitBootServices() 前後の境界",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    layers = [
+        (80, "#E8EAF6", "#3949AB", "L5: アプリ / ターミナル (Terminal / Shell)", "ls, cat, open/read/write — 「名前付きバイト列」を扱う"),
+        (63, "#E3F2FD", "#1E88E5", "L4: ファイルシステム層 (FAT32 ドライバ)", "BPB 解析・ディレクトリ索引・クラスタチェーン追跡"),
+        (46, "#E0F2F1", "#00897B", "L3: ボリューム / パーティション層", "GPT パーティション (ESP) 範囲とボリューム先頭オフセット"),
+        (29, "#FFF8E1", "#F9A825", "L2: ブロックデバイス層 (LBA アドレス)", "セクタ (512 B / 4096 B) 単位の線形読み書き"),
+        (12, "#ECEFF1", "#546E7A", "L1: 物理ストレージ / メモリイメージ", "USB メモリ / SSD / HDD / day17a RAM ボリュームイメージ"),
+    ]
+    for y, fc, ec, title, sub in layers:
+        draw_box(ax_a, 6, y, 63, 12.2, fc, ec, title, sub, title_color="#1A237E" if y >= 63 else "#263238", fs=8.3, sub_fs=7.1)
+    for y0 in [80, 63, 46, 29]:
+        ax_a.annotate("", xy=(37.5, y0 - 4.4), xytext=(37.5, y0 - 0.3),
+                      arrowprops=dict(arrowstyle="<|-|>", color="#455A64", lw=1.4))
+
+    # Right side: Before vs After ExitBootServices
+    ax_a.add_patch(
+        FancyBboxPatch(
+            (73, 52), 23, 39.5,
+            boxstyle="round,pad=0.35,rounding_size=1.2",
+            facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6,
+        )
+    )
+    ax_a.text(84.5, 85.2, "ブート時\n(第1〜4章)", ha="center", va="center",
+              fontsize=8.3, fontweight="bold", color="#1B5E20", linespacing=1.25)
+    ax_a.plot([75.5, 93.5], [79.0, 79.0], color="#81C784", lw=1.0)
+    ax_a.text(84.5, 65.5, "UEFI が提供\nSIMPLE_FILE_\nSYSTEM_PROTOCOL\n\nkernel.elf を\n容易に読込可能",
+              ha="center", va="center", fontsize=6.9, color="#1B5E20", linespacing=1.45)
+
+    ax_a.add_patch(
+        FancyBboxPatch(
+            (73, 12), 23, 36.0,
+            boxstyle="round,pad=0.35,rounding_size=1.2",
+            facecolor="#FFEBEE", edgecolor="#C62828", lw=1.6,
+        )
+    )
+    ax_a.text(84.5, 42.0, "カーネル移行後\n(第16章→第17章)", ha="center", va="center",
+              fontsize=7.9, fontweight="bold", color="#B71C1C", linespacing=1.25)
+    ax_a.plot([75.5, 93.5], [36.0, 36.0], color="#E57373", lw=1.0)
+    ax_a.text(84.5, 24.0, "ExitBootServices()\nで UEFI 機能消滅\n\nOS 自前の\nFAT32 ドライバ\n実装が必須！",
+              ha="center", va="center", fontsize=6.9, color="#B71C1C", linespacing=1.45)
+
+    ax_a.text(50, 4.5, "抽象化により上位層は「物理セクタ位置」や「断片化」を意識せずにファイル名で操作できる",
+              ha="center", va="center", fontsize=7.6, color="#455A64", style="italic")
+
+    # ---- Panel B: FAT12/16 vs FAT32 Linear Volume Layout ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. FAT12/16 と FAT32 のボリューム線形レイアウト比較",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Row 1: FAT12 / FAT16
+    ax_b.text(4, 88, "FAT12 / FAT16 ボリューム構造（ルートディレクトリは固定サイズ専用領域）",
+              fontsize=8.9, fontweight="bold", color="#37474F")
+    fat16_segs = [
+        (4, 15, "#FFECB3", "#FF8F00", "Reserved", "BPB\n(先頭1セクタ)"),
+        (19.5, 13, "#BBDEFB", "#1565C0", "FAT1", "連結表\n(原本)"),
+        (33.0, 13, "#C5CAE9", "#3949AB", "FAT2", "連結表\n(控え)"),
+        (46.5, 14, "#F8BBD0", "#C2185B", "Root Dir", "固定上限\n(例:512件)"),
+        (61.0, 35, "#C8E6C9", "#2E7D32", "Data Region", "Cluster #2, #3, #4, ...\nファイル実体・サブディレクトリ"),
+    ]
+    for x, w, fc, ec, title, sub in fat16_segs:
+        draw_box(ax_b, x, 66, w, 17, fc, ec, title, sub, title_color="#263238", fs=8.0, sub_fs=6.8)
+    ax_b.annotate("", xy=(96, 61.5), xytext=(4, 61.5),
+                  arrowprops=dict(arrowstyle="-|>", color="#546E7A", lw=1.3))
+    ax_b.text(50, 58.5, "LBA セクタ番号が増加（0 → TotalSectors - 1）", ha="center", va="center", fontsize=7.2, color="#546E7A")
+
+    # Row 2: FAT32 (MikanOS)
+    ax_b.text(4, 49, "FAT32 ボリューム構造（MikanOS 採用：ルートディレクトリもデータ領域内クラスタ）",
+              fontsize=8.9, fontweight="bold", color="#0D47A1")
+    fat32_segs = [
+        (4, 19, "#FFECB3", "#FF8F00", "Reserved (32セクタ)", "BPB + FSInfo +\nBackup Boot"),
+        (23.5, 15, "#BBDEFB", "#1565C0", "FAT1", "28bit エントリ\n(fat_size_32)"),
+        (39.0, 15, "#C5CAE9", "#3949AB", "FAT2", "二重化コピー\n(num_fats=2)"),
+        (54.5, 41.5, "#C8E6C9", "#2E7D32", "Data Region (Cluster #2〜)", "Cluster #2: ルートディレクトリ (拡張自在)\nCluster #3〜: ファイル実体・アプリ ELF"),
+    ]
+    for x, w, fc, ec, title, sub in fat32_segs:
+        draw_box(ax_b, x, 27, w, 17, fc, ec, title, sub, title_color="#1A237E" if "FAT" in title else "#263238", fs=7.8, sub_fs=6.8)
+
+    # FirstDataSector marker
+    ax_b.plot([54.5, 54.5], [22.0, 26.8], color="#D32F2F", lw=1.8, linestyle="--")
+    ax_b.text(54.5, 18.8, "FirstDataSector = reserved + num_fats × fat_size_32",
+              ha="center", va="center", fontsize=7.4, fontweight="bold", color="#C62828",
+              bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFEBEE", edgecolor="#EF9A9A", lw=1.0))
+
+    # Formula & bridge footer
+    draw_box(ax_b, 4, 3.0, 92, 11.2, "#F5F7FA", "#78909C",
+             "第17章の学習ステップ（17.1 → 17.5 → 第18章）",
+             "17.1 概念・FAT比較  →  17.2 BPB 構造体  →  17.3 DirectoryEntry (32B)  →  17.4 day17a 読込  →  17.5 day17b ls",
+             title_color="#263238", fs=8.0, sub_fs=7.1, lw=1.2)
+
+    fig.suptitle(
+        "図 17.1: ファイルシステムの抽象化階層と FAT12/16・FAT32 ボリューム構造",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_02_sector_cluster_slack_math(output_path: Path | str) -> Path:
+    """Figure 17.2: Sector->Cluster allocation, internal fragmentation (slack), and efficiency curves."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.0, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.08, 1.0], wspace=0.22)
+
+    # ---- Panel A: Visual Cluster Allocation & Slack Space ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. クラスタ割り当て (C = 4 KiB = 512 B × 8 セクタ) とスラック領域",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    cluster_size = 4096
+    examples = [
+        ("hello.txt", 100, 74),
+        ("exact4k.bin", 4096, 54),
+        ("notes.md", 5000, 34),
+        ("kernel.dat", 10240, 14),
+    ]
+    bar_x = 22.0
+    cluster_w = 22.0
+    bar_h = 11.5
+
+    for fname, size, y in examples:
+        n_clu = FatBasicsSimulator.required_clusters(size, cluster_size)
+        alloc = n_clu * cluster_size
+        slack = alloc - size
+        eff = size / alloc * 100.0
+        ax_a.text(2.0, y + bar_h * 0.62, fname, fontsize=8.4, fontweight="bold", color="#1A237E", va="center")
+        ax_a.text(2.0, y + bar_h * 0.25, f"{size:,} B", fontsize=7.5, color="#455A64", va="center")
+
+        remain = size
+        for c in range(n_clu):
+            cx = bar_x + c * (cluster_w + 1.4)
+            used = min(remain, cluster_size)
+            remain -= used
+            used_w = cluster_w * (used / cluster_size)
+            # Outer cluster frame
+            ax_a.add_patch(Rectangle((cx, y), cluster_w, bar_h, facecolor="#FFCDD2", edgecolor="#37474F", lw=1.2))
+            # Used portion
+            ax_a.add_patch(Rectangle((cx, y), used_w, bar_h, facecolor="#66BB6A", edgecolor="none"))
+            # 8 sector vertical divider lines
+            for s in range(1, 8):
+                sx = cx + cluster_w * (s / 8.0)
+                ax_a.plot([sx, sx], [y, y + bar_h], color="#37474F", lw=0.45, alpha=0.45)
+            ax_a.text(cx + cluster_w / 2, y - 2.4, f"C#{c + 2}", ha="center", va="center", fontsize=6.6, color="#546E7A")
+
+        label_x = bar_x + n_clu * (cluster_w + 1.4) + 1.0
+        ax_a.text(
+            label_x,
+            y + bar_h * 0.50,
+            f"{n_clu} クラスタ\n確保 {alloc:,} B\n無駄 {slack:,} B\n効率 {eff:.1f}%",
+            fontsize=6.9,
+            color="#263238",
+            va="center",
+            linespacing=1.25,
+        )
+
+    # Legend swatches
+    ax_a.add_patch(Rectangle((22, 89), 4.0, 3.8, facecolor="#66BB6A", edgecolor="#37474F", lw=1.0))
+    ax_a.text(27.2, 90.9, "実データ領域 (Used)", fontsize=7.8, va="center", color="#263238")
+    ax_a.add_patch(Rectangle((52, 89), 4.0, 3.8, facecolor="#FFCDD2", edgecolor="#37474F", lw=1.0))
+    ax_a.text(57.2, 90.9, "スラック領域 (内部断片化)", fontsize=7.8, va="center", color="#B71C1C")
+    ax_a.text(50, 3.8, "細線は 1 セクタ (512 B) 境界。最後のクラスタで未利用の末尾バイトが Slack として浪費される。",
+              ha="center", va="center", fontsize=7.4, color="#455A64", style="italic")
+
+    # ---- Panel B: Efficiency Curves & 1,000 Small Files Experiment ----
+    gs_b = gs[0, 1].subgridspec(2, 1, height_ratios=[1.25, 0.95], hspace=0.40)
+    ax_b1 = fig.add_subplot(gs_b[0, 0])
+    extra_pts = []
+    for step in (512, 4096, 8192, 32768):
+        multiples = np.arange(0, 36864, step)
+        extra_pts.append(multiples[multiples > 0])
+        extra_pts.append(multiples + 1)
+    sizes = np.unique(np.concatenate([np.arange(1, 36865, 256), *extra_pts]))
+    sizes = sizes[(sizes >= 1) & (sizes <= 36864)]
+    palette = [
+        (512, "#2E7D32", "512 B (1 sector)"),
+        (4096, "#1565C0", "4 KiB (8 sectors)"),
+        (8192, "#EF6C00", "8 KiB (16 sectors)"),
+        (32768, "#C62828", "32 KiB (64 sectors)"),
+    ]
+    for csize, col, lbl in palette:
+        effs = [FatBasicsSimulator.storage_efficiency_pct(int(s), csize) for s in sizes]
+        ax_b1.plot(sizes / 1024.0, effs, color=col, lw=1.45 if csize == 512 else 1.7, label=lbl, alpha=0.92)
+    ax_b1.set_title("B1. ファイルサイズ別 ストレージ実効効率 (%)", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_b1.set_xlabel("ファイルサイズ (KiB)", fontsize=8.8)
+    ax_b1.set_ylabel("実効効率 (%)", fontsize=8.8)
+    ax_b1.set_xlim(0, 36)
+    ax_b1.set_ylim(0, 108)
+    ax_b1.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="#FFFFFF")
+    ax_b1.grid(True, alpha=0.3)
+
+    ax_b2 = fig.add_subplot(gs_b[1, 0])
+    cs_list = [512, 4096, 8192, 32768]
+    labels = ["512 B", "4 KiB", "8 KiB", "32 KiB"]
+    alloc_mb = [
+        FatBasicsSimulator.small_file_experiment(1000, 100, c)["allocated_bytes"] / 1_000_000.0
+        for c in cs_list
+    ]
+    bars = ax_b2.bar(labels, alloc_mb, color=["#2E7D32", "#1565C0", "#EF6C00", "#C62828"], width=0.55, edgecolor="#263238", lw=0.8)
+    ax_b2.axhline(0.1, color="#37474F", linestyle="--", lw=1.1, label="実データ合計 (0.10 MB)")
+    for b, csize, val in zip(bars, cs_list, alloc_mb):
+        eff = FatBasicsSimulator.small_file_experiment(1000, 100, csize)["efficiency_pct"]
+        ax_b2.text(b.get_x() + b.get_width() / 2, val + 1.0, f"{val:.2f} MB\n({eff:.2f}%)",
+                   ha="center", va="bottom", fontsize=7.4, fontweight="bold", color="#263238")
+    ax_b2.set_title("B2. 落とし穴 F5: 100 B × 1,000 個の小ファイル実消費容量", fontsize=10.0, fontweight="bold", color="#1A237E")
+    ax_b2.set_ylabel("確保容量 (MB)", fontsize=8.8)
+    ax_b2.set_ylim(0, 41.5)
+    ax_b2.legend(loc="upper left", fontsize=7.6, frameon=True, facecolor="#FFFFFF")
+    ax_b2.grid(True, axis="y", alpha=0.3)
+
+    fig.suptitle(
+        "図 17.2: セクタ・クラスタ割り当て数理と内部断片化（スラック領域）トレードオフ",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.08)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_03_fat_table_chain_and_variants_comparison(output_path: Path | str) -> Path:
+    """Figure 17.3: FAT32 array-linked-list chain, 28-bit mask diagram, and FAT12/16/32 comparison."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.2, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.12, 1.0], wspace=0.18)
+
+    # ---- Panel A: FAT32 Entry Array as Linked List + 28-bit Mask ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. FAT32 = 配列連結リスト（予約ビットマスク & 異常系検知）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    entries = [
+        (0, "0x0FFFFFF8", "メディア記述子 (予約)", "#ECEFF1", "#607D8B"),
+        (1, "0x0FFFFFFF", "予約 / 状態フラグ", "#ECEFF1", "#607D8B"),
+        (2, "0x0FFFFFF8", "Root Dir (EOC)", "#FFF3E0", "#EF6C00"),
+        (3, "0xF0000005", "File A 先頭 → #5 (上位4bit≠0)", "#E3F2FD", "#1565C0"),
+        (4, "0x00000000", "空きクラスタ (Free)", "#FFFFFF", "#90A4AE"),
+        (5, "0x30000008", "File A 続き → #8 (マスク後 8)", "#E3F2FD", "#1565C0"),
+        (6, "0x0FFFFFF7", "不良クラスタ (Bad)", "#FFEBEE", "#C62828"),
+        (7, "0x00000009", "破損ループ 7 → 9", "#FCE4EC", "#AD1457"),
+        (8, "0xAFFFFFFE", "File A 終端 (EOC ≥ 0x0FFFFFF8)", "#E8F5E9", "#2E7D32"),
+        (9, "0x00000007", "破損ループ 9 → 7", "#FCE4EC", "#AD1457"),
+    ]
+
+    top_y = 87.0
+    row_h = 6.2
+    for idx, val_hex, meaning, fc, ec in entries:
+        y = top_y - idx * (row_h + 0.55)
+        ax_a.add_patch(Rectangle((5, y), 10, row_h, facecolor="#CFD8DC", edgecolor="#37474F", lw=1.0))
+        ax_a.text(10, y + row_h / 2, f"[{idx}]", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#263238")
+
+        ax_a.add_patch(Rectangle((15, y), 24, row_h, facecolor=fc, edgecolor=ec, lw=1.2))
+        ax_a.text(27, y + row_h / 2, val_hex, ha="center", va="center", fontsize=7.7, fontweight="bold",
+                  family="monospace", color="#1A237E" if idx in (3, 5) else "#263238")
+
+        ax_a.add_patch(Rectangle((39, y), 46, row_h, facecolor="#FAFAFA", edgecolor="#CFD8DC", lw=0.9))
+        ax_a.text(41, y + row_h / 2, meaning, ha="left", va="center", fontsize=7.2, color="#263238")
+
+    # Curved chain arrows on the right margin
+    def y_center(i: int) -> float:
+        return top_y - i * (row_h + 0.55) + row_h / 2
+
+    # File A: 3 -> 5 -> 8
+    ax_a.annotate("", xy=(85.6, y_center(5)), xytext=(85.6, y_center(3)),
+                  arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=1.7, connectionstyle="arc3,rad=-0.45"))
+    ax_a.annotate("", xy=(85.6, y_center(8)), xytext=(85.6, y_center(5)),
+                  arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=1.7, connectionstyle="arc3,rad=-0.45"))
+    ax_a.text(94.5, (y_center(3) + y_center(8)) / 2 + 1.5, "File A\n3→5→8", fontsize=6.9, fontweight="bold",
+              color="#1565C0", ha="center", va="center")
+
+    # Cycle: 7 <-> 9
+    ax_a.annotate("", xy=(85.6, y_center(9)), xytext=(85.6, y_center(7)),
+                  arrowprops=dict(arrowstyle="<|-|>", color="#AD1457", lw=1.5, linestyle="--", connectionstyle="arc3,rad=-0.55"))
+    ax_a.text(95.0, y_center(8) - 3.5, "循環検知\n(F6)", fontsize=6.5, fontweight="bold",
+              color="#AD1457", ha="center", va="center")
+
+    # 32-bit entry bitfield diagram at bottom
+    ax_a.text(5, 19.5, "FAT32 エントリ 32 bit 構造（実効 28 bit — 落とし穴 F2）",
+              fontsize=8.2, fontweight="bold", color="#37474F")
+    ax_a.add_patch(Rectangle((5, 8.2), 16, 8.2, facecolor="#FFCDD2", edgecolor="#C62828", lw=1.3))
+    ax_a.text(13, 12.3, "bits 31..28\n予約 (4 bit)", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#B71C1C")
+    ax_a.add_patch(Rectangle((21, 8.2), 73, 8.2, facecolor="#BBDEFB", edgecolor="#1565C0", lw=1.3))
+    ax_a.text(57.5, 12.3, "bits 27..0: 実効クラスタ番号 (28 bit, 最大 268,435,444)  →  必ず entry & 0x0FFFFFFF で抽出",
+              ha="center", va="center", fontsize=7.0, fontweight="bold", color="#0D47A1")
+    ax_a.text(50, 3.8, "EOC 判定は == 0x0FFFFFFF ではなく (entry & 0x0FFFFFFF) >= 0x0FFFFFF8 を使う（F6）。",
+              ha="center", va="center", fontsize=7.2, color="#455A64", style="italic")
+
+    # ---- Panel B: FAT12/16/32 Table Size Plot + Spec Comparison Table ----
+    gs_b = gs[0, 1].subgridspec(2, 1, height_ratios=[1.05, 1.1], hspace=0.30)
+
+    ax_b1 = fig.add_subplot(gs_b[0, 0])
+    n_clusters = np.array([1024, 4084, 16384, 32768, 65524, 131072, 262144])
+    x_k = n_clusters / 1024.0
+    fat12_kb = [FatBasicsSimulator.fat_table_bytes("FAT12", int(n)) / 1024.0 if n <= 4084 else np.nan for n in n_clusters]
+    fat16_kb = [FatBasicsSimulator.fat_table_bytes("FAT16", int(n)) / 1024.0 if n <= 65524 else np.nan for n in n_clusters]
+    fat32_kb = [FatBasicsSimulator.fat_table_bytes("FAT32", int(n)) / 1024.0 for n in n_clusters]
+
+    ax_b1.plot(x_k, fat32_kb, "o-", color="#1565C0", lw=1.8, markersize=5, label="FAT32 (4 B/entry)")
+    ax_b1.plot(x_k, fat16_kb, "s-", color="#EF6C00", lw=1.8, markersize=5, label="FAT16 (2 B/entry, ≤65,524)")
+    ax_b1.plot(x_k, fat12_kb, "^-", color="#2E7D32", lw=1.8, markersize=5, label="FAT12 (1.5 B/entry, ≤4,084)")
+    ax_b1.axvline(4.0, color="#2E7D32", linestyle=":", lw=1.0, alpha=0.8)
+    ax_b1.axvline(64.0, color="#EF6C00", linestyle=":", lw=1.0, alpha=0.8)
+    ax_b1.set_title("B1. クラスタ数に対する FAT1 テーブル単体サイズ比較", fontsize=10.2, fontweight="bold", color="#1A237E")
+    ax_b1.set_xlabel("総クラスタ数 (× 1,024)", fontsize=8.6)
+    ax_b1.set_ylabel("FAT サイズ (KiB)", fontsize=8.6)
+    ax_b1.set_xlim(0, 270)
+    ax_b1.set_ylim(0, 1120)
+    ax_b1.legend(loc="upper left", fontsize=7.5, frameon=True, facecolor="#FFFFFF")
+    ax_b1.grid(True, alpha=0.3)
+
+    # Comparison Table
+    ax_b2 = fig.add_subplot(gs_b[1, 0])
+    ax_b2.axis("off")
+    ax_b2.set_title("B2. FAT12 / FAT16 / FAT32 仕様比較（Microsoft fatgen103）", fontsize=10.1, fontweight="bold", color="#1A237E", pad=6)
+    col_labels = ["項目", "FAT12", "FAT16", "FAT32 (MikanOS)"]
+    rows = [
+        ["判定条件 (CountOfClusters)", "< 4,085", "4,085〜65,524", "≥ 65,525"],
+        ["エントリ幅 (実効 / 格納)", "12 bit / 1.5 B", "16 bit / 2 B", "28 bit / 4 B"],
+        ["不良クラスタ値", "0xFF7", "0xFFF7", "0x0FFFFFF7"],
+        ["EOC 範囲 (≥ 終端)", "0xFF8〜0xFFF", "0xFFF8〜0xFFFF", "0x0FFFFFF8〜F"],
+        ["ルートディレクトリ配置", "固定専用領域", "固定専用領域", "データ領域 (#2〜)"],
+        ["標準最大ボリューム", "~16 MiB (@4K)", "2 GiB (@32K)", "2 TiB (@512B)"],
+        ["最大ファイルサイズ", "~16 MiB (@4K)", "2〜4 GiB", "4 GiB - 1"],
+    ]
+    tbl = ax_b2.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.30, 0.21, 0.23, 0.26],
+        bbox=[0.0, 0.02, 1.0, 0.94],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.3)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 3:
+            cell.set_facecolor("#E3F2FD")
+            cell.set_text_props(color="#0D47A1", fontweight="bold" if r in (1, 2, 5) else "normal")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 == 0 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.3: FAT32 クラスタチェーン構造・28 bit マスクと FAT12/16/32 仕様比較",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

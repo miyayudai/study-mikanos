@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-940%20passed%20(ch16%2036%2F36)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-54.4%25%20(124%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-945%20passed%20(ch17%205%2F5)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-54.8%25%20(125%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -104,7 +104,7 @@ cmake --build build
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | [`14_Exercises.ipynb`](14/14_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal`、部分再描画高速化 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | `[x]` 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
-| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
+| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[-]` 進行中 (1/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[ ]` 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
@@ -332,6 +332,12 @@ cmake --build build
 | [`16.5_Command_History_with_Up_Down_Keys.ipynb`](16/16.5_Command_History_with_Up_Down_Keys.ipynb) | 16.5 コマンド履歴（`osbook_day16e`・全3コミット `cfdeb11`/`1dfc4f3`/`ab695ed`・2ファイル net `+51/-2` (`terminal.hpp` `42→48`行 / `terminal.cpp` `206→249`行)・`std::deque<std::array<char,128>>` (`resize(8)` = `1,024 B`, $\mathcal{O}(1)$)・HID `0x52`(Up→`+1`)/`0x51`(Down→`-1`)・`draw_area={{16,28+16y},{472,16}}` (`7,552 px`, `Enter` 比 `1/16.03`, `'>'` 保護)・実バグ `H1`（`1dfc4f3` 先行ゼロ代入 → `ab695ed` 1行移動修正）・6大落とし穴 `H1`〜`H6`・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5 警告ゼロ） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/16/16.5_Command_History_with_Up_Down_Keys.ipynb) |
 | [`16.6_Power_Saving_when_Inactive.ipynb`](16/16.6_Power_Saving_when_Inactive.ipynb) | 16.6 省電力化（`osbook_day16f`・全2コミット `87a4bad`/`68e88c0`・3ファイル net `+0/-75` (`main.cpp` `300→235` / `terminal.cpp` `249→241` / `terminal.hpp` `48→46`)・`TaskB`/`task_b_window` 完全削除（`S1` 実差分明記）・`TaskTerminal` ID シフト `4→3`（`S4`）・60s シミュレーションで HLT `0.00%→98.00%`・再描画画素数 `33.86×` 削減（発展案 `bonus` さらに `5.88×`）・6大監査項目 `S1`〜`S6`・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/16/16.6_Power_Saving_when_Inactive.ipynb) |
 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | 第16章 演習問題（16.1〜16.6 `osbook_day16a`〜`16f` 全24コミット・36監査項目総合演習：`layer_task_map`/128B修正/`256 px (534.75×)`、`strchr` in-place分割/`E1` NULLガード、`InnerWriter()` 4分割/`C5` 破壊幾何、`MakeAddress`/LE `0x0030030c`/64B余裕20B/非原子競合、`deque` `1,024 B`/HID `0x52`/`0x51`/`7,552 px`/`H1`修正、`16.6` `TaskB`削除(`-75`行,`S1`)/IDシフト`4→3`/HLT `98%`/`33.86×`削減・C++20/ASan/UBSan/CMake/`ctest`（警告ゼロ・7/7）・300 DPI 図版2枚・12問自己採点テスト(100%)・6軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/16/16_Exercises.ipynb) |
+
+### 第17章 ファイルシステム (`17/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`17.1_Introduction_to_File_Systems_and_FAT.ipynb`](17/17.1_Introduction_to_File_Systems_and_FAT.ipynb) | 17.1 ファイルとファイルシステム（`ExitBootServices()` 後の必要性・5層抽象化・セクタ/クラスタ/スラック領域数理 `100 B×1,000` @32 KiB=`32.77 MB`・`cluster>=2` 変換式・FAT12/16/32 `fatgen103` 比較・FAT12 12bitパック往復・FAT32 28bitマスク `& 0x0FFFFFFF`/EOC `>= 0x0FFFFFF8`/循環検知・6大落とし穴 `F1`〜`F6`・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.1_Introduction_to_File_Systems_and_FAT.ipynb) |
 
 
 
