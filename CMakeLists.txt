@@ -371,6 +371,10 @@ add_test(NAME test_ch15_partial_redraw COMMAND ch15_partial_redraw)
 add_executable(ch15_os_chapter15_exercises src/ch15/os_chapter15_exercises.cpp)
 add_test(NAME test_ch15_os_chapter15_exercises COMMAND ch15_os_chapter15_exercises --test)
 
+# Chapter 16
+add_executable(ch16_key_routing src/ch16/os_chapter16_key_routing.cpp)
+add_test(NAME test_ch16_key_routing COMMAND ch16_key_routing)
+
 
 
 

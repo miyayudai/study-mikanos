@@ -64860,3 +64860,825 @@ def plot_chapter15_mastery_radar(
     plt.close(fig)
     return output_path
 
+
+
+# =============================================================================
+# Chapter 16.1: Routing Key Events to Active Window (osbook_day16a)
+# =============================================================================
+
+
+def _configure_ch16_fonts() -> None:
+    """Configure verified installed Japanese fonts with zero findfont warnings."""
+    from matplotlib import font_manager
+
+    installed = {f.name for f in font_manager.fontManager.ttflist}
+    sans_candidates = [
+        name
+        for name in ["Noto Sans CJK JP", "Droid Sans Fallback", "DejaVu Sans"]
+        if name in installed
+    ]
+    mono_candidates = [
+        name
+        for name in ["Noto Sans Mono CJK JP", "DejaVu Sans Mono", "Noto Sans CJK JP"]
+        if name in installed
+    ]
+    if sans_candidates:
+        plt.rcParams["font.family"] = sans_candidates
+        plt.rcParams["font.sans-serif"] = sans_candidates
+    if mono_candidates:
+        plt.rcParams["font.monospace"] = mono_candidates
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+class Day16aDiffCatalog:
+    """Exact osbook_day15d -> osbook_day16a commit history, diff stats, and K1-K6 audit."""
+
+    TAG_FROM = "osbook_day15d"
+    TAG_TO = "osbook_day16a"
+
+    COMMITS = [
+        {
+            "hash": "a2576e3",
+            "title": "remove review tags",
+            "files": 8,
+            "add": 0,
+            "del": 30,
+            "note": "前章 #@@range_begin/end タグ整理（機能変更なし）",
+        },
+        {
+            "hash": "6e3c92a",
+            "title": "support key input to terminal",
+            "files": 5,
+            "add": 84,
+            "del": 3,
+            "note": "layer_task_map と InputKey/Scroll1 導入（全画面 Draw・LF 格納）",
+        },
+        {
+            "hash": "a796a15",
+            "title": "pass modifier byte to terminal",
+            "files": 2,
+            "add": 5,
+            "del": 3,
+            "note": "InputKey 第 1 引数に uint8_t modifier 追加（将来拡張布石）",
+        },
+        {
+            "hash": "800d507",
+            "title": "refactor cursor position calculation",
+            "files": 2,
+            "add": 12,
+            "del": 7,
+            "note": "CalcCursorPos() 抽出・y=5→4 統一で文字グリフ上端に整合",
+        },
+        {
+            "hash": "c4db544",
+            "title": "limit redraw area when inputing key",
+            "files": 2,
+            "add": 14,
+            "del": 6,
+            "note": "InputKey 戻り値を Rectangle<int> 化し DrawArea(16×16) 導入",
+        },
+        {
+            "hash": "b79354a",
+            "title": "dedicated index for line buffer",
+            "files": 2,
+            "add": 14,
+            "del": 4,
+            "note": "kLineMax=128/linebuf_index_ 導入（※配列長 61B 忘れ混入）",
+        },
+        {
+            "hash": "2d6e7fc",
+            "title": "fix bug",
+            "files": 1,
+            "add": 1,
+            "del": 1,
+            "note": "linebuf_ 配列長を kColumns+1 (61) → kLineMax (128) に修正",
+        },
+        {
+            "hash": "f894326",
+            "title": "not add LF to the end of line buffer",
+            "files": 1,
+            "add": 3,
+            "del": 4,
+            "note": "末尾 '\\n' 格納を廃止し Log() へ '\\n' 追加・kLineMax-1 化",
+        },
+    ]
+
+    FILES = [
+        "kernel/layer.cpp",
+        "kernel/layer.hpp",
+        "kernel/main.cpp",
+        "kernel/message.hpp",
+        "kernel/terminal.cpp",
+        "kernel/terminal.hpp",
+        "kernel/window.cpp",
+        "kernel/window.hpp",
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        """Return exact git diff --stat osbook_day15d..osbook_day16a and per-commit raw sums."""
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.FILES),
+            "net_additions": 113,
+            "net_deletions": 38,
+            "net_delta": 75,
+            "raw_commit_additions": sum(c["add"] for c in cls.COMMITS),
+            "raw_commit_deletions": sum(c["del"] for c in cls.COMMITS),
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        """Six real pitfalls/bugs observed in osbook_day16a."""
+        return [
+            {
+                "id": "K1",
+                "severity": "高",
+                "title": "b79354a の linebuf_ サイズ不一致 (61 vs 128)",
+                "file": "terminal.hpp",
+                "detail": "kLineMax=128・上限 kLineMax-2 に変更したが std::array は kColumns+1=61 のまま",
+                "fix": "2d6e7fc で std::array<char, kLineMax> に修正し潜在 OOB を排除",
+            },
+            {
+                "id": "K2",
+                "severity": "中",
+                "title": "6e3c92a の末尾 LF 格納と 16.2 比較罠",
+                "file": "terminal.cpp",
+                "detail": "linebuf_ に '\\n' を残すと strcmp(\"echo\", linebuf_) が不一致になる",
+                "fix": "f894326 で linebuf_[idx]=0 のみ格納・上限 kLineMax-1 に改善",
+            },
+            {
+                "id": "K3",
+                "severity": "中",
+                "title": "TaskTerminal IF=0 リーク継続と msg シャドーイング",
+                "file": "terminal.cpp",
+                "detail": "ReceiveMessage() 直後に sti が無く default(kLayerFinish) で IF=0 残存",
+                "fix": "if(!msg) 後に sti 統一配置・内側 Message を layer_msg へ改名",
+            },
+            {
+                "id": "K4",
+                "severity": "中",
+                "title": "非スクロール '\\n' 時の過剰再描画 (121,024 px)",
+                "file": "terminal.cpp",
+                "detail": "cursor_.y < 14 でも毎回 InnerSize() (488×248) 全体を DrawArea 要求",
+                "fix": "スクロール無し時は旧/新カーソル周辺 2 矩形のみに限定可能",
+            },
+            {
+                "id": "K5",
+                "severity": "低",
+                "title": "Esc キー (0x29→0x08) が Backspace 扱い",
+                "file": "keyboard.cpp",
+                "detail": "keycode_map[0x29]=0x08 が '\\b' と同一値のため Esc 押下で 1 文字削除",
+                "fix": "16.5/22 章等で keycode 分岐または制御文字テーブルを分離",
+            },
+            {
+                "id": "K6",
+                "severity": "低",
+                "title": "修飾キー単独押下 (ascii==0) の不要再描画",
+                "file": "terminal.cpp",
+                "detail": "Shift 単独でも DrawCursor(false→true) と 16×16 DrawArea を送信",
+                "fix": "ascii==0 && keycode が矢印以外なら早期 return で帯域節約",
+            },
+        ]
+
+
+class TerminalKeyRoutingSimulator:
+    """Accurate Python simulator for layer_task_map routing and Terminal::InputKey (osbook_day16a)."""
+
+    ROWS = 15
+    COLUMNS = 60
+    LINE_MAX = 128
+    TOP_LEFT_MARGIN = (4, 24)
+    BOTTOM_RIGHT_MARGIN = (4, 4)
+    MARGIN_X = 8
+    MARGIN_Y = 28
+    OUTER_W = COLUMNS * 8 + 8 + MARGIN_X  # 496
+    OUTER_H = ROWS * 16 + 8 + MARGIN_Y    # 276
+    INNER_W = OUTER_W - MARGIN_X          # 488
+    INNER_H = OUTER_H - MARGIN_Y          # 248
+    KEY_DRAW_AREA_SIZE = (16, 16)         # 256 px
+    CURSOR_BLINK_SIZE = (7, 15)           # 105 px
+
+    def __init__(
+        self,
+        text_window_layer_id: int = 3,
+        task_b_window_layer_id: int = 4,
+    ) -> None:
+        self.text_window_layer_id = text_window_layer_id
+        self.task_b_window_layer_id = task_b_window_layer_id
+        self.layer_task_map: dict[int, int] = {}
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.cursor_visible = False
+        self.linebuf: list[str] = []
+        self.screen_lines: list[str] = ["" for _ in range(self.ROWS)]
+        self.submitted_lines: list[str] = []
+        self.scroll_count = 0
+        self.history_draw_areas: list[tuple[int, int, int, int]] = []
+
+    def register_layer_task(self, layer_id: int, task_id: int) -> None:
+        self.layer_task_map[layer_id] = task_id
+
+    def calc_cursor_pos(self, col: int | None = None, row: int | None = None) -> tuple[int, int]:
+        cx = self.cursor_x if col is None else col
+        cy = self.cursor_y if row is None else row
+        return (
+            self.TOP_LEFT_MARGIN[0] + 4 + 8 * cx,
+            self.TOP_LEFT_MARGIN[1] + 4 + 16 * cy,
+        )
+
+    def route_key(self, active_layer_id: int, ascii_char: str = "") -> tuple[str, int]:
+        """Match main.cpp Message::kKeyPush routing order at osbook_day16a."""
+        if active_layer_id == self.text_window_layer_id:
+            return ("text_window", 1)
+        if active_layer_id == self.task_b_window_layer_id:
+            return ("task_b_control", 1)
+        if active_layer_id in self.layer_task_map:
+            return ("task_message", self.layer_task_map[active_layer_id])
+        return ("unhandled", 0)
+
+    def input_key(
+        self,
+        ascii_char: str,
+        modifier: int = 0,
+        keycode: int = 0,
+        keep_lf_6e3c92a: bool = False,
+    ) -> tuple[int, int, int, int]:
+        """Simulate Terminal::InputKey() at osbook_day16a (commit f894326 by default)."""
+        _ = (modifier, keycode)
+        self.cursor_visible = False
+        old_pos = self.calc_cursor_pos()
+        draw_area = (old_pos[0], old_pos[1], self.KEY_DRAW_AREA_SIZE[0], self.KEY_DRAW_AREA_SIZE[1])
+
+        if ascii_char == "\n":
+            line = "".join(self.linebuf)
+            if keep_lf_6e3c92a:
+                line += "\n"
+            self.submitted_lines.append(line)
+            self.linebuf.clear()
+            self.cursor_x = 0
+            if self.cursor_y < self.ROWS - 1:
+                self.cursor_y += 1
+            else:
+                self.scroll1()
+            draw_area = (
+                self.TOP_LEFT_MARGIN[0],
+                self.TOP_LEFT_MARGIN[1],
+                self.INNER_W,
+                self.INNER_H,
+            )
+        elif ascii_char == "\b":
+            if self.cursor_x > 0:
+                self.cursor_x -= 1
+                row_txt = self.screen_lines[self.cursor_y]
+                if len(row_txt) > self.cursor_x:
+                    self.screen_lines[self.cursor_y] = row_txt[: self.cursor_x]
+                new_pos = self.calc_cursor_pos()
+                draw_area = (new_pos[0], new_pos[1], self.KEY_DRAW_AREA_SIZE[0], self.KEY_DRAW_AREA_SIZE[1])
+                if self.linebuf:
+                    self.linebuf.pop()
+        elif ascii_char != "" and ascii_char != "\x00":
+            if self.cursor_x < self.COLUMNS - 1 and len(self.linebuf) < self.LINE_MAX - 1:
+                self.linebuf.append(ascii_char)
+                self.screen_lines[self.cursor_y] += ascii_char
+                self.cursor_x += 1
+
+        self.cursor_visible = True
+        self.history_draw_areas.append(draw_area)
+        return draw_area
+
+    def scroll1(self) -> None:
+        self.screen_lines = self.screen_lines[1:] + [""]
+        self.scroll_count += 1
+
+    def type_text(self, text: str, keep_lf_6e3c92a: bool = False) -> list[tuple[int, int, int, int]]:
+        return [self.input_key(ch, keep_lf_6e3c92a=keep_lf_6e3c92a) for ch in text]
+
+    @classmethod
+    def redraw_comparison(cls) -> list[dict[str, int | float | str]]:
+        full_px = cls.OUTER_W * cls.OUTER_H
+        inner_px = cls.INNER_W * cls.INNER_H
+        key_px = cls.KEY_DRAW_AREA_SIZE[0] * cls.KEY_DRAW_AREA_SIZE[1]
+        blink_px = cls.CURSOR_BLINK_SIZE[0] * cls.CURSOR_BLINK_SIZE[1]
+        return [
+            {
+                "label": "6e3c92a 全画面 Draw\n(496×276)",
+                "w": cls.OUTER_W,
+                "h": cls.OUTER_H,
+                "pixels": full_px,
+                "bytes_rw": full_px * 16,
+                "speedup": 1.0,
+            },
+            {
+                "label": "Enter 改行 / Scroll1\n(488×248 InnerSize)",
+                "w": cls.INNER_W,
+                "h": cls.INNER_H,
+                "pixels": inner_px,
+                "bytes_rw": inner_px * 16,
+                "speedup": full_px / inner_px,
+            },
+            {
+                "label": "c4db544 通常文字 / BS\n(16×16 DrawArea)",
+                "w": 16,
+                "h": 16,
+                "pixels": key_px,
+                "bytes_rw": key_px * 16,
+                "speedup": full_px / key_px,
+            },
+            {
+                "label": "15.4 カーソル点滅\n(7×15 DrawArea)",
+                "w": 7,
+                "h": 15,
+                "pixels": blink_px,
+                "bytes_rw": blink_px * 16,
+                "speedup": full_px / blink_px,
+            },
+        ]
+
+
+def generate_ch16_01_layer_task_map_and_key_routing(output_path: Path | str) -> Path:
+    """Figure 16.1: layer_task_map architecture & Main Task kKeyPush routing matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.8), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.22, 0.92], wspace=0.14)
+
+    # ---- Panel A: End-to-End Key Routing Architecture ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. USB キー入力 → layer_task_map → TaskTerminal → DrawArea 往復経路",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    def box(ax, x, y, w, h, fc, ec, title, sub="", title_color="#1A237E", fs=8.0, lw=1.5):
+        ax.add_patch(FancyBboxPatch((x, y), w, h,
+                                    boxstyle="round,pad=0.35,rounding_size=1.2",
+                                    facecolor=fc, edgecolor=ec, lw=lw))
+        if sub:
+            ax.text(x + w / 2, y + h * 0.65, title, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=title_color)
+            ax.text(x + w / 2, y + h * 0.30, sub, ha="center", va="center",
+                    fontsize=fs - 1.1, color="#37474F")
+        else:
+            ax.text(x + w / 2, y + h / 2, title, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=title_color)
+
+    def arrow(ax, x0, y0, x1, y1, color="#37474F", label="", lx=None, ly=None, lw=1.6, ls="-"):
+        ax.annotate("", xy=(x1, y1), xytext=(x0, y0),
+                    arrowprops=dict(arrowstyle="-|>", color=color, lw=lw, ls=ls, mutation_scale=13))
+        if label:
+            px = (x0 + x1) / 2 if lx is None else lx
+            py = (y0 + y1) / 2 if ly is None else ly
+            ax.text(px, py, label, ha="center", va="center", fontsize=6.9,
+                    fontweight="bold", color=color,
+                    bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor="none", alpha=0.92))
+
+    # Top row: Hardware / Driver
+    box(ax_a, 3, 81, 22, 12, "#ECEFF1", "#455A64", "USB HID Keyboard", "Boot Protocol 8B\n(modifier, keycode)", "#263238", 7.8)
+    box(ax_a, 30, 81, 23, 12, "#FFF3E0", "#EF6C00", "IntHandlerXHCI", "SendMessage(1, kKeyPush)\n(Top Half → FIFO)", "#E65100", 7.8)
+    arrow(ax_a, 25.4, 87, 29.6, 87, "#EF6C00", "MSI IRQ", 27.5, 95.2)
+
+    # Main Task container
+    ax_a.add_patch(FancyBboxPatch((3, 35), 51, 38,
+                                  boxstyle="round,pad=0.4,rounding_size=1.5",
+                                  facecolor="#F3F7FF", edgecolor="#1565C0", lw=1.8, ls="-"))
+    ax_a.text(5.2, 70.3, "Main Task (ID = 1, Level = 3)", fontsize=8.4,
+              fontweight="bold", color="#0D47A1", va="center")
+    arrow(ax_a, 41.5, 80.5, 41.5, 73.5, "#1565C0", "Task::msgs_")
+
+    box(ax_a, 6, 56, 45, 10.5, "#BBDEFB", "#1565C0",
+        "act = active_layer->GetActive()", "現在フォーカス中の最前面 layer_id を取得", "#0D47A1", 7.6)
+    box(ax_a, 6, 40, 21.5, 11.5, "#E8F5E9", "#2E7D32",
+        "layer_task_map", "std::map<layer_id, task_id>\ncli / find(act) / sti", "#1B5E20", 7.2)
+    box(ax_a, 30.5, 40, 20.5, 11.5, "#F3E5F5", "#6A1B9A",
+        "ProcessLayerMessage", "DrawArea(layer_id,\n{x, y, w, h}) 実行", "#4A148C", 7.2)
+    arrow(ax_a, 16.8, 55.6, 16.8, 52.0, "#2E7D32", "else 分岐", 16.8, 53.8)
+
+    # TaskTerminal container (right side)
+    ax_a.add_patch(FancyBboxPatch((62, 35), 35, 58,
+                                  boxstyle="round,pad=0.4,rounding_size=1.5",
+                                  facecolor="#F1F8E9", edgecolor="#2E7D32", lw=1.8))
+    ax_a.text(64.2, 90.0, "TaskTerminal (ID = 4, Level = 1)", fontsize=8.2,
+              fontweight="bold", color="#1B5E20", va="center")
+
+    box(ax_a, 65.5, 75, 28, 10.5, "#DCEDC8", "#558B2F",
+        "起動時登録 (cli..sti)", "layer_task_map->insert(\n  {terminal->LayerID(), 4})", "#33691E", 7.0)
+    box(ax_a, 65.5, 58, 28, 11.5, "#C8E6C9", "#2E7D32",
+        "Terminal::InputKey()", "通常文字 / '\\b' / '\\n'\nlinebuf_ 更新 + 描画", "#1B5E20", 7.3)
+    box(ax_a, 65.5, 40, 28, 11.5, "#FFE0B2", "#EF6C00",
+        "MakeLayerMessage()", "DrawArea 矩形を Main へ\nSendMessage(1, msg)", "#E65100", 7.2)
+
+    ax_a.annotate("", xy=(65.0, 61.5), xytext=(24.0, 51.7),
+                  arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.8,
+                                  connectionstyle="arc3,rad=0.0", mutation_scale=13))
+    ax_a.text(58.0, 56.8, "② SendMessage\n(4, *msg)", ha="center", va="center",
+              fontsize=6.6, fontweight="bold", color="#2E7D32",
+              bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFFFFF", edgecolor="#2E7D32", lw=0.7, alpha=0.96))
+    arrow(ax_a, 79.5, 57.5, 79.5, 52.0, "#EF6C00", "return area")
+    arrow(ax_a, 65.0, 45.7, 51.4, 45.7, "#6A1B9A", "③ kLayer(DrawArea)", 58.2, 41.2, lw=1.8)
+    ax_a.annotate("", xy=(22.0, 51.8), xytext=(65.0, 80.2),
+                  arrowprops=dict(arrowstyle="-|>", color="#558B2F", lw=1.3, ls="--",
+                                  connectionstyle="arc3,rad=-0.18", mutation_scale=12))
+    ax_a.text(58.0, 77.2, "① 起動時\ninsert(5, 4)", ha="center", va="center",
+              fontsize=6.5, fontweight="bold", color="#558B2F",
+              bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor="#558B2F", lw=0.7, alpha=0.96))
+
+    # Bottom row: LayerManager & Screen VRAM
+    box(ax_a, 3, 12, 46, 14, "#E1F5FE", "#0277BD",
+        "LayerManager::Draw(id, area) → VRAM",
+        "back_buffer_ 合成後に screen_->Copy() で原子転送\n通常文字/BS: 16×16 = 256 px (534.75× 高速化)  |  Enter: 488×248", "#01579B", 7.6)
+    arrow(ax_a, 40.7, 39.5, 29.0, 26.6, "#0277BD", "④ 差分合成", 38.0, 31.8, lw=1.7)
+
+    box(ax_a, 55, 12, 42, 14, "#FFF8E1", "#F57F17",
+        "kLayerFinish 返送（注意点 K3）",
+        "Main は処理後に SendMessage(4, kLayerFinish) を返信。\nTaskTerminal の default 分岐は IF=0 のまま sleep しない点に注意。", "#E65100", 7.2)
+    arrow(ax_a, 49.4, 19.0, 54.6, 19.0, "#F57F17", "", lw=1.5)
+    arrow(ax_a, 76.0, 26.5, 76.0, 39.5, "#F57F17", "⑤ kLayerFinish", 84.5, 31.8, lw=1.3, ls="--")
+
+    # Footer note
+    ax_a.text(50, 4.0,
+              "※ osbook_day16a では main.cpp が直接 Terminal を知らず、layer_task_map の疎結合によって第 24 章の複数ターミナルへそのまま拡張できる",
+              ha="center", va="center", fontsize=7.6, color="#37474F", fontweight="bold",
+              bbox=dict(boxstyle="round,pad=0.35", facecolor="#ECEFF1", edgecolor="#90A4AE", lw=1.0))
+
+    # ---- Panel B: Routing Decision Table & Map Memory Layout ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. main.cpp キー配送の 4 分岐と layer_task_map 内部構造",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Branch table
+    rows = [
+        ("active_layer ==\ntext_window_layer_id (3)", "InputTextWindow(ascii)", "Main 直接処理\n(テキストボックス)", "#E3F2FD", "#1565C0"),
+        ("active_layer ==\ntask_b_window_layer_id (4)", "'s' → Sleep(taskb_id)\n'w' → Wakeup(taskb_id)", "Main 直接処理\n(TaskB 制御)", "#F3E5F5", "#6A1B9A"),
+        ("layer_task_map->find(act)\n!= end()  [例: MikanTerm=5]", "SendMessage(\n  task_it->second, *msg)", "TaskTerminal (ID=4)\nへ非同期転送", "#E8F5E9", "#2E7D32"),
+        ("上記いずれにも不一致\n[例: 背景レイヤ=1 / 0]", "printk(\"key push\n  not handled: ...\")", "未処理ログ出力\n(ドロップ)", "#FFEBEE", "#C62828"),
+    ]
+
+    ax_b.text(2.5, 92.2, "条件 (priority 順)", fontsize=7.8, fontweight="bold", color="#37474F")
+    ax_b.text(42.0, 92.2, "実行アクション", fontsize=7.8, fontweight="bold", color="#37474F")
+    ax_b.text(75.0, 92.2, "配送先", fontsize=7.8, fontweight="bold", color="#37474F")
+    ax_b.plot([2, 98], [90.2, 90.2], color="#37474F", lw=1.2)
+
+    y_top = 77.0
+    for idx, (cond, act, dest, fc, ec) in enumerate(rows):
+        y = y_top - idx * 13.0
+        ax_b.add_patch(FancyBboxPatch((2.0, y), 96.0, 10.6,
+                                      boxstyle="round,pad=0.25,rounding_size=0.9",
+                                      facecolor=fc, edgecolor=ec, lw=1.2))
+        ax_b.text(4.0, y + 5.3, f"{idx + 1}. {cond}", va="center", ha="left",
+                  fontsize=6.9, fontweight="bold", color="#263238")
+        ax_b.text(42.0, y + 5.3, act, va="center", ha="left",
+                  fontsize=6.8, color="#263238", family="monospace")
+        ax_b.text(75.0, y + 5.3, dest, va="center", ha="left",
+                  fontsize=6.8, fontweight="bold", color=ec)
+
+    # Map visualization box
+    ax_b.add_patch(FancyBboxPatch((2.0, 6.5), 96.0, 27.5,
+                                  boxstyle="round,pad=0.35,rounding_size=1.2",
+                                  facecolor="#FAFAFA", edgecolor="#546E7A", lw=1.4))
+    ax_b.text(4.5, 31.0, "std::map<unsigned int, uint64_t> *layer_task_map  （赤黒木 O(log N)）",
+              fontsize=8.0, fontweight="bold", color="#1A237E", va="center")
+    # Single node example + future multi-terminal nodes
+    box(ax_b, 8, 13.0, 28, 13.0, "#C8E6C9", "#2E7D32",
+        "key: layer_id = 5", "val: task_id = 4\n(MikanTerm #1)", "#1B5E20", 7.3)
+    box(ax_b, 42, 13.0, 24, 13.0, "#ECEFF1", "#90A4AE",
+        "将来の拡張 (24 章)", "key: layer_id = 7\nval: task_id = 5", "#546E7A", 6.9, lw=1.1)
+    box(ax_b, 70, 13.0, 24, 13.0, "#ECEFF1", "#90A4AE",
+        "将来の拡張 (24 章)", "key: layer_id = 9\nval: task_id = 6", "#546E7A", 6.9, lw=1.1)
+    arrow(ax_b, 36.5, 19.5, 41.5, 19.5, "#78909C", "", lw=1.2, ls="--")
+    arrow(ax_b, 66.5, 19.5, 69.5, 19.5, "#78909C", "", lw=1.2, ls="--")
+
+    ax_b.text(50, 9.2,
+              "cli/sti 保護: 割り込みハンドラ経由の同時挿入・探索競合を防ぐため find() と insert() を cli/sti で囲む",
+              ha="center", va="center", fontsize=6.8, color="#37474F")
+
+    fig.suptitle(
+        "図 16.1  osbook_day16a: layer_task_map によるキー入力イベントルーティングアーキテクチャ",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_02_input_key_scroll_and_draw_area(output_path: Path | str) -> Path:
+    """Figure 16.2: MikanTerm Scroll1() geometry, zoomed 16x16 DrawArea cell & speedup chart."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.15, 0.95], wspace=0.18, hspace=0.34)
+
+    # ---- Panel A (left, spanning both rows): MikanTerm Frame & Scroll1() ----
+    ax_a = fig.add_subplot(gs[:, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-22, 540)
+    ax_a.set_ylim(305, -24)  # inverted Y like screen coordinates
+    ax_a.set_aspect("equal")
+    ax_a.set_title(
+        "A. MikanTerm (496×276) 座標系・CalcCursorPos()・Scroll1() 転送幾何",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+    ax_a.set_xlabel("X (window local px)", fontsize=8.5, color="#37474F")
+    ax_a.set_ylabel("Y (window local px)", fontsize=8.5, color="#37474F")
+
+    # Outer window frame
+    ax_a.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.6))
+    # Title bar
+    ax_a.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_a.text(10, 12.5, "MikanTerm (active: #000084)", color="#FFFFFF", fontsize=7.6,
+              fontweight="bold", va="center", family="monospace")
+    # Close button stub
+    ax_a.add_patch(Rectangle((473, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+    ax_a.text(481, 12, "×", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#212121")
+
+    # Inner black terminal (488x248 at {4, 24})
+    ax_a.add_patch(Rectangle((4, 24), 488, 248, facecolor="#0A0A0A", edgecolor="#848484", lw=1.2))
+
+    # Draw 15 row grid lines softly inside inner area
+    for r in range(15):
+        ry = 28 + 16 * r
+        ax_a.plot([8, 488], [ry, ry], color="#263238", lw=0.5, ls=":")
+    # Highlight Scroll1 move_src (rows 1..14: {8, 44}, {480, 224})
+    ax_a.add_patch(Rectangle((8, 44), 480, 224, facecolor="#1E88E5", edgecolor="#4FC3F7",
+                             lw=1.5, ls="--", alpha=0.18))
+    # Highlight row 0 destination highlight
+    ax_a.add_patch(Rectangle((8, 28), 480, 16, facecolor="#66BB6A", edgecolor="#00E676",
+                             lw=1.3, alpha=0.22))
+    # Highlight cleared bottom row 14
+    ax_a.add_patch(Rectangle((8, 252), 480, 16, facecolor="#EF5350", edgecolor="#FF5252",
+                             lw=1.3, alpha=0.26))
+
+    # Sample terminal text lines
+    sample_lines = [
+        "echo hello world",
+        "ls",
+        "lspci",
+        "clear",
+        "line 05: ok",
+        "line 06: ok",
+        "line 07: ok",
+        "line 08: ok",
+        "line 09: ok",
+        "line 10: ok",
+        "line 11: ok",
+        "line 12: ok",
+        "line 13: BOTTOM",
+        "echo abc",
+        "",
+    ]
+    for r, txt in enumerate(sample_lines):
+        if txt:
+            ax_a.text(10, 28 + 16 * r + 8.5, txt, color="#EEEEEE",
+                      fontsize=6.5, family="monospace", va="center")
+
+    # Cursor on row 13 col 8 (after "echo abc")
+    cx, cy = 4 + 4 + 8 * 8, 24 + 4 + 16 * 13
+    ax_a.add_patch(Rectangle((cx, cy), 7, 15, facecolor="#FFFFFF", edgecolor="#00E676", lw=1.2))
+    # DrawArea around last typed 'c' and cursor
+    ax_a.add_patch(Rectangle((cx - 8, cy), 16, 16, facecolor="none", edgecolor="#FFD600", lw=1.6))
+
+    # Scroll shift arrows inside window
+    for ax_x in (290, 360, 430):
+        ax_a.annotate("", xy=(ax_x, 30), xytext=(ax_x, 245),
+                      arrowprops=dict(arrowstyle="-|>", color="#4FC3F7", lw=1.5, alpha=0.85))
+    ax_a.text(360, 128, "Scroll1()\nwindow_->Move(\n  {8, 28},\n  {{8,44},{480,224}})\n14 行を 1 行上へ移動",
+              ha="center", va="center", fontsize=7.0, fontweight="bold", color="#E1F5FE",
+              bbox=dict(boxstyle="round,pad=0.35", facecolor="#01579B", edgecolor="#4FC3F7", lw=1.1, alpha=0.92))
+
+    # Annotations outside window
+    ax_a.annotate("row 0 (y=28..43): 旧 row 1 が上書き",
+                  xy=(248, 28), xytext=(120, -10),
+                  fontsize=7.0, fontweight="bold", color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.1))
+    ax_a.annotate("row 14 (y=252..267): FillRect 黒クリア (480×16)",
+                  xy=(248, 267), xytext=(105, 293),
+                  fontsize=7.0, fontweight="bold", color="#B71C1C",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.1))
+
+    # ---- Panel B (top right): Zoomed 16x16 DrawArea Cell ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(-2.0, 20.5)
+    ax_b.set_ylim(18.5, -2.5)
+    ax_b.set_aspect("equal")
+    ax_b.set_title(
+        "B. 通常文字 / Backspace の DrawArea (16×16 = 256 px) 拡大図",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # 16x16 pixel grid background
+    ax_b.add_patch(Rectangle((0, 0), 16, 16, facecolor="#101010", edgecolor="#FFD600", lw=2.2))
+    # Glyph region [0..7, 0..15]
+    ax_b.add_patch(Rectangle((0, 0), 8, 16, facecolor="#1A237E", edgecolor="#64B5F6", lw=1.4, alpha=0.65))
+    # Simple bitmap 'A' inside [0..7, 0..15]
+    glyph_a = [
+        (3, 2), (4, 2), (2, 3), (5, 3), (1, 4), (6, 4),
+        (1, 5), (6, 5), (1, 6), (6, 6), (1, 7), (2, 7), (3, 7), (4, 7), (5, 7), (6, 7),
+        (1, 8), (6, 8), (1, 9), (6, 9), (1, 10), (6, 10), (1, 11), (6, 11),
+    ]
+    for gx, gy in glyph_a:
+        ax_b.add_patch(Rectangle((gx, gy), 1, 1, facecolor="#FFFFFF", edgecolor="#90CAF9", lw=0.4))
+    # Cursor region [8..14, 0..14] (7x15)
+    ax_b.add_patch(Rectangle((8, 0), 7, 15, facecolor="#FFFFFF", edgecolor="#00E676", lw=1.6, alpha=0.92))
+    # Unused rightmost col x=15 & bottom row y=15
+    ax_b.add_patch(Rectangle((15, 0), 1, 16, facecolor="#455A64", edgecolor="none", alpha=0.55))
+    ax_b.add_patch(Rectangle((8, 15), 7, 1, facecolor="#455A64", edgecolor="none", alpha=0.55))
+
+    # Labels
+    ax_b.text(4.0, -1.0, "グリフ / 消去\n[0..7] (8 px)", ha="center", va="center",
+              fontsize=7.0, fontweight="bold", color="#1565C0")
+    ax_b.text(11.5, -1.0, "カーソル\n[8..14] (7×15)", ha="center", va="center",
+              fontsize=7.0, fontweight="bold", color="#2E7D32")
+    ax_b.text(18.0, 8.0, "余白\nx=15\ny=15", ha="center", va="center",
+              fontsize=6.6, color="#546E7A", fontweight="bold")
+    ax_b.text(8.0, 17.5, "CalcCursorPos() = kTopLeftMargin + {4+8x, 4+16y}  (800d507 で y=5→4 統一)",
+              ha="center", va="center", fontsize=6.9, color="#37474F", fontweight="bold")
+    ax_b.set_xticks([0, 4, 8, 12, 15, 16])
+    ax_b.set_yticks([0, 4, 8, 12, 15, 16])
+    ax_b.tick_params(labelsize=7.0)
+
+    # ---- Panel C (bottom right): Redraw Area Pixel Comparison (Log Scale) ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FFFFFF")
+    comp = TerminalKeyRoutingSimulator.redraw_comparison()
+    labels = [str(r["label"]) for r in comp]
+    pixels = [int(r["pixels"]) for r in comp]
+    colors = ["#B71C1C", "#EF6C00", "#2E7D32", "#1565C0"]
+
+    y_pos = np.arange(len(labels))
+    bars = ax_c.barh(y_pos, pixels, color=colors, edgecolor="#263238", height=0.58, alpha=0.88)
+    ax_c.set_xscale("log")
+    ax_c.set_yticks(y_pos)
+    ax_c.set_yticklabels(labels, fontsize=7.6, fontweight="bold")
+    ax_c.invert_yaxis()
+    ax_c.set_xlim(40, 1.5e6)
+    ax_c.set_xlabel("再描画ピクセル数（対数スケール, px）", fontsize=8.5, color="#37474F")
+    ax_c.set_title("C. 操作別の再描画ピクセル数と削減倍率（osbook_day16a）",
+                   fontsize=10.5, fontweight="bold", color="#1A237E", pad=8)
+    ax_c.grid(axis="x", alpha=0.35, which="both")
+    ax_c.grid(axis="y", alpha=0.0)
+
+    for bar, r in zip(bars, comp):
+        px = int(r["pixels"])
+        sp = float(r["speedup"])
+        txt = f" {px:,} px  ({sp:,.1f}×)" if sp >= 10 else f" {px:,} px  ({sp:.2f}×)"
+        ax_c.text(px * 1.12, bar.get_y() + bar.get_height() / 2, txt,
+                  va="center", ha="left", fontsize=7.4, fontweight="bold", color="#263238")
+
+    fig.suptitle(
+        "図 16.2  Terminal::InputKey() / Scroll1() の幾何構造と DrawArea 部分再描画の高速化効果",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.89, bottom=0.08)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_03_day16a_commits_linebuf_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.3: 8-commit evolution, linebuf_ bug fixes, and K1-K6 pitfalls matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[1.0, 1.05], width_ratios=[1.2, 1.0], hspace=0.32, wspace=0.14)
+
+    # ---- Panel A: 8-Commit Diff Timeline ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    commits = Day16aDiffCatalog.COMMITS
+    xs = np.arange(len(commits))
+    adds = [c["add"] for c in commits]
+    dels = [-c["del"] for c in commits]
+    ax_a.bar(xs, adds, color="#43A047", edgecolor="#1B5E20", width=0.58, label="追加行数 (+)")
+    ax_a.bar(xs, dels, color="#E53935", edgecolor="#B71C1C", width=0.58, label="削除行数 (-)")
+    ax_a.axhline(0, color="#263238", lw=1.0)
+    ax_a.set_xticks(xs)
+    short_labels = [
+        f"{c['hash']}\n" + (
+            "タグ整理" if i == 0 else
+            "キー入力" if i == 1 else
+            "modifier" if i == 2 else
+            "CalcPos" if i == 3 else
+            "DrawArea" if i == 4 else
+            "linebuf_" if i == 5 else
+            "61→128!" if i == 6 else
+            "LF廃止!"
+        )
+        for i, c in enumerate(commits)
+    ]
+    ax_a.set_xticklabels(short_labels, fontsize=7.2, fontweight="bold")
+    ax_a.set_ylabel("変更行数", fontsize=8.5, color="#37474F")
+    ax_a.set_ylim(-42, 100)
+    ax_a.set_title("A. osbook_day15d → osbook_day16a 全 8 コミット差分（raw +133/-58, net +113/-38）",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.legend(loc="upper right", fontsize=7.5, frameon=True)
+    ax_a.grid(axis="y", alpha=0.35)
+    ax_a.grid(axis="x", alpha=0.0)
+
+    for i, c in enumerate(commits):
+        if c["add"] > 0:
+            ax_a.text(i, c["add"] + 2.2, f"+{c['add']}", ha="center", va="bottom",
+                      fontsize=6.9, fontweight="bold", color="#1B5E20")
+        if c["del"] > 0:
+            ax_a.text(i, -c["del"] - 2.2, f"-{c['del']}", ha="center", va="top",
+                      fontsize=6.9, fontweight="bold", color="#B71C1C")
+    # Highlight bug-fix pair (arrow tips stop cleanly above +1/+3 labels)
+    ax_a.annotate("サイズ修正\n(K1)", xy=(6, 11.5), xytext=(5.6, 56),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#B71C1C",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFEBEE", edgecolor="#C62828", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.1))
+    ax_a.annotate("LF 格納廃止\n(K2)", xy=(7, 13.5), xytext=(6.8, 36),
+                  ha="center", fontsize=6.9, fontweight="bold", color="#E65100",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=0.9),
+                  arrowprops=dict(arrowstyle="->", color="#EF6C00", lw=1.1))
+
+    # ---- Panel B: linebuf_ Evolution Diagram ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title("B. linebuf_ 実装の 4 段階進化（b79354a → 2d6e7fc → f894326）",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=8)
+
+    stages = [
+        ("6e3c92a", "array<char, 61> / idx=cursor_.x", "['a','b','\\n','\\0', ...]", "× BS未同期 / LF混入", "#FFEBEE", "#C62828"),
+        ("b79354a", "array<char, 61> / idx=linebuf_index_", "上限判定: idx < 126  (!!)", "× 配列61 < 上限126 (K1)", "#FFF3E0", "#EF6C00"),
+        ("2d6e7fc", "array<char, 128> / idx=linebuf_index_", "['a','b','\\n','\\0', ...]", "△ 128B整合 / LF残存", "#FFFDE7", "#B26A00"),
+        ("f894326", "array<char, 128> / 上限 kLineMax-1", "['a','b','\\0', ...]  (LF無し)", "○ 16.2 コマンド比較対応", "#E8F5E9", "#2E7D32"),
+    ]
+    for i, (h, decl, mem, verdict, fc, ec) in enumerate(stages):
+        y = 74 - i * 21.5
+        ax_b.add_patch(FancyBboxPatch((2, y), 96, 16.5,
+                                      boxstyle="round,pad=0.3,rounding_size=1.0",
+                                      facecolor=fc, edgecolor=ec, lw=1.3))
+        ax_b.text(4.2, y + 11.8, f"{h}  |  {decl}", fontsize=7.0, fontweight="bold",
+                  color="#263238", va="center")
+        ax_b.text(4.2, y + 4.8, mem, fontsize=6.9, color="#37474F", va="center")
+        ax_b.text(95.5, y + 4.8, verdict, fontsize=6.9, fontweight="bold", color=ec,
+                  ha="right", va="center")
+
+    # ---- Panel C (bottom, full width): K1-K6 Pitfalls Matrix ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(0, 100)
+    ax_c.set_ylim(0, 100)
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day16a 実バグ・設計上の落とし穴監査（K1〜K6）",
+                   fontsize=10.6, fontweight="bold", color="#1A237E", pad=8)
+
+    col_x = [1.5, 6.5, 13.5, 36.5, 48.0, 74.0]
+    headers = ["ID", "重要度", "項目", "対象ファイル", "現象 / 原因", "対策・今後への接続"]
+    ax_c.add_patch(Rectangle((1.0, 86), 98.0, 9.5, facecolor="#1A237E", edgecolor="none"))
+    for x, h in zip(col_x, headers):
+        ax_c.text(x + 0.5, 90.8, h, color="#FFFFFF", fontsize=7.6, fontweight="bold", va="center")
+
+    pitfalls = Day16aDiffCatalog.audit_pitfalls()
+    row_h = 13.2
+    sev_colors = {"高": ("#FFCDD2", "#B71C1C"), "中": ("#FFE0B2", "#E65100"), "低": ("#E3F2FD", "#1565C0")}
+    for i, p in enumerate(pitfalls):
+        y = 86 - (i + 1) * row_h
+        bg = "#FAFAFA" if i % 2 == 0 else "#FFFFFF"
+        ax_c.add_patch(Rectangle((1.0, y), 98.0, row_h, facecolor=bg, edgecolor="#CFD8DC", lw=0.7))
+        sfc, stc = sev_colors[p["severity"]]
+        ax_c.text(col_x[0] + 0.5, y + row_h / 2, p["id"], fontsize=7.6, fontweight="bold",
+                  color="#1A237E", va="center")
+        ax_c.add_patch(FancyBboxPatch((col_x[1] + 0.4, y + 3.2), 5.2, 6.8,
+                                      boxstyle="round,pad=0.1,rounding_size=0.6",
+                                      facecolor=sfc, edgecolor=stc, lw=0.8))
+        ax_c.text(col_x[1] + 3.0, y + row_h / 2, p["severity"], fontsize=7.0, fontweight="bold",
+                  color=stc, ha="center", va="center")
+        ax_c.text(col_x[2] + 0.5, y + row_h / 2, p["title"], fontsize=6.9, fontweight="bold",
+                  color="#263238", va="center")
+        ax_c.text(col_x[3] + 0.5, y + row_h / 2, p["file"], fontsize=6.8, color="#37474F",
+                  family="monospace", va="center")
+        ax_c.text(col_x[4] + 0.5, y + row_h / 2, p["detail"], fontsize=6.6, color="#37474F", va="center")
+        ax_c.text(col_x[5] + 0.5, y + row_h / 2, p["fix"], fontsize=6.6, color="#1B5E20", va="center")
+
+    fig.suptitle(
+        "図 16.3  osbook_day16a コミット進化・linebuf_ 修正履歴と 6 大落とし穴監査（K1〜K6）",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.90, bottom=0.03)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-904%20passed%20(ch15%2027%2F27)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-51.3%25%20(117%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-909%20passed%20(ch16%205%2F5)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-51.8%25%20(118%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -103,7 +103,7 @@ cmake --build build
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | `TaskContext`、`SwitchContext`アセンブリ、`TaskManager` | [`13_Exercises.ipynb`](13/13_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | [`14_Exercises.ipynb`](14/14_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal`、部分再描画高速化 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | `[x]` 完了 (5/5) |
-| **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[ ]` 未着手 (0/7) |
+| **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | `16_Exercises.ipynb` | `[-]` 進行中 (1/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[ ]` 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[ ]` 未着手 (0/9) |
@@ -320,6 +320,12 @@ cmake --build build
 | [`15.3_Creating_Terminal_Task_and_Window.ipynb`](15/15.3_Creating_Terminal_Task_and_Window.ipynb) | 15.3 ターミナルウィンドウ（`osbook_day15c`・3コミット `a4e7774`/`9cc6ac4`/`4724bbc`・9ファイル raw `+158/-42`・`Terminal` クラス（`60×15` 文字・`496×276`/`488×248`・カーソル `{4+8c,5+16r}` `7×15`）・`kMarginX=8`/`kMarginY=28`・共通 `DrawTextbox` 抽出 & `DrawTerminal` 1px 範囲外クリップ（`736 px`・`0xc6c6c6` 残骸）・`text_window` `{500,100}` 退避で4ウィンドウ重なり0・`TaskTerminal` (ID 4, Lv 1) と `9cc6ac4` 直接描画→`4724bbc` `kLayer(Draw)` 委譲・6大落とし穴 T1〜T6（`IF=0` リーク/`kLayerFinish` 2回起床/シャドーイング/`>` は 16.1 実装注記）・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/15/15.3_Creating_Terminal_Task_and_Window.ipynb) |
 | [`15.4_Partial_Area_Redraw_in_LayerMessage.ipynb`](15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb) | 15.4 描画の高速化（`osbook_day15d`・4コミット `b588db9`/`c13501c`/`cff2059`/`e48f900`・5ファイル net `+50/-9`・`LayerOperation::DrawArea`・`Message` LP64 `32B→40B`（`arg.layer=24B`/`deque` 512B チャンク `16→12`）・`constexpr MakeLayerMessage()`・`LayerManager::Draw(id, area)` センチネル `{-1,-1}` & `operator&` 交差クリッピング・`BlinkCursor()` `b588db9` `y=4` 残像バグ（7 px）→ `e48f900` `y=5` 修正（0 px）・**`1,303.77×` 削減（99.923%・60s `250.7 MiB → 196.9 KiB`）**・6大落とし穴 D1〜D6・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb) |
 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | 第15章 演習問題（15.1〜15.4 + コラム15.1 `osbook_day15a`〜`15d` 総合演習：LP64 `Message` `24→32→40B`・`deque` `21/16/12`、`kLayer`/`kLayerFinish` 競合 `40→0/40`・`L1`〜`L6`、`ToplevelWindow`/`InnerAreaWriter`/`ActiveLayer`・実バグ `F1`・SSO 15B境界・Newlib 6スタブ (`EBADF/-1`)、`MikanTerm` `496×276`/`488×248`・1px クリップ `736 px`・`4724bbc` `T1`/`T2`、`DrawArea` `b588db9→e48f900` (`7→0 px`)・**`1,303.77×` 削減**、E2E 比較、C++20/ASan/UBSan/CMake/`ctest`（警告ゼロ・5/5 パス）、300 DPI 図版2枚、10問自己採点テスト(100%)・5軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/15/15_Exercises.ipynb) |
+
+### 第16章 コマンド (`16/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`16.1_Routing_Key_Events_to_Active_Window.ipynb`](16/16.1_Routing_Key_Events_to_Active_Window.ipynb) | 16.1 ターミナルでキー入力（`osbook_day16a`・全8コミット `a2576e3`〜`f894326`・8ファイル net `+113/-38`・`layer_task_map` (`std::map<unsigned int, uint64_t>*`) フォーカス別キー配送・`CalcCursorPos()` (`y=5→4` 統一)・`InputKey()`/`Scroll1()` (`{{8,44},{480,224}}→{8,28}`)・`DrawArea(16×16=256 px, 534.75×)` 高速化・実バグ修正（`b79354a→2d6e7fc` 61→128B / `6e3c92a→f894326` 末尾LF廃止）・6大落とし穴 `K1`〜`K6`・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5 警告ゼロ） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/16/16.1_Routing_Key_Events_to_Active_Window.ipynb) |
 
 
 

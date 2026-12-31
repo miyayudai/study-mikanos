@@ -835,6 +835,11 @@ from common.os_sim import (
     Chapter15TheoryValidator,
     plot_chapter15_exercises_summary,
     plot_chapter15_mastery_radar,
+    Day16aDiffCatalog,
+    TerminalKeyRoutingSimulator,
+    generate_ch16_01_layer_task_map_and_key_routing,
+    generate_ch16_02_input_key_scroll_and_draw_area,
+    generate_ch16_03_day16a_commits_linebuf_and_pitfalls,
 )
 
 __all__ = [
@@ -1672,4 +1677,9 @@ __all__ = [
     "Chapter15TheoryValidator",
     "plot_chapter15_exercises_summary",
     "plot_chapter15_mastery_radar",
+    "Day16aDiffCatalog",
+    "TerminalKeyRoutingSimulator",
+    "generate_ch16_01_layer_task_map_and_key_routing",
+    "generate_ch16_02_input_key_scroll_and_draw_area",
+    "generate_ch16_03_day16a_commits_linebuf_and_pitfalls",
 ]
