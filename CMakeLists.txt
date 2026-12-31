@@ -368,6 +368,9 @@ add_test(NAME test_ch15_terminal_window COMMAND ch15_terminal_window)
 add_executable(ch15_partial_redraw src/ch15/os_chapter15_partial_redraw.cpp)
 add_test(NAME test_ch15_partial_redraw COMMAND ch15_partial_redraw)
 
+add_executable(ch15_os_chapter15_exercises src/ch15/os_chapter15_exercises.cpp)
+add_test(NAME test_ch15_os_chapter15_exercises COMMAND ch15_os_chapter15_exercises --test)
+
 
 
 

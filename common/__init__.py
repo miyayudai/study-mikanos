@@ -830,6 +830,11 @@ from common.os_sim import (
     generate_ch15_10_message_40b_and_draw_area_clip,
     generate_ch15_11_partial_redraw_speedup_and_coords,
     generate_ch15_12_day15d_commits_bug_and_pitfalls,
+    Chapter15QuizQuestion,
+    Chapter15Quiz,
+    Chapter15TheoryValidator,
+    plot_chapter15_exercises_summary,
+    plot_chapter15_mastery_radar,
 )
 
 __all__ = [
@@ -1662,4 +1667,9 @@ __all__ = [
     "generate_ch15_10_message_40b_and_draw_area_clip",
     "generate_ch15_11_partial_redraw_speedup_and_coords",
     "generate_ch15_12_day15d_commits_bug_and_pitfalls",
+    "Chapter15QuizQuestion",
+    "Chapter15Quiz",
+    "Chapter15TheoryValidator",
+    "plot_chapter15_exercises_summary",
+    "plot_chapter15_mastery_radar",
 ]

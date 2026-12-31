@@ -64303,3 +64303,560 @@ def generate_ch15_12_day15d_commits_bug_and_pitfalls(output_path: Path | str) ->
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 15 Comprehensive Exercises (15.1–15.4 + Column 15.1)
+# =============================================================================
+
+
+@dataclass
+class Chapter15QuizQuestion:
+    """Single multiple-choice quiz question for Chapter 15 comprehensive exercises."""
+
+    question_id: str
+    section: str
+    question: str
+    options: list[str]
+    correct_index: int
+    explanation: str
+
+
+class Chapter15Quiz:
+    """Self-graded 10-question quiz spanning 15.1, 15.2, Column 15.1, 15.3, and 15.4."""
+
+    def __init__(self) -> None:
+        self.questions: list[Chapter15QuizQuestion] = [
+            Chapter15QuizQuestion(
+                question_id="Q1",
+                section="15.1",
+                question="osbook_day15a で Message に src_task (uint64_t) と arg.layer (16 B) を追加した際、LP64 環境での sizeof(Message) と共用体 arg のサイズは？",
+                options=[
+                    "sizeof(Message)=24 B, sizeof(arg)=16 B",
+                    "sizeof(Message)=32 B, sizeof(arg)=16 B",
+                    "sizeof(Message)=32 B, sizeof(arg)=24 B",
+                    "sizeof(Message)=40 B, sizeof(arg)=24 B",
+                ],
+                correct_index=1,
+                explanation=(
+                    "type (4 B) + パディング (4 B) + src_task (8 B) + arg (16 B) = 32 B です。"
+                    "既存の arg.timer (unsigned long + int + pad = 16 B) と arg.layer (16 B) が一致するため共用体は拡大しません。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q2",
+                section="15.1",
+                question="day15a で TaskB が kLayer を送信して kLayerFinish 返信を待つハンドシェイクの利点と、day15a 固有の落とし穴 L1 は？",
+                options=[
+                    "back_buffer_ 競合を 0/40 に解消しつつ IRQ 禁止時間増大を回避するが、TaskB 内側の sti 漏れで IF=0 が 9/10 回リークする",
+                    "コンテキストスイッチが 0 回/フレームになるが、TimerManager::Tick() が停止する",
+                    "Move 操作は 1 回描画に減るが、Draw 操作は 2 回描画に増える",
+                    "Main タスクがスリープしなくなるため、TaskB が永久に CPU を失う",
+                ],
+                correct_index=0,
+                explanation=(
+                    "描画を Main (ID=1) に集約することで back_buffer_ 競合を 40/40 から 0/40 に解消しつつ、"
+                    "cli/sti 方式の 500 us 割り込み禁止を回避できます (2 ctx_sw/frame)。"
+                    "一方、day15a の TaskB ループは返信後に sti し忘れるため 2 回目以降 IF=0 で走ります。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q3",
+                section="15.2",
+                question="ToplevelWindow (外枠 160×52) における InnerAreaWriter の InnerSize() と、カーソル相対座標 (4, 5) の外枠変換結果は？",
+                options=[
+                    "InnerSize=(156, 28), 外枠=(8, 28)",
+                    "InnerSize=(152, 28), 外枠=(4, 29)",
+                    "InnerSize=(152, 24), 外枠=(8, 29)",
+                    "InnerSize=(144, 24), 外枠=(12, 30)",
+                ],
+                correct_index=2,
+                explanation=(
+                    "ToplevelWindow のマージンは左上 (4, 24)・右下 (4, 4) で合計 (8, 28) です。"
+                    "したがって InnerSize=(160-8, 52-28)=(152, 24)、(4,5)+(4,24)=(8,29) となり day12f のカーソル座標と完全一致します。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q4",
+                section="15.2",
+                question="osbook_day15b の実バグ F1（InitializeMouse() より前に ActiveLayer::Activate(5) を呼ぶ）が引き起こす現象は？",
+                options=[
+                    "active_layer_id_ が 0 に固定され、タイトルバーが灰色のままになる",
+                    "デスクトップ背景レイヤが最前面に移動して全ウィンドウを隠す",
+                    "UpDown() が即座に nullptr 参照でカーネルパニックする",
+                    "mouse_layer_id_==0 のため GetHeight(0)==-1 となり、UpDown(5, -2) で TaskB ウィンドウが非表示化される",
+                ],
+                correct_index=3,
+                explanation=(
+                    "mouse_layer_id_ が未初期化 (0) のとき GetHeight(0) は -1 を返すため、"
+                    "GetHeight(mouse_layer_)-1 = -2 が UpDown() に渡り、TaskB ウィンドウはタイトルだけアクティブ化されながら非表示になります。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q5",
+                section="Col15.1",
+                question="コラム15.1 で ToplevelWindow::title_ を std::string 化する際、libstdc++ SSO (15 B 境界) に収まるタイトルの組み合わせは？",
+                options=[
+                    "\"Hello Window\"(12), \"Text Box Test\"(13), \"TaskB Window\"(12) は SSO 内、\"Very Long Terminal Title\"(24) はヒープ確保",
+                    "\"Hello Window\"(12) のみ SSO 内で、13 文字以上はすべてヒープ確保",
+                    "4 つすべてが SSO 内に収まりヒープ確保は発生しない",
+                    "SSO は 8 B 境界なので 4 つすべてがヒープ確保",
+                ],
+                correct_index=0,
+                explanation=(
+                    "libstdc++ の std::string SSO バッファ上限は 15 文字 (+終端 NUL) です。"
+                    "12/13/12 文字の 3 つはオブジェクト内に収まりますが、24 文字はヒープ確保 (new/sbrk) が必要になります。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q6",
+                section="Col15.1",
+                question="osbook_day15b の newlib_support.c に追加された 6 つのスタブ関数（close, lseek, read, write, fstat, isatty）の共通戻り値と errno は？",
+                options=[
+                    "戻り値 0 / errno = 0",
+                    "戻り値 -1 / errno = EBADF",
+                    "戻り値 -1 / errno = ENOMEM",
+                    "戻り値 -1 / errno = EINVAL",
+                ],
+                correct_index=1,
+                explanation=(
+                    "ファイルシステム未実装の段階では、これら 6 スタブはすべて errno = EBADF を設定して -1 を返します"
+                    "（commit 90dfdf0 で <sys/stat.h> も追加）。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q7",
+                section="15.3",
+                question="MikanTerm (60×15 文字, kMarginX=8, kMarginY=28) の外枠・内枠サイズと、DrawTerminal の 1px 範囲外クリップ画素数の合計は？",
+                options=[
+                    "外枠 488×248, 内枠 480×240, クリップ 720 px",
+                    "外枠 496×276, 内枠 488×248, クリップ 488 px",
+                    "外枠 496×276, 内枠 488×248, クリップ 736 px",
+                    "外枠 504×284, 内枠 496×256, クリップ 752 px",
+                ],
+                correct_index=2,
+                explanation=(
+                    "内枠は (60×8+8, 15×16+8) = (488, 248)、外枠は (488+8, 248+28) = (496, 276) です。"
+                    "DrawTextbox の {size.x, 0} と {0, size.y} の 1px 枠線が右端・下端で 488+248 = 736 px クリップされます。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q8",
+                section="15.3",
+                question="osbook_day15c の commit 4724bbc で TaskTerminal が kLayer(Draw) 委譲へ変更された際、10 回の点滅で起きる起床回数と T1/T2 の挙動は？",
+                options=[
+                    "起床 10 回・IF=0 リーク 0 回",
+                    "起床 20 回（うち kLayerFinish 無視 10 回）・if (!msg) 後 sti 漏れによる IF=0 リーク 10 回",
+                    "起床 30 回・kLayerFinish のたびにカーソルが再反転する",
+                    "起床 10 回・Main タスクがデッドロックする",
+                ],
+                correct_index=1,
+                explanation=(
+                    "4724bbc は kLayer(Draw) を送りますが返信される kLayerFinish を処理しないため 10 回の点滅で 20 回起床します (T2)。"
+                    "また if (!msg) 分岐後の sti 漏れにより 10 回すべて IF=0 のままループします (T1)。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q9",
+                section="15.4",
+                question="osbook_day15d で arg.layer に int w, h を追加した際の LP64 sizeof(Message) と libstdc++ std::deque 512 B チャンク要素数は？",
+                options=[
+                    "sizeof(Message)=36 B, チャンク要素数=14",
+                    "sizeof(Message)=40 B, チャンク要素数=16",
+                    "sizeof(Message)=48 B, チャンク要素数=10",
+                    "sizeof(Message)=40 B, チャンク要素数=12",
+                ],
+                correct_index=3,
+                explanation=(
+                    "arg.layer が 16 B → 24 B に拡大するため sizeof(Message) = 40 B となり、"
+                    "512 / 40 = 12 要素/チャンク（day14d: 21, day15a–c: 16, day15d: 12）へ変化します。"
+                ),
+            ),
+            Chapter15QuizQuestion(
+                question_id="Q10",
+                section="15.4",
+                question="b588db9 の Terminal::BlinkCursor() が起こした残像バグと、e48f900 修正後の DrawArea 転送量削減倍率は？",
+                options=[
+                    "y_inner=4 の 1px オフバイワンで最下行 7 px が白残像 → y_inner=5 修正で 0 px、転送量 1,303.77× 削減 (99.923%)",
+                    "y_inner=6 の 1px ズレで最上行 7 px が白残像 → y_inner=5 修正で 0 px、転送量 105× 削減",
+                    "x_inner=3 のズレで左端 15 px が白残像 → x_inner=4 修正で 0 px、転送量 512× 削減",
+                    "残像は発生しないが DrawArea のサイズ指定ミスで 1,303.77× 低速化する",
+                ],
+                correct_index=0,
+                explanation=(
+                    "MikanTerm のカーソルは y_inner=5+16*r にあるため、b588db9 の y_inner=4 では下端 1 行 (7 px) が消去漏れします。"
+                    "e48f900 で y_inner=5 に修正され残像 0 px となり、496×276 (136,896 px) → 7×15 (105 px) で 1,303.77× 削減を達成します。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[str, int]) -> dict[str, object]:
+        """Evaluate submitted answers and compute section-wise mastery rates."""
+        correct_count = 0
+        details: list[dict[str, object]] = []
+        section_totals: dict[str, int] = {}
+        section_correct: dict[str, int] = {}
+
+        for q in self.questions:
+            chosen = user_answers.get(q.question_id, -1)
+            is_correct = chosen == q.correct_index
+            if is_correct:
+                correct_count += 1
+            section_totals[q.section] = section_totals.get(q.section, 0) + 1
+            section_correct[q.section] = section_correct.get(q.section, 0) + (1 if is_correct else 0)
+            details.append(
+                {
+                    "id": q.question_id,
+                    "section": q.section,
+                    "chosen": chosen,
+                    "correct": q.correct_index,
+                    "is_correct": is_correct,
+                    "explanation": q.explanation,
+                }
+            )
+
+        total = len(self.questions)
+        pct = 100.0 * correct_count / total if total else 0.0
+        mastery_rates = {
+            sec: (100.0 * section_correct[sec] / section_totals[sec] if section_totals[sec] else 0.0)
+            for sec in ["15.1", "15.2", "Col15.1", "15.3", "15.4"]
+        }
+        return {
+            "total_questions": total,
+            "correct_count": correct_count,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter15TheoryValidator:
+    """Self-checking validators for Chapter 15 fill-in-the-blank exercises."""
+
+    @staticmethod
+    def validate_layer_message(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day15a_commits": 2,
+            "day14d_sizeof": 24,
+            "day15a_sizeof": 32,
+            "day15a_src_task_offset": 8,
+            "day15a_arg_offset": 16,
+            "union_sizeof": 16,
+            "corruptions_day14d": 40,
+            "corruptions_day15a": 0,
+            "ctx_switches_per_frame": 2,
+            "if0_leak_iterations": 9,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"15.1 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！15.1 (osbook_day15a) の LP64 32B 構造・ハンドシェイク・L1〜L6 監査を完全確認しました。"
+
+    @staticmethod
+    def validate_active_window_and_col15_1(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day15b_commits": 12,
+            "inner_size": (152, 24),
+            "cursor_outer": (8, 29),
+            "max_chars": 17,
+            "f1_bug_height": -1,
+            "fixed_active_height": 4,
+            "sso_fits_count": 3,
+            "newlib_stub_count": 6,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"15.2/コラム15.1 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！15.2 + コラム15.1 (osbook_day15b) の座標変換・ActiveLayer・F1バグ・SSO 15B境界・Newlib 6スタブを確認しました。"
+
+    @staticmethod
+    def validate_terminal_window(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day15c_commits": 3,
+            "outer_size": (496, 276),
+            "inner_size": (488, 248),
+            "cursor_last": (476, 229),
+            "clipped_border_px": 736,
+            "desktop_overlaps": 0,
+            "wakeups_4724bbc": 20,
+            "ignored_finish_4724bbc": 10,
+            "if0_loop_leaks": 10,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"15.3 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！15.3 (osbook_day15c) の MikanTerm 幾何・1px クリップ・無重複配置・T1/T2 挙動を確認しました。"
+
+    @staticmethod
+    def validate_partial_redraw(answers: dict[str, object]) -> tuple[bool, str]:
+        expected = {
+            "day15d_commits": 4,
+            "day15d_sizeof": 40,
+            "day15d_arg_bytes": 24,
+            "deque_chunks": (21, 16, 12),
+            "ghost_b588db9": 7,
+            "ghost_e48f900": 0,
+            "full_pixels": 136896,
+            "cursor_pixels": 105,
+            "half_sentinel_h": -1,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"15.4 検証不一致: {key} (期待={exp}, 入力={got})"
+        ratio = answers.get("speedup_ratio")
+        if not isinstance(ratio, (int, float)) or abs(float(ratio) - (136896 / 105)) > 0.05:
+            return False, f"15.4 検証不一致: speedup_ratio (期待≈1303.77, 入力={ratio})"
+        return True, "正解！15.4 (osbook_day15d) の 40B 構造・DrawArea クリップ・b588db9→e48f900 修正・1,303.77× 削減を確認しました。"
+
+
+def plot_chapter15_exercises_summary(
+    output_path: Path | str = "15/result/fig15_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 15 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 11.4), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第15章 ターミナル — 総合演習サマリ (osbook_day14d → day15a〜15d)",
+        fontsize=14.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1 (Top-Left): Chapter 15 roadmap cards
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第15章 15.1〜15.4 + コラム15.1 ロードマップ", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    topics = [
+        ("15.1 描画スレッド分離 (day15a)", "Message 24→32B・kLayer/kLayerFinish・競合 40→0/40・L1〜L6", "#FCE4EC", "#AD1457"),
+        ("15.2 アクティブウィンドウ (day15b)", "ToplevelWindow・InnerAreaWriter・ActiveLayer・実バグ F1・F1〜F6", "#FFF3E0", "#E65100"),
+        ("コラム15.1 std::string & Newlib", "title_ SSO 15B 境界 (12/13/12 vs 24)・6 スタブ EBADF/-1", "#E3F2FD", "#1565C0"),
+        ("15.3 ターミナルウィンドウ (day15c)", "60×15 (496×276)・1px クリップ 736px・4724bbc 委譲・T1〜T6", "#E8F5E9", "#2E7D32"),
+        ("15.4 部分再描画高速化 (day15d)", "Message 32→40B (deque 16→12)・DrawArea・1,303.77×・D1〜D6", "#F3E5F5", "#6A1B9A"),
+    ]
+    y_pos = 0.87
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.068), 0.95, 0.142,
+            boxstyle="round,pad=0.010", facecolor=bg, edgecolor=border, lw=1.25,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.030, title, fontsize=8.3, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.028, desc, fontsize=7.1, color="#263238")
+        y_pos -= 0.190
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2 (Top-Right): Quiz & verification scope donut
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全10問 + C++20)", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    categories = [
+        "15.1 kLayer/\n32B (2問)",
+        "15.2 Focus/\nF1バグ (2問)",
+        "Col15.1 SSO/\nNewlib (2問)",
+        "15.3 Terminal/\nT1・T2 (2問)",
+        "15.4 DrawArea/\n40B (2問)",
+    ]
+    weights = [2, 2, 2, 2, 2]
+    colors = ["#C2185B", "#F57C00", "#1976D2", "#2E7D32", "#7B1FA2"]
+    _, texts, autotexts = ax2.pie(
+        weights,
+        labels=categories,
+        autopct="%1.0f%%",
+        startangle=90,
+        colors=colors,
+        pctdistance=0.70,
+        labeldistance=1.18,
+        textprops=dict(fontsize=7.9, color="#263238"),
+        wedgeprops=dict(edgecolor="#FFFFFF", linewidth=1.8, width=0.50, antialiased=True),
+    )
+    for t in texts:
+        t.set_fontweight("bold")
+    for at in autotexts:
+        at.set_color("#FFFFFF")
+        at.set_fontweight("bold")
+        at.set_fontsize(7.9)
+    ax2.text(0, 0, "Chapter 15\n4 Sec + Col\n10 Quiz Qs", ha="center", va="center", fontsize=8.6, fontweight="bold", color="#1A237E")
+
+    # Panel 3 (Bottom-Left): LP64 Message size & std::deque chunk capacity evolution
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. LP64 Message サイズと deque 512 B チャンク要素数", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    tags = ["day14d\n(初期)", "day15a〜15c\n(+src_task/layer)", "day15d\n(+w, h)"]
+    msg_sizes = [24, 32, 40]
+    chunk_elems = [21, 16, 12]
+    x = np.arange(len(tags))
+    w = 0.42
+    bars = ax3.bar(x, msg_sizes, w, color=["#546E7A", "#1976D2", "#6A1B9A"], edgecolor="#263238", lw=0.9, label="sizeof(Message) [B]")
+    for bx, sz in zip(bars, msg_sizes):
+        ax3.text(bx.get_x() + bx.get_width() / 2, sz * 0.42, f"{sz} B", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#FFFFFF")
+    ax3.set_ylabel("sizeof(Message) [Bytes]", fontsize=8.6, fontweight="bold", color="#1E293B")
+    ax3.set_ylim(0, 52)
+    ax3.set_xticks(x)
+    ax3.set_xticklabels(tags, fontsize=8.0, fontweight="bold")
+    ax3.grid(axis="y", linestyle="--", alpha=0.45)
+
+    ax3r = ax3.twinx()
+    ax3r.plot(x, chunk_elems, color="#C62828", marker="D", markersize=6.5, lw=2.2, label="512 B チャンク要素数 (右軸)")
+    for xi, ce in zip(x, chunk_elems):
+        ax3r.text(
+            xi, ce + 1.35, f"{ce} elems",
+            ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#B71C1C",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="#FFCDD2", alpha=0.95, boxstyle="round,pad=0.20", lw=0.8),
+        )
+    ax3r.set_ylabel("deque チャンク要素数", fontsize=8.6, fontweight="bold", color="#B71C1C")
+    ax3r.set_ylim(0, 29)
+
+    h1, lb1 = ax3.get_legend_handles_labels()
+    h2, lb2 = ax3r.get_legend_handles_labels()
+    ax3.legend(h1 + h2, lb1 + lb2, loc="upper center", ncol=2, fontsize=7.5, framealpha=0.92)
+
+    # Panel 4 (Bottom-Right): Key quantitative milestones (log-scale pixel transfer & defect counts)
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 描画転送量 (対数) と代表バグ修正の定量インパクト", fontsize=10.4, fontweight="bold", color="#0D47A1", pad=8)
+
+    m_labels = [
+        "15.1 back_buffer\n競合フレーム\n(day14d→15a)",
+        "15.3 クリップ\n枠線画素\n(736 px)",
+        "15.4 MikanTerm\n全画面再描画\n(496×276 px)",
+        "15.4 カーソル\n部分再描画\n(7×15 px)",
+        "15.4 b588db9→\ne48f900 残像\n(7→0 px)",
+    ]
+    before_vals = [40, 736, 136896, 136896, 7]
+    after_vals = [0.5, 736, 136896, 105, 0.5]  # 0.5 floor purely for log-scale bar visibility
+    after_txt = ["0", "736", "136,896", "105", "0"]
+    before_txt = ["40", "736", "136,896", "136,896", "7"]
+
+    xm = np.arange(len(m_labels))
+    bw = 0.36
+    b1 = ax4.bar(xm - bw / 2, before_vals, bw, color="#E53935", edgecolor="#263238", lw=0.7, label="改善前 / 基準")
+    b2 = ax4.bar(xm + bw / 2, after_vals, bw, color="#2E7D32", edgecolor="#263238", lw=0.7, label="改善後 / 実測")
+    ax4.set_yscale("log")
+    ax4.set_ylim(0.3, 600000)
+    for bar, txt in zip(b1, before_txt):
+        ax4.text(bar.get_x() + bar.get_width() / 2, bar.get_height() * 1.18, txt, ha="center", va="bottom", fontsize=6.7, fontweight="bold", color="#B71C1C")
+    for bar, txt in zip(b2, after_txt):
+        ax4.text(bar.get_x() + bar.get_width() / 2, bar.get_height() * 1.18, txt, ha="center", va="bottom", fontsize=6.7, fontweight="bold", color="#1B5E20")
+
+    ax4.set_xticks(xm)
+    ax4.set_xticklabels(m_labels, fontsize=7.0, fontweight="bold")
+    ax4.set_ylabel("件数 / ピクセル数 (対数スケール, 0 は下限表示)", fontsize=7.8, fontweight="bold")
+    ax4.grid(axis="y", which="both", linestyle="--", alpha=0.35)
+    ax4.legend(loc="upper left", fontsize=7.5, framealpha=0.92)
+    ax4.annotate(
+        "1,303.77× 削減\n(99.923%)",
+        xy=(3 + bw / 2, 235),
+        xytext=(3.42, 4200),
+        ha="center",
+        fontsize=7.3,
+        fontweight="bold",
+        color="#1B5E20",
+        bbox=dict(facecolor="#E8F5E9", edgecolor="#2E7D32", boxstyle="round,pad=0.22"),
+        arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.3),
+    )
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter15_mastery_radar(
+    output_path: Path | str = "15/result/fig15_ex2_ch15_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 15 5-axis section-wise mastery radar chart (DPI 300)."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    default_rates = {sec: 100.0 for sec in ["15.1", "15.2", "Col15.1", "15.3", "15.4"]}
+    rates = mastery_rates if mastery_rates is not None else default_rates
+
+    sections = ["15.1", "15.2", "Col15.1", "15.3", "15.4"]
+    labels = [
+        "15.1 描画委譲\n(32B・kLayer・L1〜L6)",
+        "15.2 フォーカス管理\n(ActiveLayer・F1バグ)",
+        "コラム15.1\n(SSO 15B・Newlib 6スタブ)",
+        "15.3 ターミナル\n(496×276・T1/T2)",
+        "15.4 部分再描画\n(40B・1,303.77×)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(10.2, 9.0), subplot_kw=dict(polar=True), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#1565C0", linewidth=2.6, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#42A5F5", alpha=0.28)
+    ax.scatter(angles, values, color="#0D47A1", s=46, zorder=5)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 108)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 118, lbl,
+            fontsize=9.0, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(
+            r_label_angle, r + 4, f"{r}%",
+            color="#455A64", fontsize=8.2, fontweight="bold", ha="center", va="center",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="none", alpha=0.82, pad=0.8),
+        )
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第15章 ターミナル 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13.5,
+        fontweight="bold",
+        color=title_color,
+        y=0.96,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.03, 0.96, 0.89])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
