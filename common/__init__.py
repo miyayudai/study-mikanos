@@ -825,6 +825,11 @@ from common.os_sim import (
     generate_ch15_07_terminal_geometry_and_desktop,
     generate_ch15_08_task_terminal_message_flow,
     generate_ch15_09_day15c_if0_leak_and_pitfalls,
+    Day15dDiffCatalog,
+    PartialRedrawSimulator,
+    generate_ch15_10_message_40b_and_draw_area_clip,
+    generate_ch15_11_partial_redraw_speedup_and_coords,
+    generate_ch15_12_day15d_commits_bug_and_pitfalls,
 )
 
 __all__ = [
@@ -1652,4 +1657,9 @@ __all__ = [
     "generate_ch15_07_terminal_geometry_and_desktop",
     "generate_ch15_08_task_terminal_message_flow",
     "generate_ch15_09_day15c_if0_leak_and_pitfalls",
+    "Day15dDiffCatalog",
+    "PartialRedrawSimulator",
+    "generate_ch15_10_message_40b_and_draw_area_clip",
+    "generate_ch15_11_partial_redraw_speedup_and_coords",
+    "generate_ch15_12_day15d_commits_bug_and_pitfalls",
 ]

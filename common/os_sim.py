@@ -63602,3 +63602,704 @@ def generate_ch15_09_day15c_if0_leak_and_pitfalls(output_path: Path | str) -> Pa
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 15.4: Partial Area Redraw in LayerMessage (osbook_day15d)
+# =============================================================================
+
+
+class Day15dDiffCatalog:
+    """Exact osbook_day15c -> osbook_day15d commit history, diff stats, and D1-D6 audit."""
+
+    TAG_FROM = "osbook_day15c"
+    TAG_TO = "osbook_day15d"
+
+    COMMITS = [
+        {
+            "hash": "b588db9",
+            "title": "draw only cursor area",
+            "files": 5,
+            "add": 27,
+            "del": 6,
+            "note": "DrawArea/w,h/Draw(id,area) 導入（y=4 の 1px バグ混入）",
+        },
+        {
+            "hash": "c13501c",
+            "title": "refactor message creation",
+            "files": 2,
+            "add": 15,
+            "del": 7,
+            "note": "constexpr MakeLayerMessage() を layer.hpp へ抽出",
+        },
+        {
+            "hash": "cff2059",
+            "title": "add review tags",
+            "files": 4,
+            "add": 13,
+            "del": 1,
+            "note": "書籍解説用 #@@range_begin/end タグ整理",
+        },
+        {
+            "hash": "e48f900",
+            "title": "refactor area calculaion",
+            "files": 1,
+            "add": 2,
+            "del": 2,
+            "note": "Vector2D 加算化と y=4→5 の 1px 残像バグ修正（原文 typo 保持）",
+        },
+    ]
+
+    FILES = [
+        "kernel/layer.cpp",
+        "kernel/layer.hpp",
+        "kernel/message.hpp",
+        "kernel/terminal.cpp",
+        "kernel/terminal.hpp",
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        """Return exact git diff --stat osbook_day15c..osbook_day15d and per-commit raw sums."""
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.FILES),
+            "net_additions": 50,
+            "net_deletions": 9,
+            "net_delta": 41,
+            "raw_commit_additions": sum(c["add"] for c in cls.COMMITS),
+            "raw_commit_deletions": sum(c["del"] for c in cls.COMMITS),
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        """Six real pitfalls/bugs observed in osbook_day15d."""
+        return [
+            {
+                "id": "D1",
+                "severity": "高",
+                "title": "b588db9 の y=4 オフバイワン残像バグ",
+                "file": "terminal.cpp",
+                "detail": "DrawCursor は y=5+16r 描画だが b588db9 は y=4+16r を返却し最下行 7px が残存",
+                "fix": "e48f900 で kTopLeftMargin + {4+8c, 5+16r} へ修正し残像 0 px",
+            },
+            {
+                "id": "D2",
+                "severity": "高",
+                "title": "Draw(id, area) 未初期化 window_area UB",
+                "file": "layer.cpp",
+                "detail": "存在しない id では draw=false のまま未初期化 Rectangle を screen_->Copy へ渡す",
+                "fix": "if (!draw) return; を挿入し無効 ID 時は安全に早期リターン",
+            },
+            {
+                "id": "D3",
+                "severity": "中",
+                "title": "センチネル判定の || 罠（片側負サイズ）",
+                "file": "layer.cpp",
+                "detail": "size.x >= 0 || size.y >= 0 のため {20,-1} で交差結果 size.y=-1（0 px 描画）",
+                "fix": "size.x >= 0 && size.y >= 0 へ厳密化するか std::optional<Rectangle> を採用",
+            },
+            {
+                "id": "D4",
+                "severity": "中",
+                "title": "sizeof(Message) 32B→40B (+25% 膨張)",
+                "file": "message.hpp",
+                "detail": "arg.layer に w,h 追加で 24B 化。std::deque 512B チャンク格納数が 16→12 に減少",
+                "fix": "座標を int16_t 化すれば 16B に収まる（4K 解像度まで表現可能）",
+            },
+            {
+                "id": "D5",
+                "severity": "中",
+                "title": "TaskTerminal IF=0 リーク継続と 2 回起床",
+                "file": "terminal.cpp",
+                "detail": "kTimerTimeout は内側 cli/sti で偶然回復するが default(kLayerFinish) は IF=0 継続",
+                "fix": "ReceiveMessage() 直後に sti を統一配置し kLayerFinish を消費",
+            },
+            {
+                "id": "D6",
+                "severity": "低",
+                "title": "透過レイヤの area 無視と <cstdint> 欠落",
+                "file": "window.cpp / message.hpp",
+                "detail": "マウス層 (15×24=360 px) は重なり無しでも全走査。message.hpp は単独 include 不可",
+                "fix": "DrawTo の透過分岐にも area 交差を適用し <cstdint> を明示 include",
+            },
+        ]
+
+
+class PartialRedrawSimulator:
+    """Quantitative model & pixel verifier for LayerManager::Draw(id, area) in osbook_day15d."""
+
+    TERM_W = 496
+    TERM_H = 276
+    TOP_LEFT_MARGIN = (4, 24)
+    CURSOR_W = 7
+    CURSOR_H = 15
+    BYTES_PER_PIXEL = 4
+    # Per pixel R+W traffic for opaque window: read window shadow + write back_buffer + read back_buffer + write VRAM
+    TRAFFIC_BYTES_PER_PX = 16
+    CACHE_LINE_BYTES = 64
+
+    MESSAGE_LAYOUTS = [
+        {"tag": "day14d", "total_bytes": 24, "arg_bytes": 16, "deque_chunk_elems": 512 // 24},
+        {"tag": "day15a–15c", "total_bytes": 32, "arg_bytes": 16, "deque_chunk_elems": 512 // 32},
+        {"tag": "day15d", "total_bytes": 40, "arg_bytes": 24, "deque_chunk_elems": 512 // 40},
+    ]
+
+    @classmethod
+    def rect_intersect(
+        cls,
+        a: tuple[int, int, int, int],
+        b: tuple[int, int, int, int],
+    ) -> tuple[int, int, int, int]:
+        """Exact match of operator&(Rectangle<int>, Rectangle<int>) in kernel/graphics.hpp."""
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        a_end_x, a_end_y = ax + aw, ay + ah
+        b_end_x, b_end_y = bx + bw, by + bh
+        if a_end_x < bx or a_end_y < by or b_end_x < ax or b_end_y < ay:
+            return (0, 0, 0, 0)
+        nx = max(ax, bx)
+        ny = max(ay, by)
+        nw = min(a_end_x, b_end_x) - nx
+        nh = min(a_end_y, b_end_y) - ny
+        return (nx, ny, nw, nh)
+
+    @classmethod
+    def cursor_inner_pos(cls, col: int = 0, row: int = 0, buggy_b588db9: bool = False) -> tuple[int, int]:
+        y_off = 4 if buggy_b588db9 else 5
+        return (4 + 8 * col, y_off + 16 * row)
+
+    @classmethod
+    def cursor_window_area(cls, col: int = 0, row: int = 0, buggy_b588db9: bool = False) -> tuple[int, int, int, int]:
+        ix, iy = cls.cursor_inner_pos(col, row, buggy_b588db9=buggy_b588db9)
+        return (cls.TOP_LEFT_MARGIN[0] + ix, cls.TOP_LEFT_MARGIN[1] + iy, cls.CURSOR_W, cls.CURSOR_H)
+
+    @classmethod
+    def simulate_draw_area(
+        cls,
+        win_pos: tuple[int, int],
+        win_size: tuple[int, int],
+        local_area: tuple[int, int, int, int],
+    ) -> tuple[int, int, int, int]:
+        """Simulate LayerManager::Draw(id, area) screen-space rectangle calculation."""
+        wx, wy = win_pos
+        ww, wh = win_size
+        ax, ay, aw, ah = local_area
+        window_area = (wx, wy, ww, wh)
+        if aw >= 0 or ah >= 0:
+            shifted = (wx + ax, wy + ay, aw, ah)
+            window_area = cls.rect_intersect(window_area, shifted)
+        return window_area
+
+    @classmethod
+    def simulate_ghost_pixels(cls, col: int = 0, row: int = 0, buggy_b588db9: bool = False) -> int:
+        """Count stale cursor pixels left on screen when toggling ON->OFF using the given return area."""
+        # DrawCursor writes [5..19] (height 15) in inner coords
+        draw_y0 = 5 + 16 * row
+        draw_y1 = draw_y0 + cls.CURSOR_H
+        draw_x0 = 4 + 8 * col
+        draw_x1 = draw_x0 + cls.CURSOR_W
+
+        rx, ry, rw, rh = cls.cursor_window_area(col, row, buggy_b588db9=buggy_b588db9)
+        # Convert returned window-local rect back to inner coords
+        iy0 = ry - cls.TOP_LEFT_MARGIN[1]
+        iy1 = iy0 + rh
+        ix0 = rx - cls.TOP_LEFT_MARGIN[0]
+        ix1 = ix0 + rw
+
+        stale = 0
+        for y in range(draw_y0, draw_y1):
+            for x in range(draw_x0, draw_x1):
+                if not (ix0 <= x < ix1 and iy0 <= y < iy1):
+                    stale += 1
+        return stale
+
+    @classmethod
+    def region_metrics(cls, w: int, h: int, label: str) -> dict[str, int | float | str]:
+        pixels = w * h
+        bytes_per_buf = pixels * cls.BYTES_PER_PIXEL
+        traffic_bytes = pixels * cls.TRAFFIC_BYTES_PER_PX
+        # Cache lines touched per row (worst-case 1 extra line if unaligned), times 2 buffers
+        lines_per_row = int(np.ceil((w * cls.BYTES_PER_PIXEL) / cls.CACHE_LINE_BYTES))
+        cache_lines_rw = lines_per_row * h * 2
+        return {
+            "label": label,
+            "w": w,
+            "h": h,
+            "pixels": pixels,
+            "bytes_per_buf": bytes_per_buf,
+            "traffic_bytes": traffic_bytes,
+            "cache_lines_rw": cache_lines_rw,
+        }
+
+    @classmethod
+    def benchmark_regions(cls) -> list[dict[str, int | float | str]]:
+        return [
+            cls.region_metrics(cls.TERM_W, cls.TERM_H, "MikanTerm 全画面\n(496×276)"),
+            cls.region_metrics(160, 52, "text_window\n(160×52)"),
+            cls.region_metrics(480, 16, "ターミナル 1 行\n(480×16)"),
+            cls.region_metrics(8, 16, "文字 1 グリフ\n(8×16)"),
+            cls.region_metrics(cls.CURSOR_W, cls.CURSOR_H, "カーソル矩形\n(7×15)"),
+        ]
+
+    @classmethod
+    def speedup_summary(cls) -> dict[str, float]:
+        full_px = cls.TERM_W * cls.TERM_H
+        cur_px = cls.CURSOR_W * cls.CURSOR_H
+        ratio = full_px / cur_px
+        return {
+            "full_pixels": float(full_px),
+            "cursor_pixels": float(cur_px),
+            "ratio": ratio,
+            "reduction_pct": 100.0 * (1.0 - cur_px / full_px),
+            "full_traffic_bytes": float(full_px * cls.TRAFFIC_BYTES_PER_PX),
+            "cursor_traffic_bytes": float(cur_px * cls.TRAFFIC_BYTES_PER_PX),
+        }
+
+
+def generate_ch15_10_message_40b_and_draw_area_clip(output_path: Path | str) -> Path:
+    """Figure 15.10: LP64 Message 24B->32B->40B layout & LayerManager::Draw(id, area) clipping pipeline."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.08, 1.05], wspace=0.14)
+
+    # ---- Panel A: LP64 Message Byte Layout Evolution ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-1.2, 43.0)
+    ax_a.set_ylim(-0.6, 10.6)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. LP64 struct Message のバイト配置進化（24 B → 32 B → 40 B）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Byte ruler
+    for b in range(0, 41, 4):
+        ax_a.plot([b, b], [9.55, 9.75], color="#37474F", lw=1.0)
+        ax_a.text(b, 9.85, f"+{b}", ha="center", va="bottom", fontsize=7.6, color="#37474F", fontweight="bold")
+    ax_a.plot([0, 40], [9.55, 9.55], color="#37474F", lw=1.0)
+
+    def draw_field(ax, x, y, w, h, color, border, text, sub="", text_color="#263238", fs=7.2):
+        ax.add_patch(Rectangle((x, y), w, h, facecolor=color, edgecolor=border, lw=1.2))
+        if sub:
+            ax.text(x + w / 2, y + h * 0.62, text, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=text_color)
+            ax.text(x + w / 2, y + h * 0.28, sub, ha="center", va="center",
+                    fontsize=fs - 1.0, color=text_color)
+        else:
+            ax.text(x + w / 2, y + h / 2, text, ha="center", va="center",
+                    fontsize=fs, fontweight="bold", color=text_color)
+
+    # Row 1: day14d (24B)
+    y1 = 7.6
+    ax_a.text(-0.6, y1 + 1.35, "osbook_day14d  [24 B / align=8 / std::deque 512B = 21 要素]",
+              ha="left", va="center", fontsize=8.4, fontweight="bold", color="#455A64")
+    draw_field(ax_a, 0, y1, 4, 1.0, "#BBDEFB", "#1565C0", "type", "4 B")
+    draw_field(ax_a, 4, y1, 4, 1.0, "#ECEFF1", "#78909C", "pad", "4 B", "#546E7A")
+    draw_field(ax_a, 8, y1, 8, 1.0, "#C8E6C9", "#2E7D32", "timer.timeout", "8 B")
+    draw_field(ax_a, 16, y1, 4, 1.0, "#C8E6C9", "#2E7D32", "value", "4 B")
+    draw_field(ax_a, 20, y1, 4, 1.0, "#ECEFF1", "#78909C", "pad", "4 B", "#546E7A")
+    ax_a.text(24.6, y1 + 0.5, "← 24 B", ha="left", va="center", fontsize=7.6, color="#455A64", fontweight="bold")
+
+    # Row 2: day15a-15c (32B)
+    y2 = 4.95
+    ax_a.text(-0.6, y2 + 1.35, "osbook_day15a–15c  [32 B / align=8 / std::deque 512B = 16 要素]",
+              ha="left", va="center", fontsize=8.4, fontweight="bold", color="#1565C0")
+    draw_field(ax_a, 0, y2, 4, 1.0, "#BBDEFB", "#1565C0", "type", "4 B")
+    draw_field(ax_a, 4, y2, 4, 1.0, "#ECEFF1", "#78909C", "pad", "4 B", "#546E7A")
+    draw_field(ax_a, 8, y2, 8, 1.0, "#FFE0B2", "#EF6C00", "src_task", "8 B (uint64)")
+    draw_field(ax_a, 16, y2, 4, 1.0, "#E1BEE7", "#6A1B9A", "op", "4 B")
+    draw_field(ax_a, 20, y2, 4, 1.0, "#E1BEE7", "#6A1B9A", "layer_id", "4 B", fs=6.4)
+    draw_field(ax_a, 24, y2, 4, 1.0, "#E1BEE7", "#6A1B9A", "x", "4 B")
+    draw_field(ax_a, 28, y2, 4, 1.0, "#E1BEE7", "#6A1B9A", "y", "4 B")
+    ax_a.text(32.6, y2 + 0.5, "← 32 B", ha="left", va="center", fontsize=7.6, color="#1565C0", fontweight="bold")
+
+    # Row 3: day15d (40B)
+    y3 = 2.05
+    ax_a.text(-0.6, y3 + 1.55, "osbook_day15d  [40 B / align=8 / std::deque 512B = 12 要素 (+25%)]",
+              ha="left", va="center", fontsize=8.6, fontweight="bold", color="#B71C1C")
+    draw_field(ax_a, 0, y3, 4, 1.15, "#BBDEFB", "#1565C0", "type", "4 B")
+    draw_field(ax_a, 4, y3, 4, 1.15, "#ECEFF1", "#78909C", "pad", "4 B", "#546E7A")
+    draw_field(ax_a, 8, y3, 8, 1.15, "#FFE0B2", "#EF6C00", "src_task", "8 B (uint64)")
+    draw_field(ax_a, 16, y3, 4, 1.15, "#E1BEE7", "#6A1B9A", "op", "DrawArea", fs=6.5)
+    draw_field(ax_a, 20, y3, 4, 1.15, "#E1BEE7", "#6A1B9A", "layer_id", "4 B", fs=6.4)
+    draw_field(ax_a, 24, y3, 4, 1.15, "#E1BEE7", "#6A1B9A", "x", "4 B")
+    draw_field(ax_a, 28, y3, 4, 1.15, "#E1BEE7", "#6A1B9A", "y", "4 B")
+    draw_field(ax_a, 32, y3, 4, 1.15, "#FFCDD2", "#C62828", "w (新)", "4 B", "#B71C1C")
+    draw_field(ax_a, 36, y3, 4, 1.15, "#FFCDD2", "#C62828", "h (新)", "4 B", "#B71C1C")
+
+    # Bracket showing union arg = 24B
+    ax_a.plot([16, 16, 40, 40], [1.85, 1.55, 1.55, 1.85], color="#C62828", lw=1.3)
+    ax_a.text(28, 1.38, "union arg = 24 B (arg.layer が最大メンバ / timer は 16 B で 8 B 未使用)",
+              ha="center", va="top", fontsize=7.6, fontweight="bold", color="#B71C1C")
+
+    # Bottom summary box
+    ax_a.add_patch(FancyBboxPatch((0.0, -0.35), 40.0, 1.25,
+                                  boxstyle="round,pad=0.04,rounding_size=0.15",
+                                  facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.2))
+    ax_a.text(20.0, 0.45,
+              "deque チャンク効率 (512 B):  24 B → 21 個 (無駄 8 B)  |  32 B → 16 個 (無駄 0 B)  |  40 B → 12 個 (無駄 32 B)",
+              ha="center", va="center", fontsize=7.7, fontweight="bold", color="#E65100")
+    ax_a.text(20.0, 0.02,
+              "※ message.hpp には #include <cstdint> が無いため、ホスト単体 include 時は明示追加が必要 (D6)",
+              ha="center", va="center", fontsize=7.2, color="#5D4037")
+
+    # ---- Panel B: Draw(id, area) 2D Clipping Pipeline ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 100)
+    ax_b.set_ylim(0, 100)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. LayerManager::Draw(id, area) 座標変換と 2D 矩形クリッピング",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Outer screen frame (800x600 scaled)
+    ax_b.add_patch(FancyBboxPatch((3, 42), 94, 52, boxstyle="round,pad=0.3,rounding_size=1.2",
+                                  facecolor="#F5F7FA", edgecolor="#546E7A", lw=1.4))
+    ax_b.text(5, 91, "スクリーン座標系 (800 × 600 px) — dst_outline", fontsize=7.9,
+              fontweight="bold", color="#37474F")
+
+    # MikanTerm window (scaled)
+    wx, wy, ww, wh = 16, 49, 54, 34
+    ax_b.add_patch(Rectangle((wx, wy), ww, wh, facecolor="#CFD8DC", edgecolor="#263238", lw=1.5))
+    ax_b.add_patch(Rectangle((wx + 1, wy + wh - 4.2), ww - 2, 3.6, facecolor="#000084", edgecolor="none"))
+    ax_b.text(wx + 2.2, wy + wh - 2.4, "MikanTerm (pos={100,200}, size={496,276})",
+              fontsize=7.2, color="#FFFFFF", fontweight="bold", va="center")
+    # Inner terminal black area
+    ax_b.add_patch(Rectangle((wx + 1.5, wy + 1.5), ww - 3, wh - 6.8,
+                             facecolor="#111111", edgecolor="#848484", lw=1.0))
+
+    # Case 1: Cursor partial rect (inside)
+    ax_b.add_patch(Rectangle((wx + 3.2, wy + wh - 11.5), 4.5, 5.2,
+                             facecolor="#FFFFFF", edgecolor="#00E676", lw=2.0))
+    ax_b.annotate("① 通常 DrawArea（カーソル 7×15）\nlocal={8,29} → screen={108,229}\n交差結果: {108,229}, {7,15}",
+                  xy=(wx + 7.7, wy + wh - 8.9), xytext=(wx + 17, wy + wh - 11.0),
+                  fontsize=7.1, fontweight="bold", color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.3", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.1),
+                  arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.4))
+
+    # Case 2: Partially overlapping area on right edge
+    ax_b.add_patch(Rectangle((wx + ww - 8, wy + 6), 17, 13,
+                             facecolor="#FFECB3", edgecolor="#EF6C00", lw=1.5, ls="--", alpha=0.55))
+    ax_b.add_patch(Rectangle((wx + ww - 8, wy + 6), 8, 13,
+                             facecolor="#FFB300", edgecolor="#E65100", lw=1.8, alpha=0.80))
+    ax_b.annotate("② 境界はみ出し要求\nwindow_area & area\nはみ出し部は自動切断",
+                  xy=(wx + ww - 4, wy + 12.5), xytext=(wx + 18, wy + 7.5),
+                  fontsize=7.0, fontweight="bold", color="#E65100",
+                  bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.1),
+                  arrowprops=dict(arrowstyle="->", color="#EF6C00", lw=1.3))
+
+    # Case 3: Completely outside area
+    ax_b.add_patch(Rectangle((76, 52), 14, 10, facecolor="#FFCDD2", edgecolor="#C62828", lw=1.5, ls="--"))
+    ax_b.text(83, 57, "③ 範囲外\n{{0,0},{0,0}}", ha="center", va="center",
+              fontsize=6.9, fontweight="bold", color="#B71C1C")
+
+    # Sentinel decision tree boxes below
+    boxes = [
+        (3, 21, 44.5, 17, "#E3F2FD", "#1565C0",
+         "Draw(id)  →  Draw(id, {{0,0}, {-1,-1}})",
+         "size.x < 0 かつ size.y < 0 → センチネル成立\n"
+         "if (size.x >= 0 || size.y >= 0) をスキップ\n"
+         "→ ウィンドウ全体 {496 × 276} を再描画"),
+        (52.5, 21, 44.5, 17, "#FFEBEE", "#C62828",
+         "D3 落とし穴: 片方だけ負 {{10,10}, {20,-1}}",
+         "|| 条件が true になり交差演算へ突入！\n"
+         "new_size.y = min(w_end, a_end) - a_pos = -1\n"
+         "→ Copy ループ 0 回（何も描かれない）"),
+        (3, 2, 94, 15.5, "#F3E5F5", "#6A1B9A",
+         "処理シーケンス（TaskTerminal → Main Task）",
+         "1. BlinkCursor() が inner バッファの 7×15 px を反転し、window-local Rectangle を返却\n"
+         "2. constexpr MakeLayerMessage(task_id, layer_id, LayerOperation::DrawArea, area) で 40 B Message 生成\n"
+         "3. Task 1 (Main) の ProcessLayerMessage() が Draw(id, {{x,y},{w,h}}) → back_buffer_ → screen_->Copy()"),
+    ]
+    for bx, by, bw, bh, bg, fg, title, body in boxes:
+        ax_b.add_patch(FancyBboxPatch((bx, by), bw, bh, boxstyle="round,pad=0.3,rounding_size=1.2",
+                                      facecolor=bg, edgecolor=fg, lw=1.3))
+        ax_b.text(bx + 2.0, by + bh - 3.6, title, ha="left", va="center",
+                  fontsize=7.9, fontweight="bold", color=fg)
+        ax_b.text(bx + 2.0, by + (bh - 5.2) / 2, body, ha="left", va="center",
+                  fontsize=7.1, color="#263238", linespacing=1.45)
+
+    fig.suptitle(
+        "図 15.10  osbook_day15d: Message 40 B 拡張と LayerManager::Draw(id, area) 矩形クリッピング",
+        fontsize=13.4, fontweight="bold", y=0.975, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.90, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_11_partial_redraw_speedup_and_coords(output_path: Path | str) -> Path:
+    """Figure 15.11: Log-scale speedup comparison, b588db9 y=4 vs e48f900 y=5 zoom, and 60s cumulative VRAM."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.8), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.05, 0.95], hspace=0.36, wspace=0.22)
+
+    # ---- Panel A: Log-scale Pixel & Traffic Comparison ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    regions = PartialRedrawSimulator.benchmark_regions()
+    labels = [r["label"] for r in regions][::-1]
+    pixels = [r["pixels"] for r in regions][::-1]
+    colors = ["#2E7D32", "#00897B", "#1565C0", "#EF6C00", "#C62828"]
+    y = np.arange(len(labels))
+    bars = ax_a.barh(y, pixels, height=0.58, color=colors, edgecolor="#263238", lw=0.9)
+    ax_a.set_xscale("log")
+    ax_a.set_xlim(50, 3_500_000)
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=8.0, fontweight="bold")
+    ax_a.set_xlabel("再描画ピクセル数（対数スケール / 1 フレームあたり）", fontsize=8.6, fontweight="bold")
+    ax_a.grid(axis="x", which="both", alpha=0.25)
+    for bar, r in zip(bars, regions[::-1]):
+        ratio_vs_full = (PartialRedrawSimulator.TERM_W * PartialRedrawSimulator.TERM_H) / r["pixels"]
+        tag = "基準 (1.0×)" if ratio_vs_full < 1.01 else f"{ratio_vs_full:,.1f}× 削減"
+        ax_a.text(
+            bar.get_width() * 1.15,
+            bar.get_y() + bar.get_height() / 2,
+            f"{r['pixels']:,} px ({r['bytes_per_buf']/1024:.2f} KiB/面)  [{tag}]",
+            va="center", ha="left", fontsize=7.2, fontweight="bold", color="#263238",
+        )
+    ax_a.set_title(
+        "A. 再描画領域別ピクセル数・バッファ転送量比較（1,303.8× 高速化）",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # ---- Panel B: 60s Cumulative Memory Traffic (2 Hz Blink) ----
+    ax_c = fig.add_subplot(gs[1, 0])
+    t = np.linspace(0, 60, 121)  # 0.5 s step
+    blinks = np.floor(t * 2)
+    full_mib = blinks * (PartialRedrawSimulator.TERM_W * PartialRedrawSimulator.TERM_H * 16) / (1024 ** 2)
+    cursor_kib = blinks * (7 * 15 * 16) / 1024
+    cursor_mib = cursor_kib / 1024
+    typing_mib = t * 10 * (8 * 16 * 16) / (1024 ** 2)
+
+    ax_c.plot(t, full_mib, color="#C62828", lw=2.4, label="Draw(id) 全画面 (496×276, 2 Hz 点滅)")
+    ax_c.plot(t, typing_mib, color="#1565C0", lw=2.0, ls="--", label="DrawArea 10 文字/秒 入力 (8×16)")
+    ax_c.plot(t, cursor_mib, color="#2E7D32", lw=2.6, label="DrawArea カーソル (7×15, 2 Hz 点滅)")
+    ax_c.fill_between(t, cursor_mib, full_mib, color="#FFCDD2", alpha=0.28)
+    ax_c.set_yscale("log")
+    ax_c.set_xlim(0, 60)
+    ax_c.set_ylim(1e-3, 600)
+    ax_c.set_xlabel("経過時間 [s]（カーソル点滅周期 0.5 s = 2 Hz）", fontsize=8.6, fontweight="bold")
+    ax_c.set_ylabel("累積 R+W 転送量 [MiB]（対数軸）", fontsize=8.6, fontweight="bold")
+    ax_c.grid(True, which="both", alpha=0.25)
+    ax_c.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="#FAFAFA", edgecolor="#90A4AE")
+    ax_c.annotate(
+        f"60 秒後:\n全画面 = {full_mib[-1]:.1f} MiB\nDrawArea = {cursor_kib[-1]:.1f} KiB\n(99.923% 削減)",
+        xy=(60, full_mib[-1]), xytext=(36, 18),
+        fontsize=7.6, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.1),
+        arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.3),
+    )
+    ax_c.set_title(
+        "C. 60 秒間の累積 R+W メモリトラフィック（16 B/px 換算）",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # ---- Panel C (Right Full Height): Pixel Zoom of b588db9 y=4 bug vs e48f900 y=5 fix ----
+    ax_b = fig.add_subplot(gs[:, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(-1.0, 21.5)
+    ax_b.set_ylim(21.8, -3.1)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. BlinkCursor() 座標ズーム: b588db9 (y=4 バグ) vs e48f900 (y=5 修正)",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    def draw_cursor_zoom(ox, title, title_color, ret_y0, ghost_rows):
+        ax_b.text(ox + 4.5, -1.75, title, ha="center", va="center",
+                  fontsize=8.6, fontweight="bold", color=title_color)
+        # Inner region grid: x=3..11 (9 cols), y=3..20 (18 rows)
+        for iy in range(3, 21):
+            for ix in range(3, 12):
+                in_draw = (4 <= ix < 11) and (5 <= iy < 20)
+                in_ret = (4 <= ix < 11) and (ret_y0 <= iy < ret_y0 + 15)
+                if in_draw and not in_ret:
+                    fc = "#FFFFFF"  # ghost row left un-redrawn (white!)
+                    ec = "#C62828"
+                    lw = 1.4
+                elif in_draw and in_ret:
+                    fc = "#212121"  # properly cleared to black
+                    ec = "#546E7A"
+                    lw = 0.6
+                elif not in_draw and in_ret:
+                    fc = "#FFF59D"  # unnecessary redraw row
+                    ec = "#F9A825"
+                    lw = 1.0
+                else:
+                    fc = "#263238"
+                    ec = "#37474F"
+                    lw = 0.4
+                ax_b.add_patch(Rectangle((ox + (ix - 3), iy - 2.6), 0.94, 0.94,
+                                         facecolor=fc, edgecolor=ec, lw=lw))
+        # Highlight boxes
+        ax_b.add_patch(Rectangle((ox + 1.0, 5 - 2.6), 6.94, 14.94,
+                                 facecolor="none", edgecolor="#00E676", lw=2.0, ls="-"))
+        ax_b.add_patch(Rectangle((ox + 1.0, ret_y0 - 2.6), 6.94, 14.94,
+                                 facecolor="none", edgecolor="#FF1744" if ghost_rows else "#2979FF",
+                                 lw=2.0, ls="--"))
+        # Y ticks labels
+        for iy in (4, 5, 19, 20):
+            ax_b.text(ox - 0.15, iy - 2.13, f"y={iy}", ha="right", va="center",
+                      fontsize=6.8, color="#37474F", fontweight="bold")
+        # Summary footer
+        if ghost_rows:
+            ax_b.text(ox + 4.5, 19.3, "緑実線: DrawCursor (y=5..19)\n赤破線: 返却矩形 (y=4..18)",
+                      ha="center", va="center", fontsize=7.0, color="#263238")
+            ax_b.add_patch(FancyBboxPatch((ox - 0.2, 20.1), 9.4, 1.35,
+                                          boxstyle="round,pad=0.05,rounding_size=0.2",
+                                          facecolor="#FFEBEE", edgecolor="#C62828", lw=1.2))
+            ax_b.text(ox + 4.5, 20.78, "× y=19 に白い残像 7 px 残存",
+                      ha="center", va="center", fontsize=7.5, fontweight="bold", color="#B71C1C")
+        else:
+            ax_b.text(ox + 4.5, 19.3, "緑実線: DrawCursor (y=5..19)\n青破線: 返却矩形 (y=5..19)",
+                      ha="center", va="center", fontsize=7.0, color="#263238")
+            ax_b.add_patch(FancyBboxPatch((ox - 0.2, 20.1), 9.4, 1.35,
+                                          boxstyle="round,pad=0.05,rounding_size=0.2",
+                                          facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.2))
+            ax_b.text(ox + 4.5, 20.78, "〇 105 / 105 px 完全一致（残像 0）",
+                      ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1B5E20")
+
+    draw_cursor_zoom(0.9, "b588db9 (バグ: y_inner = 4)", "#C62828", ret_y0=4, ghost_rows=True)
+    draw_cursor_zoom(11.8, "e48f900 (修正: y_inner = 5)", "#2E7D32", ret_y0=5, ghost_rows=False)
+
+    # Legend strip at top of Panel B
+    ax_b.add_patch(Rectangle((0.9, -0.95), 0.7, 0.55, facecolor="#FFF59D", edgecolor="#F9A825", lw=0.9))
+    ax_b.text(1.85, -0.67, "余分な再描画行 (y=4)", va="center", ha="left", fontsize=7.0, color="#5D4037")
+    ax_b.add_patch(Rectangle((7.8, -0.95), 0.7, 0.55, facecolor="#FFFFFF", edgecolor="#C62828", lw=1.2))
+    ax_b.text(8.75, -0.67, "消去漏れ白残像 (7 px)", va="center", ha="left", fontsize=7.0, color="#B71C1C")
+    ax_b.add_patch(Rectangle((14.6, -0.95), 0.7, 0.55, facecolor="#212121", edgecolor="#546E7A", lw=0.8))
+    ax_b.text(15.55, -0.67, "正常消去 (黒)", va="center", ha="left", fontsize=7.0, color="#263238")
+
+    fig.suptitle(
+        "図 15.11  部分再描画の定量高速化（1,303.8× 削減）と 1px オフバイワン残像バグ修正",
+        fontsize=13.4, fontweight="bold", y=0.975, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.09, right=0.97, top=0.90, bottom=0.07)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_12_day15d_commits_bug_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 15.12: osbook_day15c->15d 4-commit evolution and 6 pitfalls audit matrix (D1-D6)."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 1, height_ratios=[0.92, 1.28], hspace=0.22)
+
+    # ---- Top: 4-Commit Diff Chart + Evolution Timeline ----
+    gs_top = gs[0, 0].subgridspec(1, 2, width_ratios=[1.12, 0.96], wspace=0.40)
+    ax_tl = fig.add_subplot(gs_top[0, 0])
+    ax_tl.set_facecolor("#FFFFFF")
+    ax_tl.set_xlim(0, 100)
+    ax_tl.set_ylim(0, 42)
+    ax_tl.axis("off")
+    ax_tl.set_title(
+        "A. osbook_day15c → osbook_day15d 全 4 コミット進化（5 ファイル / net +50 / -9）",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    step_colors = [
+        ("#FFEBEE", "#C62828"),
+        ("#E3F2FD", "#1565C0"),
+        ("#ECEFF1", "#546E7A"),
+        ("#E8F5E9", "#2E7D32"),
+    ]
+    for i, c in enumerate(Day15dDiffCatalog.COMMITS):
+        bg, fg = step_colors[i]
+        by = 31.5 - i * 9.5
+        ax_tl.add_patch(FancyBboxPatch((2, by), 95, 7.6,
+                                       boxstyle="round,pad=0.25,rounding_size=1.1",
+                                       facecolor=bg, edgecolor=fg, lw=1.3))
+        ax_tl.add_patch(FancyBboxPatch((3.5, by + 1.4), 13.5, 4.8,
+                                       boxstyle="round,pad=0.15,rounding_size=0.8",
+                                       facecolor=fg, edgecolor="none"))
+        ax_tl.text(10.25, by + 3.8, c["hash"], ha="center", va="center",
+                   fontsize=8.2, fontweight="bold", color="#FFFFFF")
+        ax_tl.text(19.0, by + 5.1, f"{c['title']}   ({c['files']} files, +{c['add']} / -{c['del']})",
+                   ha="left", va="center", fontsize=8.0, fontweight="bold", color="#263238")
+        ax_tl.text(19.0, by + 2.0, c["note"], ha="left", va="center", fontsize=7.2, color="#37474F")
+        if i < 3:
+            ax_tl.annotate("", xy=(10.25, by - 1.9), xytext=(10.25, by),
+                           arrowprops=dict(arrowstyle="->", color="#455A64", lw=1.6))
+
+    # Top-right: Commit +/- bar chart
+    ax_bar = fig.add_subplot(gs_top[0, 1])
+    c_labels = [f"{c['hash']}\n{c['title']}" for c in Day15dDiffCatalog.COMMITS]
+    adds = [c["add"] for c in Day15dDiffCatalog.COMMITS]
+    dels = [-c["del"] for c in Day15dDiffCatalog.COMMITS]
+    yc = np.arange(len(c_labels))[::-1]
+    ax_bar.barh(yc, adds, height=0.52, color="#2E7D32", edgecolor="#263238", lw=0.8, label="追加 (+行)")
+    ax_bar.barh(yc, dels, height=0.52, color="#C62828", edgecolor="#263238", lw=0.8, label="削除 (-行)")
+    ax_bar.axvline(0, color="#263238", lw=1.0)
+    for yv, a, d in zip(yc, adds, dels):
+        ax_bar.text(a + 0.8, yv, f"+{a}", va="center", ha="left", fontsize=7.8, fontweight="bold", color="#1B5E20")
+        ax_bar.text(d - 0.8, yv, f"{d}", va="center", ha="right", fontsize=7.8, fontweight="bold", color="#B71C1C")
+    ax_bar.set_yticks(yc)
+    ax_bar.set_yticklabels(c_labels, fontsize=7.6, fontweight="bold")
+    ax_bar.set_xlim(-13, 35)
+    ax_bar.set_xlabel("差分行数（per-commit raw 合計: +57 / -16）", fontsize=8.3, fontweight="bold")
+    ax_bar.grid(axis="x", alpha=0.25)
+    ax_bar.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="#FAFAFA", edgecolor="#90A4AE")
+    ax_bar.set_title(
+        "B. コミット別追加・削除行数",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # ---- Bottom: 6 Pitfalls Audit Matrix (D1..D6) ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 16)
+    ax_b.set_ylim(0, 6.8)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "C. osbook_day15d における 6 大落とし穴監査マトリクス（D1〜D6）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    sev_style = {
+        "高": ("#FFEBEE", "#C62828"),
+        "中": ("#FFF8E1", "#EF6C00"),
+        "低": ("#E3F2FD", "#1565C0"),
+    }
+    for idx, pf in enumerate(Day15dDiffCatalog.audit_pitfalls()):
+        col = idx % 2
+        row = idx // 2
+        xp = 0.25 + col * 7.88
+        yp = 4.45 - row * 2.05
+        bg, fg = sev_style[pf["severity"]]
+        ax_b.add_patch(FancyBboxPatch((xp, yp), 7.55, 1.72,
+                                      boxstyle="round,pad=0.04,rounding_size=0.14",
+                                      facecolor=bg, edgecolor=fg, lw=1.3))
+        ax_b.add_patch(FancyBboxPatch((xp + 0.16, yp + 0.92), 0.72, 0.56,
+                                      boxstyle="round,pad=0.02,rounding_size=0.10",
+                                      facecolor=fg, edgecolor="none"))
+        ax_b.text(xp + 0.52, yp + 1.20, pf["id"], ha="center", va="center",
+                  fontsize=8.4, fontweight="bold", color="#FFFFFF")
+        ax_b.text(xp + 1.06, yp + 1.22, f"[{pf['severity']}] {pf['title']}  ({pf['file']})",
+                  ha="left", va="center", fontsize=7.9, fontweight="bold", color="#263238")
+        ax_b.text(xp + 0.22, yp + 0.62, pf["detail"], ha="left", va="center", fontsize=6.9, color="#37474F")
+        ax_b.text(xp + 0.22, yp + 0.24, f"対策: {pf['fix']}", ha="left", va="center",
+                  fontsize=6.9, fontweight="bold", color=fg)
+
+    fig.suptitle(
+        "図 15.12  osbook_day15d: 4 コミット差分・b588db9→e48f900 修正経緯・6 大落とし穴監査",
+        fontsize=13.4, fontweight="bold", y=0.975, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.05, right=0.97, top=0.90, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

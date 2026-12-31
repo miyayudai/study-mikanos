@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 15.3 ターミナルウィンドウ (`osbook_day15c`) (`15/15.3_Creating_Terminal_Task_and_Window.ipynb`) (Issue #116)
+- **直前完了タスク**: 15.4 描画の高速化 (`osbook_day15d`) (`15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb`) (Issue #117)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -35,7 +35,7 @@
 | **第12章** | キー入力 | 6 | `day12a`–`12f` | FADT解析、周波数較正、USBキーボードHIDドライバ、モディファイアキー、テキストボックス、カーソル点滅 | あり | 完了 (7/7) |
 | **第13章** | マルチタスク(1) | 5 | `day13a`–`13d` | コンテキスト構造体（`TaskContext`）、`SwitchContext`アセンブリ、16バイトアライメント | あり | 完了 (6/6) |
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
-| **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 進行中 (3/5) |
+| **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 進行中 (4/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ | あり | 未着手 (0/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 未着手 (0/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **115 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **116 / 228 ユニット完了** |
 
 ---
 
@@ -317,8 +317,8 @@
   - `osbook_day15a` → `osbook_day15b` 全12コミット（`fcfd28b`〜`02e2095`）・8ファイル生差分 `+241/-59` / 機能差分7ファイル `+213/-47`、`Window` 仮想デストラクタ & 仮想 `Activate()`/`Deactivate()`、`ToplevelWindow` & `InnerAreaWriter`/`InnerSize()=(152,24)`/`max_chars=17`（`day12e`/`12f`/`14d`/`15a` 座標完全一致）、`DrawWindowTitle`（`#000084`/`#848484`）、`LayerManager::GetHeight()` & `ActiveLayer`（`GetHeight(mouse_layer_)-1` 昇格・背景 `Activate(0)`・同一レイヤ早期リターン）、`kKeyPush` フォーカスルーティング、**コラム15.1**（`title_` `std::string` 化・SSO 15B 境界 `12/13/12 B`・`newlib_support.c` 6スタブ＋`<sys/stat.h>` `90dfdf0`）、実バグ F1（`InitializeMouse()` 前 `Activate()` で `Hide()`＋未初期化 `window_area` UB）＋6大落とし穴 F1〜F6（F3 `UpDown` イテレータ無効化修正済）を C++20 検証コード (`src/ch15/os_chapter15_active_window.cpp`, `CMakeLists.txt` 登録済 ※ホスト `g++` コマンドは権限プロンプトタイムアウトのため未実行)・Python・300 DPI 図版3枚（`fig15_4`〜`fig15_6` 視覚検収済・警告ゼロ）・Notebook 全13セル実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch15_active_window.py` 5/5・Ch15 10/10・全体 `887/887` パス）で完了
 - [x] **15.3 ターミナルウィンドウ (`osbook_day15c`)** (`15/15.3_Creating_Terminal_Task_and_Window.ipynb`) (Issue #116)
   - `osbook_day15b` → `osbook_day15c` 全3コミット（`a4e7774` レビュータグ削除 `+0/-28`, `9cc6ac4` Terminal追加 `+150/-14`, `4724bbc` `kLayer(Draw)` 委譲 `+10/-2`）・9ファイル raw 差分 `+158/-42`（純増 `+116`）、`ToplevelWindow::kMarginX=8`/`kMarginY=28`、`Terminal`（`60×15` 文字・外枠 `496×276` / 内枠 `488×248`・カーソル `{4+8c,5+16r}` `7×15` px）、共通 `DrawTextbox` 抽出と `DrawTerminal` 1px 範囲外クリップ（`x=488, y=248` 計 `736 px`・背景 `0xc6c6c6` 残存）、`text_window` `{350,200}→{500,100}` 退避による4ウィンドウ重なり0、`TaskTerminal` (ID 4, Lv 1) と `Main` (Lv 3) の起動順妙、`9cc6ac4` 直接描画→`4724bbc` `kLayer(Draw)` 委譲と 6大落とし穴 T1〜T6（`if (!msg)` 後 `sti` 漏れ `IF=0` リーク `10/10`・`kLayerFinish` 無視による 2 回起床 `20`・変数 `msg` シャドーイング・`>` は `16.1` 実装の正確な注記）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・3/3 パス）・Python・300 DPI 図版3枚（`fig15_7`〜`fig15_9` 視覚検収済・警告ゼロ）・Notebook 全13セル実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch15_terminal_window.py` 5/5・Ch15 15/15・全体 `892/892` パス）で完了
-- [ ] **15.4 描画の高速化 (`osbook_day15d`)** (`15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb`)
-  - ウィンドウ全体ではなく変更された文字矩形領域のみを再描画するメッセージ拡張
+- [x] **15.4 描画の高速化 (`osbook_day15d`)** (`15/15.4_Partial_Area_Redraw_in_LayerMessage.ipynb`) (Issue #117)
+  - `osbook_day15c` → `osbook_day15d` 全4コミット（`b588db9`, `c13501c`, `cff2059`, `e48f900`）・5ファイル net `+50/-9`（per-commit raw `+57/-16`）、`LayerOperation::DrawArea` & `Message::arg.layer.{w, h}` 拡張（LP64 `32B→40B` / `arg.layer=24B` / `std::deque` 512B チャンク `16→12`）、`constexpr MakeLayerMessage()`、`LayerManager::Draw(id, area)`（全画面センチネル `{-1,-1}`・`area.pos += window_pos`・`operator&` 2D 交差クリッピング）、`Terminal::BlinkCursor()` の `b588db9` `y=4` オフバイワン残像バグ（最下行 7 px 残存）→ `e48f900` `y=5` 修正（残像 0 px）、`MikanTerm` `496×276 (136,896 px) → 7×15 (105 px)` による **`1,303.77×` 削減（99.923%・60s R+W `250.7 MiB → 196.9 KiB`）**、6大落とし穴 D1〜D6（未初期化 `window_area` UB・`||` 半側負センチネル・`IF=0` リーク継続・透過マウス層全走査・`<cstdint>` 欠落）を C++20/GCC `-Werror`/ASan/UBSan/CMake/`ctest`（警告ゼロ・4/4 パス）・Python・300 DPI 図版3枚（`fig15_10`〜`fig15_12` 視覚検収済・警告ゼロ）・Notebook 全13セル実行エラーゼロ・`MPLBACKEND=Agg pytest`（`tests/test_ch15_partial_redraw.py` 5/5・Ch15 20/20・全体 `897/897` パス）で完了
 - [ ] **第15章 演習問題** (`15/15_Exercises.ipynb`)
 
 ### 第16章 コマンド (`16/`)
