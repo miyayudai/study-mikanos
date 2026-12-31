@@ -820,6 +820,11 @@ from common.os_sim import (
     generate_ch15_04_toplevel_window_and_inner_writer,
     generate_ch15_05_active_layer_zorder_and_routing,
     generate_ch15_06_day15b_bugs_and_column15_1,
+    Day15cDiffCatalog,
+    TerminalWindowSimulator,
+    generate_ch15_07_terminal_geometry_and_desktop,
+    generate_ch15_08_task_terminal_message_flow,
+    generate_ch15_09_day15c_if0_leak_and_pitfalls,
 )
 
 __all__ = [
@@ -1642,4 +1647,9 @@ __all__ = [
     "generate_ch15_04_toplevel_window_and_inner_writer",
     "generate_ch15_05_active_layer_zorder_and_routing",
     "generate_ch15_06_day15b_bugs_and_column15_1",
+    "Day15cDiffCatalog",
+    "TerminalWindowSimulator",
+    "generate_ch15_07_terminal_geometry_and_desktop",
+    "generate_ch15_08_task_terminal_message_flow",
+    "generate_ch15_09_day15c_if0_leak_and_pitfalls",
 ]

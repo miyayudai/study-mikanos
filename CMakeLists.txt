@@ -362,6 +362,9 @@ add_test(NAME test_ch15_layer_message COMMAND ch15_layer_message)
 add_executable(ch15_active_window src/ch15/os_chapter15_active_window.cpp)
 add_test(NAME test_ch15_active_window COMMAND ch15_active_window)
 
+add_executable(ch15_terminal_window src/ch15/os_chapter15_terminal_window.cpp)
+add_test(NAME test_ch15_terminal_window COMMAND ch15_terminal_window)
+
 
 
 

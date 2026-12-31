@@ -62935,3 +62935,670 @@ def generate_ch15_06_day15b_bugs_and_column15_1(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 15.3: Creating Terminal Task and Window (osbook_day15c)
+# =============================================================================
+
+
+class Day15cDiffCatalog:
+    """Exact catalog of osbook_day15b -> osbook_day15c commits, files, and pitfalls."""
+
+    TAG_FROM: ClassVar[str] = "osbook_day15b"
+    TAG_TO: ClassVar[str] = "osbook_day15c"
+
+    COMMITS: ClassVar[List[Dict[str, Any]]] = [
+        {
+            "hash": "a4e7774",
+            "date": "2019-09-20",
+            "message": "remove review tags",
+            "files": 6,
+            "add": 0,
+            "del": 28,
+            "note": "レビュータグ #@@range_* の整理のみ（機能変更ゼロ）",
+        },
+        {
+            "hash": "9cc6ac4",
+            "date": "2020-04-15",
+            "message": "add terminal task & window",
+            "files": 6,
+            "add": 150,
+            "del": 14,
+            "note": "Terminal クラス・TaskTerminal・DrawTerminal・kMarginX/Y・text_window 移動",
+        },
+        {
+            "hash": "4724bbc",
+            "date": "2019-09-23",
+            "message": "draw layer inside main context",
+            "files": 2,
+            "add": 10,
+            "del": 2,
+            "note": "DrawCursor() の直接 Draw() を廃止し kLayer(Draw) メッセージへ委譲",
+        },
+    ]
+
+    FILES: ClassVar[List[Dict[str, Any]]] = [
+        {"file": "kernel/Makefile", "status": "modified", "add": 1, "del": 1},
+        {"file": "kernel/layer.cpp", "status": "modified", "add": 0, "del": 6},
+        {"file": "kernel/layer.hpp", "status": "modified", "add": 0, "del": 2},
+        {"file": "kernel/main.cpp", "status": "modified", "add": 14, "del": 7},
+        {"file": "kernel/mouse.cpp", "status": "modified", "add": 0, "del": 4},
+        {"file": "kernel/terminal.cpp", "status": "added", "add": 73, "del": 0},
+        {"file": "kernel/terminal.hpp", "status": "added", "add": 34, "del": 0},
+        {"file": "kernel/window.cpp", "status": "modified", "add": 31, "del": 16},
+        {"file": "kernel/window.hpp", "status": "modified", "add": 5, "del": 6},
+    ]
+
+    PITFALLS: ClassVar[List[Dict[str, str]]] = [
+        {
+            "id": "T1",
+            "severity": "高",
+            "title": "if (!msg) 後の sti 漏れによる IF=0 リーク",
+            "file": "terminal.cpp:48-52",
+            "detail": "msg 受信時に sti せず switch へ突入し、BlinkCursor() や default: 通過後も IF=0 のまま cli へ戻る。",
+            "fix": "if (!msg) ブロック直後に __asm__(\"sti\"); を置き、非空パスでも割り込みを再開する。",
+        },
+        {
+            "id": "T2",
+            "severity": "高",
+            "title": "kLayerFinish 無視による 2 回起床/点滅",
+            "file": "terminal.cpp:54-69, main.cpp:284",
+            "detail": "Main は常に kLayerFinish を返信するが TaskTerminal は待機せず default: で破棄し、T1 の IF=0 リークを踏む。",
+            "fix": "kLayerFinish を明示的に処理または待機ハンドシェイクし、不要メッセージの混入を設計上整理する。",
+        },
+        {
+            "id": "T3",
+            "severity": "中",
+            "title": "case 内での変数 msg シャドーイング",
+            "file": "terminal.cpp:48, 59",
+            "detail": "外側 std::optional<Message> msg を case 内で Message msg{...} が隠し、保守時の誤読・バグを誘発。",
+            "fix": "layer_msg 等の別名に変更し、外側 msg との衝突をコンパイル警告 (-Wshadow) ゼロで防ぐ。",
+        },
+        {
+            "id": "T4",
+            "severity": "高",
+            "title": "9cc6ac4 の直接 Draw() と 4724bbc 修正",
+            "file": "terminal.cpp:34 (9cc6ac4)",
+            "detail": "当初は TaskTerminal から直接 layer_manager->Draw() を呼び、day15a の単一スレッド描画原則に違反。",
+            "fix": "4724bbc で直接 Draw() を削除し、Message::kLayer (LayerOperation::Draw) で Main へ委譲。",
+        },
+        {
+            "id": "T5",
+            "severity": "中",
+            "title": "DrawTextbox 1px 枠線クリップと gray 残骸",
+            "file": "window.cpp:20-25",
+            "detail": "下端 {0,size.y} と右端 {size.x,0} が範囲外クリップされ、実際は背景 0xc6c6c6 がそのまま見えている。",
+            "fix": "座標を size.y - 1 / size.x - 1 に修正するか、背景塗りつぶし矩形の意図を仕様化する。",
+        },
+        {
+            "id": "T6",
+            "severity": "低",
+            "title": "ID=1 固定・0.5s タイマ相乗り・プロンプト未実装",
+            "file": "terminal.cpp:63, main.cpp:261",
+            "detail": "SendMessage(1, msg) のハードコード、kTextboxCursorTimer 共有。またプロンプト '>' は 16.1 で実装予定。",
+            "fix": "後続章 (16.1 / 24.2) でキー配送・プロンプト・独立カーソルタイマへ順次分離する。",
+        },
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> Dict[str, int]:
+        raw_add = sum(int(f["add"]) for f in cls.FILES)
+        raw_del = sum(int(f["del"]) for f in cls.FILES)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.FILES),
+            "raw_additions": raw_add,
+            "raw_deletions": raw_del,
+            "raw_net": raw_add - raw_del,
+        }
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        return [dict(p) for p in cls.PITFALLS]
+
+
+class TerminalWindowSimulator:
+    """Host simulator for osbook_day15c Terminal geometry, layout, and message flow."""
+
+    TOP_LEFT_MARGIN: ClassVar[Tuple[int, int]] = (4, 24)
+    BOTTOM_RIGHT_MARGIN: ClassVar[Tuple[int, int]] = (4, 4)
+    MARGIN_X: ClassVar[int] = TOP_LEFT_MARGIN[0] + BOTTOM_RIGHT_MARGIN[0]  # 8
+    MARGIN_Y: ClassVar[int] = TOP_LEFT_MARGIN[1] + BOTTOM_RIGHT_MARGIN[1]  # 28
+    COLUMNS: ClassVar[int] = 60
+    ROWS: ClassVar[int] = 15
+    FONT_W: ClassVar[int] = 8
+    FONT_H: ClassVar[int] = 16
+    INNER_PAD: ClassVar[int] = 8  # 4px left/right and 4px top/bottom
+    CURSOR_W: ClassVar[int] = 7
+    CURSOR_H: ClassVar[int] = 15
+    SCREEN_W: ClassVar[int] = 800
+    SCREEN_H: ClassVar[int] = 600
+
+    WINDOWS_DAY15C: ClassVar[List[Dict[str, Any]]] = [
+        {"name": "task_b_window", "title": "TaskB Window", "x": 100, "y": 100, "w": 160, "h": 52, "bg": "#C6C6C6", "active": False, "text": "0000123456"},
+        {"name": "main_window", "title": "Hello Window", "x": 300, "y": 100, "w": 160, "h": 52, "bg": "#C6C6C6", "active": False, "text": "0000000500"},
+        {"name": "text_window", "title": "Text Box Test", "x": 500, "y": 100, "w": 160, "h": 52, "bg": "#FFFFFF", "active": False, "text": "hi|"},
+        {"name": "MikanTerm", "title": "MikanTerm", "x": 100, "y": 200, "w": 496, "h": 276, "bg": "#000000", "active": True, "text": ""},
+    ]
+
+    TASKS_DAY15C: ClassVar[List[Dict[str, Any]]] = [
+        {"id": 1, "name": "Main", "level": 3, "role": "GUI 再描画・kLayer 処理・xHCI・タイマ中継"},
+        {"id": 2, "name": "Idle", "level": 0, "role": "全タスク睡眠時の HLT 番兵"},
+        {"id": 3, "name": "TaskB", "level": 1, "role": "カウンタ更新 & kLayer 同期ハンドシェイク"},
+        {"id": 4, "name": "TaskTerminal", "level": 1, "role": "MikanTerm 生成・0.5s 点滅 & kLayer(Draw)"},
+    ]
+
+    @classmethod
+    def outer_size(cls) -> Tuple[int, int]:
+        return (
+            cls.COLUMNS * cls.FONT_W + cls.INNER_PAD + cls.MARGIN_X,
+            cls.ROWS * cls.FONT_H + cls.INNER_PAD + cls.MARGIN_Y,
+        )
+
+    @classmethod
+    def inner_size(cls) -> Tuple[int, int]:
+        ow, oh = cls.outer_size()
+        return (ow - cls.MARGIN_X, oh - cls.MARGIN_Y)
+
+    @classmethod
+    def cursor_pos(cls, col: int, row: int) -> Tuple[int, int]:
+        return (4 + cls.FONT_W * col, 5 + cls.FONT_H * row)
+
+    @classmethod
+    def clipped_border_writes(cls) -> int:
+        iw, ih = cls.inner_size()
+        return iw + ih
+
+    @classmethod
+    def check_desktop_overlaps(cls) -> List[Tuple[str, str]]:
+        overlaps: List[Tuple[str, str]] = []
+        wins = cls.WINDOWS_DAY15C
+        for i in range(len(wins)):
+            for j in range(i + 1, len(wins)):
+                a, b = wins[i], wins[j]
+                if (
+                    a["x"] < b["x"] + b["w"]
+                    and a["x"] + a["w"] > b["x"]
+                    and a["y"] < b["y"] + b["h"]
+                    and a["y"] + a["h"] > b["y"]
+                ):
+                    overlaps.append((a["name"], b["name"]))
+        return overlaps
+
+    @classmethod
+    def simulate_blinks(
+        cls,
+        blink_ticks: int = 10,
+        delegate_draw_4724bbc: bool = True,
+        fix_missing_sti: bool = False,
+    ) -> Dict[str, Any]:
+        main_q: deque[Dict[str, Any]] = deque()
+        term_q: deque[Dict[str, Any]] = deque()
+        interrupt_flag = True
+        cursor_visible = False
+
+        direct_draw_calls = 0
+        klayer_draw_msgs = 0
+        klayer_finish_replies = 0
+        ignored_finish_msgs = 0
+        terminal_wakeups = 0
+        blink_count = 0
+        if0_loop_leaks = 0
+        if0_blink_draws = 0
+        timeline: List[Dict[str, Any]] = []
+
+        def run_terminal(tick_no: int) -> None:
+            nonlocal interrupt_flag, cursor_visible, direct_draw_calls, klayer_draw_msgs
+            nonlocal ignored_finish_msgs, terminal_wakeups, blink_count, if0_loop_leaks, if0_blink_draws
+            while term_q:
+                terminal_wakeups += 1
+                interrupt_flag = False  # cli before ReceiveMessage
+                msg = term_q.popleft()
+                if fix_missing_sti:
+                    interrupt_flag = True
+                if_at_dispatch = int(interrupt_flag)
+
+                if msg["type"] == "kTimerTimeout":
+                    if not interrupt_flag:
+                        if0_blink_draws += 1
+                    cursor_visible = not cursor_visible
+                    blink_count += 1
+                    if delegate_draw_4724bbc:
+                        interrupt_flag = False
+                        main_q.append({"type": "kLayer", "op": "Draw", "layer_id": 7, "src_task": 4})
+                        interrupt_flag = True
+                        klayer_draw_msgs += 1
+                    else:
+                        direct_draw_calls += 1
+                elif msg["type"] == "kLayerFinish":
+                    ignored_finish_msgs += 1
+
+                if not interrupt_flag:
+                    if0_loop_leaks += 1
+                timeline.append(
+                    {
+                        "tick": tick_no,
+                        "msg": msg["type"],
+                        "if_at_dispatch": if_at_dispatch,
+                        "if_at_loop_end": int(interrupt_flag),
+                    }
+                )
+
+        def run_main() -> None:
+            nonlocal klayer_finish_replies
+            while main_q:
+                msg = main_q.popleft()
+                if msg["type"] == "kLayer":
+                    term_q.append({"type": "kLayerFinish", "src_task": 1})
+                    klayer_finish_replies += 1
+
+        for t in range(1, blink_ticks + 1):
+            term_q.append({"type": "kTimerTimeout", "timeout": t * 50, "value": 1})
+            run_terminal(t)
+            run_main()
+            run_terminal(t)
+
+        return {
+            "blink_ticks": blink_ticks,
+            "delegate_draw_4724bbc": delegate_draw_4724bbc,
+            "fix_missing_sti": fix_missing_sti,
+            "direct_draw_calls": direct_draw_calls,
+            "klayer_draw_msgs": klayer_draw_msgs,
+            "klayer_finish_replies": klayer_finish_replies,
+            "ignored_finish_msgs": ignored_finish_msgs,
+            "terminal_wakeups": terminal_wakeups,
+            "blink_count": blink_count,
+            "if0_loop_leaks": if0_loop_leaks,
+            "if0_blink_draws": if0_blink_draws,
+            "cursor_visible_final": cursor_visible,
+            "timeline": timeline,
+        }
+
+
+def generate_ch15_07_terminal_geometry_and_desktop(output_path: Path | str) -> Path:
+    """Figure 15.7: MikanTerm 496x276 geometry, DrawTextbox off-by-one, and 800x600 desktop."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.05, 1.15], wspace=0.14)
+
+    # ---- Left: MikanTerm Pixel / Margin Anatomy ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_facecolor("#FFFFFF")
+    ax_l.set_xlim(-62, 560)
+    ax_l.set_ylim(318, -50)
+    ax_l.axis("off")
+    ax_l.set_title(
+        "A. MikanTerm ウィンドウ幾何構造（496 × 276 px / 60 列 × 15 行）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    ow, oh = TerminalWindowSimulator.outer_size()
+    iw, ih = TerminalWindowSimulator.inner_size()
+
+    # Outer frame
+    ax_l.add_patch(Rectangle((0, 0), ow, oh, facecolor="#C6C6C6", edgecolor="#000000", lw=1.8))
+    # Title bar (active navy)
+    ax_l.add_patch(Rectangle((3, 3), ow - 6, 18, facecolor="#000084", edgecolor="none"))
+    ax_l.text(10, 12, "MikanTerm", color="#FFFFFF", fontsize=8.5, fontweight="bold", va="center", ha="left")
+    # Close button (16x14 at win_w - 21, 5)
+    ax_l.add_patch(Rectangle((ow - 21, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#000000", lw=0.9))
+    ax_l.text(ow - 13, 12, "×", color="#000000", fontsize=8.5, fontweight="bold", va="center", ha="center")
+
+    # Inner black area (488 x 248 at offset 4, 24)
+    ix, iy = TerminalWindowSimulator.TOP_LEFT_MARGIN
+    ax_l.add_patch(Rectangle((ix, iy), iw, ih, facecolor="#000000", edgecolor="#848484", lw=1.5))
+    # Highlight 1px clipped border artifact at right/bottom (x=487, y=247)
+    ax_l.plot([ix + iw - 1, ix + iw - 1], [iy, iy + ih - 1], color="#FFB300", lw=2.0, linestyle="--")
+    ax_l.plot([ix, ix + iw - 1], [iy + ih - 1, iy + ih - 1], color="#FFB300", lw=2.0, linestyle="--")
+
+    # 60x15 character grid (subtle lines every 5 cols / 3 rows)
+    gx, gy = ix + 4, iy + 4
+    for col in range(0, 61, 5):
+        ax_l.plot([gx + col * 8, gx + col * 8], [gy, gy + 15 * 16], color="#263238", lw=0.5, alpha=0.8)
+    for row in range(0, 16, 3):
+        ax_l.plot([gx, gx + 60 * 8], [gy + row * 16, gy + row * 16], color="#263238", lw=0.5, alpha=0.8)
+    # Text area outline
+    ax_l.add_patch(Rectangle((gx, gy), 480, 240, facecolor="none", edgecolor="#26A69A", lw=1.2, linestyle=":"))
+
+    # Blinking white cursor at (0, 0) -> inner (4, 5), size 7x15
+    cx, cy = ix + 4, iy + 5
+    ax_l.add_patch(Rectangle((cx, cy), 7, 15, facecolor="#FFFFFF", edgecolor="#00E5FF", lw=0.9))
+    ax_l.annotate(
+        "カーソル (0, 0)\nInner (4, 5) / 7×15 px",
+        xy=(cx + 7, cy + 8), xytext=(cx + 78, cy + 36),
+        color="#E0F7FA", fontsize=7.6, fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color="#00E5FF", lw=1.3),
+        bbox=dict(facecolor="#004D40", edgecolor="#00E5FF", boxstyle="round,pad=0.25", lw=0.9),
+    )
+
+    # Preview note for max cell (59, 14)
+    mx, my = ix + 4 + 59 * 8, iy + 5 + 14 * 16
+    ax_l.add_patch(Rectangle((mx, my), 7, 15, facecolor="#4FC3F7", edgecolor="#E1F5FE", lw=0.8, alpha=0.85))
+    ax_l.annotate(
+        "最大セル (59, 14)\nInner (476, 229) → 右端 483, 下端 244",
+        xy=(mx, my + 6), xytext=(228, 225),
+        color="#E1F5FE", fontsize=7.2, fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color="#4FC3F7", lw=1.2),
+        bbox=dict(facecolor="#01579B", edgecolor="#4FC3F7", boxstyle="round,pad=0.25", lw=0.9),
+    )
+
+    # Center explanation badge inside black screen
+    ax_l.text(
+        ix + iw / 2, iy + 118,
+        "InnerWriter 領域: 488 × 248 px\nテキストグリッド: 60 列 × 15 行 = 480 × 240 px\n(左右上下パディング 4 px ずつ / フォント 8 × 16 px)",
+        color="#B0BEC5", fontsize=8.0, fontweight="bold", ha="center", va="center",
+        bbox=dict(facecolor="#102027", edgecolor="#455A64", boxstyle="round,pad=0.45", lw=1.0),
+    )
+    ax_l.text(
+        ix + iw / 2, iy + 178,
+        "※ osbook_day15c 時点ではプロンプト '>' は未描画（第16.1節で追加）",
+        color="#FFCC80", fontsize=7.5, fontweight="bold", ha="center", va="center",
+    )
+
+    # Dimension arrows
+    ax_l.annotate("", xy=(0, -18), xytext=(ow, -18), arrowprops=dict(arrowstyle="<->", color="#1A237E", lw=1.4))
+    ax_l.text(ow / 2, -28, f"外枠幅 = 60×8 + 8 + kMarginX(8) = {ow} px", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#1A237E")
+
+    ax_l.annotate("", xy=(-22, 0), xytext=(-22, oh), arrowprops=dict(arrowstyle="<->", color="#1A237E", lw=1.4))
+    ax_l.text(-42, oh / 2, f"外枠高 = {oh} px\n(15×16+8+28)", rotation=90, ha="center", va="center", fontsize=7.8, fontweight="bold", color="#1A237E")
+
+    # Margin callouts at bottom
+    ax_l.text(
+        ow / 2, oh + 22,
+        "kTopLeftMargin={4,24}  kBottomRightMargin={4,4}  kMarginX=8  kMarginY=28\n黄破線: DrawTextbox の 1px 範囲外クリップ（x=488, y=248）で背景色 0xc6c6c6 が残存 (計 736 px クリップ)",
+        ha="center", va="center", fontsize=7.3, color="#37474F",
+        bbox=dict(facecolor="#FFF8E1", edgecolor="#F57C00", boxstyle="round,pad=0.35", lw=0.9),
+    )
+
+    # ---- Right: Full 800x600 Desktop Layout (osbook_day15c) ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_facecolor("#FFFFFF")
+    ax_r.set_xlim(-35, 835)
+    ax_r.set_ylim(645, -45)
+    ax_r.axis("off")
+    ax_r.set_title(
+        "B. osbook_day15c デスクトップ配置（800 × 600 px / 4 ウィンドウ重なり 0）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    # Desktop background (MikanOS teal #2d6f8b)
+    ax_r.add_patch(Rectangle((0, 0), 800, 600, facecolor="#2D6F8B", edgecolor="#1A237E", lw=2.0))
+    # Bottom taskbar
+    ax_r.add_patch(Rectangle((0, 572), 800, 28, facecolor="#C6C6C6", edgecolor="#000000", lw=1.0))
+    ax_r.add_patch(Rectangle((1, 573), 48, 26, facecolor="#000084", edgecolor="none"))
+
+    # Show old text_window position ghost (350, 200) -> moved to (500, 100)
+    ax_r.add_patch(Rectangle((350, 200), 160, 52, facecolor="none", edgecolor="#FFCC80", lw=1.6, linestyle="--", zorder=5))
+    ax_r.text(425, 178, "旧 text_window (350, 200)", color="#FFE0B2", fontsize=6.7, fontweight="bold",
+              ha="center", va="center", zorder=6,
+              bbox=dict(facecolor="#3E2723", edgecolor="#FFCC80", boxstyle="round,pad=0.20", lw=0.8, alpha=0.92))
+    ax_r.annotate(
+        "", xy=(545, 152), xytext=(510, 200),
+        arrowprops=dict(arrowstyle="->", color="#FFB74D", lw=1.6, linestyle="--"),
+        zorder=6,
+    )
+
+    for w in TerminalWindowSimulator.WINDOWS_DAY15C:
+        x, y, ww, wh = w["x"], w["y"], w["w"], w["h"]
+        ax_r.add_patch(Rectangle((x, y), ww, wh, facecolor="#C6C6C6", edgecolor="#000000", lw=1.3))
+        tbg = "#000084" if w["active"] else "#848484"
+        ax_r.add_patch(Rectangle((x + 3, y + 3), ww - 6, 18, facecolor=tbg, edgecolor="none"))
+        ax_r.text(x + 8, y + 12, w["title"], color="#FFFFFF", fontsize=7.0, fontweight="bold", va="center")
+        ax_r.add_patch(Rectangle((x + ww - 20, y + 5), 15, 13, facecolor="#C6C6C6", edgecolor="#000000", lw=0.7))
+        ax_r.text(x + ww - 12.5, y + 11.5, "×", color="#000000", fontsize=6.5, ha="center", va="center")
+
+        # Inner box
+        ax_r.add_patch(Rectangle((x + 4, y + 24), ww - 8, wh - 28, facecolor=w["bg"], edgecolor="#848484", lw=0.9))
+        if w["name"] == "MikanTerm":
+            ax_r.add_patch(Rectangle((x + 8, y + 29), 7, 15, facecolor="#FFFFFF", edgecolor="none"))
+            ax_r.text(x + 250, y + 150, "MikanTerm (active)\n(100, 200)  496 × 276", color="#B0BEC5", fontsize=8.4, fontweight="bold", ha="center", va="center")
+        else:
+            tcol = "#000000"
+            ax_r.text(x + 14, y + 36, w["text"], color=tcol, fontsize=7.2, family="monospace", va="center")
+            ax_r.text(x + ww / 2, y - 13, f"({x}, {y})  {ww}×{wh}", color="#FFFFFF", fontsize=7.0, fontweight="bold", ha="center",
+                      bbox=dict(facecolor="#102027", edgecolor="none", boxstyle="round,pad=0.18", alpha=0.80))
+
+    # Draw mouse cursor triangle above MikanTerm
+    mx_c, my_c = 640, 320
+    ax_r.fill([mx_c, mx_c, mx_c + 16], [my_c, my_c + 24, my_c + 16], facecolor="#FFFFFF", edgecolor="#000000", lw=1.2)
+    ax_r.text(mx_c + 22, my_c + 16, "マウス\n(最上位)", color="#FFFFFF", fontsize=6.8, fontweight="bold", va="center")
+
+    ax_r.text(
+        400, 520,
+        "text_window を (350,200) → (500,100) へ退避し、4 ウィンドウの重なりを完全解消",
+        color="#FFFFFF", fontsize=7.6, fontweight="bold", ha="center", va="center",
+        bbox=dict(facecolor="#1B5E20", edgecolor="#A5D6A7", boxstyle="round,pad=0.35", lw=1.0),
+    )
+
+    fig.suptitle(
+        "図 15.7  osbook_day15c: MikanTerm 幾何構造・DrawTerminal 1px 境界特性・デスクトップ全体配置",
+        fontsize=13.2, fontweight="bold", y=0.97, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.88, bottom=0.06)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_08_task_terminal_message_flow(output_path: Path | str) -> Path:
+    """Figure 15.8: 4-task architecture and 9cc6ac4 vs 4724bbc kLayer message sequence."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[0.95, 1.25], wspace=0.14)
+
+    # ---- Left: 4-Task Priority Hierarchy & 9cc6ac4 vs 4724bbc Comparison ----
+    ax_l = fig.add_subplot(gs[0, 0])
+    ax_l.set_facecolor("#FFFFFF")
+    ax_l.set_xlim(0, 10)
+    ax_l.set_ylim(0, 10)
+    ax_l.axis("off")
+    ax_l.set_title(
+        "A. osbook_day15c の 4 タスク構成と優先度階層",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    task_colors = {3: ("#E8EAF6", "#1A237E"), 1: ("#E0F2F1", "#00695C"), 0: ("#ECEFF1", "#455A64")}
+    y_positions = [7.8, 5.8, 3.8, 1.8]
+    for task, y in zip(TerminalWindowSimulator.TASKS_DAY15C, y_positions):
+        bg, fg = task_colors[task["level"]]
+        ax_l.add_patch(FancyBboxPatch((0.4, y), 9.2, 1.45, boxstyle="round,pad=0.05,rounding_size=0.16",
+                                      facecolor=bg, edgecolor=fg, lw=1.6))
+        ax_l.add_patch(FancyBboxPatch((0.65, y + 0.35), 1.65, 0.75, boxstyle="round,pad=0.03,rounding_size=0.12",
+                                      facecolor=fg, edgecolor="none"))
+        ax_l.text(1.475, y + 0.725, f"ID {task['id']} / Lv {task['level']}",
+                  color="#FFFFFF", fontsize=8.1, fontweight="bold", ha="center", va="center")
+        ax_l.text(2.6, y + 0.96, task["name"], color=fg, fontsize=9.4, fontweight="bold", va="center")
+        ax_l.text(2.6, y + 0.44, task["role"], color="#263238", fontsize=7.6, va="center")
+
+    ax_l.text(
+        5.0, 0.72,
+        "起動順の妙: TaskTerminal は InitializeMouse() より先に生成されるが、\nMain (Lv 3) が先に完了して Sleep() するまで Lv 1 の TaskTerminal は実行されない。",
+        ha="center", va="center", fontsize=7.3, color="#1A237E", fontweight="bold",
+        bbox=dict(facecolor="#FFF8E1", edgecolor="#F57C00", boxstyle="round,pad=0.35", lw=1.0),
+    )
+
+    # ---- Right: Sequence Diagram (9cc6ac4 Bug vs 4724bbc Fix + T2 Double Wakeup) ----
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_facecolor("#FFFFFF")
+    ax_r.set_xlim(0, 12.2)
+    ax_r.set_ylim(0, 10.0)
+    ax_r.axis("off")
+    ax_r.set_title(
+        "B. 0.5 秒カーソル点滅シーケンス（9cc6ac4 直接描画 vs 4724bbc kLayer 委譲）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Top box: 9cc6ac4 (race)
+    ax_r.add_patch(FancyBboxPatch((0.2, 7.15), 11.8, 2.35, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#FFEBEE", edgecolor="#C62828", lw=1.5))
+    ax_r.text(0.45, 9.15, "× コミット 9cc6ac4: TaskTerminal から直接 layer_manager->Draw()（競合リスク）",
+              color="#B71C1C", fontsize=8.4, fontweight="bold", va="center")
+    actors_top = [(1.8, "LAPIC Timer\n(0.5 s)"), (5.2, "Main (ID=1)\nLv 3"), (8.8, "TaskTerminal (ID=4)\nLv 1"), (11.1, "VRAM /\nback_buffer_")]
+    for ax_x, lbl in actors_top:
+        ax_r.text(ax_x, 8.50, lbl, ha="center", va="center", fontsize=6.9, fontweight="bold",
+                  bbox=dict(facecolor="#FFFFFF", edgecolor="#C62828", boxstyle="round,pad=0.22", lw=0.9))
+        ax_r.plot([ax_x, ax_x], [7.30, 8.15], color="#EF9A9A", lw=1.1, linestyle=":")
+    ax_r.annotate("", xy=(5.2, 7.95), xytext=(1.8, 7.95), arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.5))
+    ax_r.text(3.5, 8.08, "kTimerTimeout", fontsize=6.7, color="#B71C1C", ha="center", fontweight="bold")
+    ax_r.annotate("", xy=(8.8, 7.72), xytext=(5.2, 7.72), arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.5))
+    ax_r.text(7.0, 7.85, "SendMessage(4, *msg)", fontsize=6.7, color="#B71C1C", ha="center", fontweight="bold")
+    ax_r.annotate("", xy=(11.1, 7.46), xytext=(8.8, 7.46), arrowprops=dict(arrowstyle="->", color="#B71C1C", lw=1.8))
+    ax_r.text(9.95, 7.60, "直接 Draw()", fontsize=6.6, color="#B71C1C", ha="center", fontweight="bold")
+
+    # Bottom box: 4724bbc (delegated + T2 double wakeup)
+    ax_r.add_patch(FancyBboxPatch((0.2, 0.45), 11.8, 6.25, boxstyle="round,pad=0.05,rounding_size=0.14",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.5))
+    ax_r.text(0.45, 6.32, "○ コミット 4724bbc（osbook_day15c 最終状態）: kLayer(Draw) を Main へ委譲",
+              color="#1B5E20", fontsize=8.4, fontweight="bold", va="center")
+
+    for ax_x, lbl in actors_top:
+        ax_r.text(ax_x, 5.62, lbl, ha="center", va="center", fontsize=6.9, fontweight="bold",
+                  bbox=dict(facecolor="#FFFFFF", edgecolor="#2E7D32", boxstyle="round,pad=0.22", lw=0.9))
+        ax_r.plot([ax_x, ax_x], [0.78, 5.22], color="#81C784", lw=1.1, linestyle=":")
+
+    steps = [
+        (4.92, 1.8, 5.2, "#1565C0", "① kTimerTimeout (value=1, +50 ticks)", 0),
+        (4.28, 5.2, 8.8, "#2E7D32", "② SendMessage(task_terminal_id, *msg) [起床 #1]", 0),
+        (3.60, 8.8, 8.8, "#EF6C00", "③ BlinkCursor()（105 px 反転・IF=0 のまま実行 T1）", 1),
+        (2.85, 8.8, 5.2, "#2E7D32", "④ SendMessage(1, kLayer{Draw, layer_id, src=4})", 0),
+        (2.15, 5.2, 11.1, "#1B5E20", "⑤ ProcessLayerMessage() → 単一スレッド描画（競合 0）", 0),
+        (1.48, 5.2, 8.8, "#C62828", "⑥ Main が常に kLayerFinish を返信 [起床 #2 / T2]", 0),
+        (0.95, 8.8, 8.8, "#C62828", "⑦ default: で破棄 → sti なしでループ先頭へ (IF=0 リーク T1)", 1),
+    ]
+    for y, x0, x1, col, txt, is_self in steps:
+        if is_self:
+            ax_r.add_patch(FancyBboxPatch((x0 - 2.35, y - 0.22), 4.70, 0.44, boxstyle="round,pad=0.03,rounding_size=0.08",
+                                          facecolor="#FFF8E1" if col == "#EF6C00" else "#FFEBEE", edgecolor=col, lw=1.2))
+            ax_r.text(x0, y, txt, color=col, fontsize=6.8, fontweight="bold", ha="center", va="center")
+        else:
+            ax_r.annotate("", xy=(x1, y), xytext=(x0, y), arrowprops=dict(arrowstyle="->", color=col, lw=1.6))
+            ax_r.text((x0 + x1) / 2, y + 0.16, txt, color=col, fontsize=6.8, fontweight="bold", ha="center", va="bottom")
+
+    fig.suptitle(
+        "図 15.8  osbook_day15c: 4 タスク優先度階層とカーソル点滅メッセージシーケンス",
+        fontsize=13.2, fontweight="bold", y=0.97, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.04, right=0.98, top=0.88, bottom=0.06)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch15_09_day15c_if0_leak_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 15.9: T1 IF=0 leak timeline, commit diff chart, and T1-T6 pitfalls matrix."""
+    _configure_ch15_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[1.0, 1.18], width_ratios=[1.15, 0.95], hspace=0.34, wspace=0.18)
+
+    # ---- Top-Left: T1/T2 Simulation Comparison (10 blink ticks) ----
+    ax_tl = fig.add_subplot(gs[0, 0])
+    ax_tl.set_facecolor("#FFFFFF")
+    r_9cc = TerminalWindowSimulator.simulate_blinks(10, delegate_draw_4724bbc=False, fix_missing_sti=False)
+    r_472 = TerminalWindowSimulator.simulate_blinks(10, delegate_draw_4724bbc=True, fix_missing_sti=False)
+    r_fix = TerminalWindowSimulator.simulate_blinks(10, delegate_draw_4724bbc=True, fix_missing_sti=True)
+
+    metrics = ["TaskTerminal\n起床回数", "IF=0 状態での\nBlinkCursor 描画", "IF=0 状態での\nループ先頭復帰", "無視された\nkLayerFinish"]
+    v_9cc = [r_9cc["terminal_wakeups"], r_9cc["if0_blink_draws"], r_9cc["if0_loop_leaks"], r_9cc["ignored_finish_msgs"]]
+    v_472 = [r_472["terminal_wakeups"], r_472["if0_blink_draws"], r_472["if0_loop_leaks"], r_472["ignored_finish_msgs"]]
+    v_fix = [r_fix["terminal_wakeups"], r_fix["if0_blink_draws"], r_fix["if0_loop_leaks"], r_fix["ignored_finish_msgs"]]
+
+    x = np.arange(len(metrics))
+    w = 0.25
+    b1 = ax_tl.bar(x - w, v_9cc, width=w, color="#EF6C00", edgecolor="#263238", lw=0.8, label="9cc6ac4 (直接 Draw)")
+    b2 = ax_tl.bar(x, v_472, width=w, color="#C62828", edgecolor="#263238", lw=0.8, label="4724bbc (day15c 実コード)")
+    b3 = ax_tl.bar(x + w, v_fix, width=w, color="#2E7D32", edgecolor="#263238", lw=0.8, label="修正版 (if (!msg) 後 sti)")
+
+    for bars in (b1, b2, b3):
+        for bar in bars:
+            h = int(bar.get_height())
+            ax_tl.text(bar.get_x() + bar.get_width() / 2, h + 0.45, str(h),
+                       ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#263238")
+
+    ax_tl.set_xticks(x)
+    ax_tl.set_xticklabels(metrics, fontsize=8.0, fontweight="bold")
+    ax_tl.set_ylim(0, 25)
+    ax_tl.set_ylabel("回数（10 回点滅 / 5.0 秒間）", fontsize=8.6, fontweight="bold")
+    ax_tl.grid(axis="y", alpha=0.25)
+    ax_tl.legend(loc="upper right", fontsize=7.5, frameon=True, facecolor="#FAFAFA", edgecolor="#90A4AE")
+    ax_tl.set_title(
+        "A. 10 回点滅時の起床回数と IF=0 リーク発生数（T1 / T2 実証）",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # ---- Top-Right: Commit Evolution (osbook_day15b -> osbook_day15c) ----
+    ax_tr = fig.add_subplot(gs[0, 1])
+    ax_tr.set_facecolor("#FFFFFF")
+    commits = Day15cDiffCatalog.COMMITS
+    c_labels = [f"{c['hash']}\n({c['date']})" for c in commits]
+    adds = [int(c["add"]) for c in commits]
+    dels = [-int(c["del"]) for c in commits]
+    yc = np.arange(len(c_labels))[::-1]
+    ax_tr.barh(yc, adds, height=0.52, color="#2E7D32", edgecolor="#263238", lw=0.8, label="追加 (+行)")
+    ax_tr.barh(yc, dels, height=0.52, color="#C62828", edgecolor="#263238", lw=0.8, label="削除 (-行)")
+    ax_tr.axvline(0, color="#263238", lw=1.0)
+    for y_val, a, d in zip(yc, adds, dels):
+        if a > 0:
+            ax_tr.text(a + 3, y_val, f"+{a}", va="center", ha="left", fontsize=7.8, fontweight="bold", color="#1B5E20")
+        if d < 0:
+            ax_tr.text(d - 3, y_val, f"{d}", va="center", ha="right", fontsize=7.8, fontweight="bold", color="#B71C1C")
+    ax_tr.set_yticks(yc)
+    ax_tr.set_yticklabels(c_labels, fontsize=7.8, fontweight="bold")
+    ax_tr.set_xlim(-55, 185)
+    ax_tr.set_xlabel("差分行数（raw 合計: 9 ファイル +158 / -42）", fontsize=8.4, fontweight="bold")
+    ax_tr.grid(axis="x", alpha=0.25)
+    ax_tr.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="#FAFAFA", edgecolor="#90A4AE")
+    ax_tr.set_title(
+        "B. osbook_day15b → osbook_day15c コミット別差分",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # ---- Bottom: 6 Pitfalls Audit Matrix (T1..T6) ----
+    ax_b = fig.add_subplot(gs[1, :])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 16)
+    ax_b.set_ylim(0, 6.8)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "C. osbook_day15c における 6 大落とし穴監査マトリクス（T1〜T6）",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    sev_style = {
+        "高": ("#FFEBEE", "#C62828"),
+        "中": ("#FFF8E1", "#EF6C00"),
+        "低": ("#E3F2FD", "#1565C0"),
+    }
+    for idx, pf in enumerate(Day15cDiffCatalog.audit_pitfalls()):
+        col = idx % 2
+        row = idx // 2
+        xp = 0.25 + col * 7.88
+        yp = 4.45 - row * 2.05
+        bg, fg = sev_style[pf["severity"]]
+        ax_b.add_patch(FancyBboxPatch((xp, yp), 7.55, 1.72, boxstyle="round,pad=0.04,rounding_size=0.14",
+                                      facecolor=bg, edgecolor=fg, lw=1.3))
+        ax_b.add_patch(FancyBboxPatch((xp + 0.16, yp + 0.92), 0.72, 0.56, boxstyle="round,pad=0.02,rounding_size=0.10",
+                                      facecolor=fg, edgecolor="none"))
+        ax_b.text(xp + 0.52, yp + 1.20, pf["id"], ha="center", va="center", fontsize=8.4, fontweight="bold", color="#FFFFFF")
+        ax_b.text(xp + 1.06, yp + 1.22, f"[{pf['severity']}] {pf['title']}  ({pf['file']})",
+                  ha="left", va="center", fontsize=7.9, fontweight="bold", color="#263238")
+        ax_b.text(xp + 0.22, yp + 0.62, pf["detail"], ha="left", va="center", fontsize=6.9, color="#37474F")
+        ax_b.text(xp + 0.22, yp + 0.24, f"対策: {pf['fix']}", ha="left", va="center", fontsize=6.9, fontweight="bold", color=fg)
+
+    fig.suptitle(
+        "図 15.9  osbook_day15c: IF=0 割り込みリーク実証・コミット差分・6 大落とし穴監査",
+        fontsize=13.4, fontweight="bold", y=0.98, color="#1A237E",
+    )
+    plt.subplots_adjust(left=0.05, right=0.97, top=0.90, bottom=0.04)
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
