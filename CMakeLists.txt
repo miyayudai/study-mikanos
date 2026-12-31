@@ -397,6 +397,9 @@ add_test(NAME test_ch16_os_chapter16_exercises COMMAND ch16_os_chapter16_exercis
 add_executable(ch17_fat_intro src/ch17/os_chapter17_fat_intro.cpp)
 add_test(NAME test_ch17_fat_intro COMMAND ch17_fat_intro)
 
+add_executable(ch17_fat_bpb src/ch17/os_chapter17_fat_bpb.cpp)
+add_test(NAME test_ch17_fat_bpb COMMAND ch17_fat_bpb)
+
 
 
 

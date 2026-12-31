@@ -70932,3 +70932,751 @@ def generate_ch17_03_fat_table_chain_and_variants_comparison(output_path: Path |
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 17.2: BIOS Parameter Block (BPB)
+# =============================================================================
+
+
+class FatBpbCatalog:
+    """Reference field map (MikanOS kernel/fat.hpp) and pitfalls B1-B6 for BPB."""
+
+    # Exact 27 fields of MikanOS `fat::BPB` (total 90 bytes, __attribute__((packed)))
+    FIELDS: ClassVar[List[Dict[str, Any]]] = [
+        {"offset": 0x00, "size": 3, "type": "uint8_t[3]", "align": 1, "name": "jump_boot", "region": "common", "demo": "EB 58 90", "desc": "ブートコードへのジャンプ命令"},
+        {"offset": 0x03, "size": 8, "type": "char[8]", "align": 1, "name": "oem_name", "region": "common", "demo": "'mkfs.fat'", "desc": "フォーマットツール識別名"},
+        {"offset": 0x0B, "size": 2, "type": "uint16_t", "align": 2, "name": "bytes_per_sector", "region": "common", "demo": "512", "desc": "1セクタのバイト数 (非整列!)"},
+        {"offset": 0x0D, "size": 1, "type": "uint8_t", "align": 1, "name": "sectors_per_cluster", "region": "common", "demo": "2", "desc": "1クラスタのセクタ数 (2のべき乗)"},
+        {"offset": 0x0E, "size": 2, "type": "uint16_t", "align": 2, "name": "reserved_sector_count", "region": "common", "demo": "32", "desc": "予約領域のセクタ数 (FAT1開始LBA)"},
+        {"offset": 0x10, "size": 1, "type": "uint8_t", "align": 1, "name": "num_fats", "region": "common", "demo": "2", "desc": "FATテーブルの多重化数"},
+        {"offset": 0x11, "size": 2, "type": "uint16_t", "align": 2, "name": "root_entry_count", "region": "common", "demo": "0", "desc": "固定ルートエントリ数 (FAT32は0, 非整列!)"},
+        {"offset": 0x13, "size": 2, "type": "uint16_t", "align": 2, "name": "total_sectors_16", "region": "common", "demo": "0", "desc": "16bit総セクタ数 (FAT32は0, 非整列!)"},
+        {"offset": 0x15, "size": 1, "type": "uint8_t", "align": 1, "name": "media", "region": "common", "demo": "0xF8", "desc": "メディア種別 (固定ディスク=0xF8)"},
+        {"offset": 0x16, "size": 2, "type": "uint16_t", "align": 2, "name": "fat_size_16", "region": "common", "demo": "0", "desc": "16bit FATセクタ数 (FAT32は0)"},
+        {"offset": 0x18, "size": 2, "type": "uint16_t", "align": 2, "name": "sectors_per_track", "region": "common", "demo": "32", "desc": "CHS用トラック当たりセクタ数"},
+        {"offset": 0x1A, "size": 2, "type": "uint16_t", "align": 2, "name": "num_heads", "region": "common", "demo": "16", "desc": "CHS用ヘッド数"},
+        {"offset": 0x1C, "size": 4, "type": "uint32_t", "align": 4, "name": "hidden_sectors", "region": "common", "demo": "0", "desc": "パーティション前の隠しセクタ数"},
+        {"offset": 0x20, "size": 4, "type": "uint32_t", "align": 4, "name": "total_sectors_32", "region": "common", "demo": "409,600", "desc": "32bit総セクタ数 (200 MiB)"},
+        {"offset": 0x24, "size": 4, "type": "uint32_t", "align": 4, "name": "fat_size_32", "region": "fat32", "demo": "1,588", "desc": "FATテーブル1個分のセクタ数"},
+        {"offset": 0x28, "size": 2, "type": "uint16_t", "align": 2, "name": "ext_flags", "region": "fat32", "demo": "0x0000", "desc": "FATミラーリング制御 (Bit7)"},
+        {"offset": 0x2A, "size": 2, "type": "uint16_t", "align": 2, "name": "fs_version", "region": "fat32", "demo": "0.0", "desc": "FAT32バージョン番号"},
+        {"offset": 0x2C, "size": 4, "type": "uint32_t", "align": 4, "name": "root_cluster", "region": "fat32", "demo": "2", "desc": "ルートディレクトリ開始クラスタ"},
+        {"offset": 0x30, "size": 2, "type": "uint16_t", "align": 2, "name": "fs_info", "region": "fat32", "demo": "1", "desc": "FSInfoセクタ番号"},
+        {"offset": 0x32, "size": 2, "type": "uint16_t", "align": 2, "name": "backup_boot_sector", "region": "fat32", "demo": "6", "desc": "バックアップブートセクタ番号"},
+        {"offset": 0x34, "size": 12, "type": "uint8_t[12]", "align": 1, "name": "reserved", "region": "fat32", "demo": "0x00×12", "desc": "将来拡張用予約領域"},
+        {"offset": 0x40, "size": 1, "type": "uint8_t", "align": 1, "name": "drive_number", "region": "fat32", "demo": "0x80", "desc": "BIOSドライブ番号 (HDD=0x80)"},
+        {"offset": 0x41, "size": 1, "type": "uint8_t", "align": 1, "name": "reserved1", "region": "fat32", "demo": "0x00", "desc": "Windows NT用予約 (0)"},
+        {"offset": 0x42, "size": 1, "type": "uint8_t", "align": 1, "name": "boot_signature", "region": "fat32", "demo": "0x29", "desc": "拡張ブート署名 (0x29固定)"},
+        {"offset": 0x43, "size": 4, "type": "uint32_t", "align": 4, "name": "volume_id", "region": "fat32", "demo": "0x2323EDB3", "desc": "ボリュームシリアル番号 (非整列!)"},
+        {"offset": 0x47, "size": 11, "type": "char[11]", "align": 1, "name": "volume_label", "region": "fat32", "demo": "'MIKAN OS   '", "desc": "ボリュームラベル (空白埋め)"},
+        {"offset": 0x52, "size": 8, "type": "char[8]", "align": 1, "name": "fs_type", "region": "fat32", "demo": "'FAT32   '", "desc": "参考文字列 (判定には不使用)"},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        """Return the 6 canonical pitfalls (B1-B6) when parsing FAT BPB."""
+        return [
+            {
+                "id": "B1",
+                "title": "__attribute__((packed)) 欠落",
+                "detail": "パディング 6 B が自動挿入され sizeof(BPB)=96 B へ膨張、bytes_per_sector が 11→12 へずれる。",
+                "mitigation": "__attribute__((packed)) と static_assert(sizeof/offsetof) を必ず付与する。",
+            },
+            {
+                "id": "B2",
+                "title": "リトルエンディアンの誤解釈",
+                "detail": "0x00 0x02 を 0x0002 (2 B) や、0x55 0xAA を 0x55AA と逆に解釈してしまう。",
+                "mitigation": "x86-64/FAT は小端序 (Little-Endian)。明示的な ReadLe16/ReadLe32 を使う。",
+            },
+            {
+                "id": "B3",
+                "title": "FAT12/16 と FAT32 のオフセット 0x24 混同",
+                "detail": "0x24 以降が別構造 (EBPB) なのに共通扱いし fat_size_32 や root_cluster を誤読する。",
+                "mitigation": "root_entry_count / fat_size_16 / total_sectors_16 == 0 とクラスタ数で分岐する。",
+            },
+            {
+                "id": "B4",
+                "title": "非整列フィールドの直接逆参照 (UB)",
+                "detail": "offset 11, 17, 19, 67 は自然境界に乗らず UBSan や厳格アライメント CPU で異常になる。",
+                "mitigation": "生バイト配列から std::memcpy またはバイト単位シフトでデコードする。",
+            },
+            {
+                "id": "B5",
+                "title": "ゼロ除算・非 2 のべき乗・32-bit 溢れ",
+                "detail": "破損イメージで bytes_per_sector==0 や spc==3 を踏む、あるいは 4 GiB 超で乗算溢れする。",
+                "mitigation": "許容集合チェック後に uint64_t / uintptr_t で全オフセットを計算する。",
+            },
+            {
+                "id": "B6",
+                "title": "署名・FSInfo・ext_flags の検証漏れ",
+                "detail": "0x1FE の 0x55 0xAA 未確認や、ext_flags Bit 7 (ミラーリング停止) 見落としで誤読する。",
+                "mitigation": "0x55 0xAA / 0x29 / root_cluster>=2 を検証し ext_flags を考慮する。",
+            },
+        ]
+
+    @classmethod
+    def compute_unpacked_layout(cls) -> Dict[str, Any]:
+        """Compute exact C/C++ natural-alignment offsets for unpacked BPB (System V AMD64)."""
+        cur = 0
+        max_align = 1
+        rows: List[Dict[str, Any]] = []
+        paddings: List[Dict[str, int]] = []
+        for f in cls.FIELDS:
+            a = int(f["align"])
+            max_align = max(max_align, a)
+            pad = (a - (cur % a)) % a
+            if pad:
+                paddings.append({"before": f["name"], "at": cur, "bytes": pad})
+                cur += pad
+            rows.append({
+                "name": f["name"],
+                "packed_offset": f["offset"],
+                "unpacked_offset": cur,
+                "drift": cur - int(f["offset"]),
+                "size": f["size"],
+                "align": a,
+            })
+            cur += int(f["size"])
+        tail_pad = (max_align - (cur % max_align)) % max_align
+        total_size = cur + tail_pad
+        return {
+            "packed_size": 90,
+            "unpacked_size": total_size,
+            "max_align": max_align,
+            "tail_padding": tail_pad,
+            "paddings": paddings,
+            "rows": rows,
+        }
+
+
+class FatBpbParser:
+    """Parser, validator, and region-offset calculator for FAT12/16/32 BPB sectors."""
+
+    BPB_STRUCT_FMT: ClassVar[str] = "<3s8sHBHBHHBHHHIIIHHIHH12sBBBI11s8s"
+
+    # Exact first 90 bytes generated by:
+    #   mkfs.fat -n 'MIKAN OS' -s 2 -f 2 -R 32 -F 32 -i 2323edb3 disk_200m.img
+    MIKANOS_DEMO_BPB90_HEX: ClassVar[str] = (
+        "eb58906d6b66732e6661740002022000"
+        "0200000000f800002000100000000000"
+        "00400600340600000000000002000000"
+        "01000600000000000000000000000000"
+        "800029b3ed23234d494b414e204f5320"
+        "20204641543332202020"
+    )
+
+    @classmethod
+    def build_mikanos_demo_boot_sector(cls) -> bytes:
+        """Return exact 512-byte boot sector matching MikanOS make_image.sh (200 MiB)."""
+        header = bytes.fromhex(cls.MIKANOS_DEMO_BPB90_HEX)
+        assert len(header) == 90
+        return header + bytes(510 - 90) + b"\x55\xaa"
+
+    @classmethod
+    def parse_sector(cls, sector: bytes) -> Dict[str, Any]:
+        """Unpack 90-byte BPB + 2-byte trailer signature (0x1FE..0x1FF)."""
+        import struct
+
+        if len(sector) < 512:
+            raise ValueError(f"Boot sector must be >= 512 bytes, got {len(sector)}")
+        vals = struct.unpack(cls.BPB_STRUCT_FMT, sector[:90])
+        names = [f["name"] for f in FatBpbCatalog.FIELDS]
+        d: Dict[str, Any] = dict(zip(names, vals))
+        d["boot_sector_signature"] = struct.unpack_from("<H", sector, 0x1FE)[0]
+        d["boot_sector_sig_bytes"] = sector[0x1FE:0x200]
+        return d
+
+    @classmethod
+    def compute_region_map(cls, sector: bytes) -> Dict[str, Any]:
+        """Compute exact sector and byte ranges for Reserved/FAT1/FAT2/RootDir/Data."""
+        b = cls.parse_sector(sector)
+        bps = b["bytes_per_sector"]
+        spc = b["sectors_per_cluster"]
+        rsv = b["reserved_sector_count"]
+        nf = b["num_fats"]
+        root_entries = b["root_entry_count"]
+        fsz = b["fat_size_16"] if b["fat_size_16"] != 0 else b["fat_size_32"]
+        tot = b["total_sectors_16"] if b["total_sectors_16"] != 0 else b["total_sectors_32"]
+
+        if bps == 0 or spc == 0:
+            raise ValueError("bytes_per_sector and sectors_per_cluster must be non-zero")
+
+        root_dir_sectors = (root_entries * 32 + (bps - 1)) // bps
+        fat1_start = rsv
+        fat2_start = rsv + fsz if nf >= 2 else None
+        root_dir_start = rsv + nf * fsz
+        first_data = root_dir_start + root_dir_sectors
+        data_sectors = max(0, tot - first_data)
+        count_of_clusters = data_sectors // spc
+        fat_type = FatBasicsSimulator.classify_fat_type(count_of_clusters)
+
+        return {
+            "bytes_per_sector": bps,
+            "sectors_per_cluster": spc,
+            "bytes_per_cluster": bps * spc,
+            "total_sectors": tot,
+            "total_bytes": tot * bps,
+            "reserved_start": 0,
+            "reserved_sectors": rsv,
+            "reserved_bytes": rsv * bps,
+            "num_fats": nf,
+            "fat_size_sectors": fsz,
+            "fat_size_bytes": fsz * bps,
+            "fat1_start_sector": fat1_start,
+            "fat1_byte_offset": fat1_start * bps,
+            "fat2_start_sector": fat2_start,
+            "fat2_byte_offset": fat2_start * bps if fat2_start is not None else None,
+            "root_dir_start_sector": root_dir_start,
+            "root_dir_sectors": root_dir_sectors,
+            "root_dir_byte_offset": root_dir_start * bps,
+            "first_data_sector": first_data,
+            "first_data_byte_offset": first_data * bps,
+            "data_sectors": data_sectors,
+            "count_of_clusters": count_of_clusters,
+            "fat_type": fat_type,
+            "root_cluster": b["root_cluster"] if fat_type == "FAT32" else None,
+            "fs_info": b["fs_info"] if fat_type == "FAT32" else None,
+            "backup_boot_sector": b["backup_boot_sector"] if fat_type == "FAT32" else None,
+            "ext_flags": b["ext_flags"] if fat_type == "FAT32" else None,
+        }
+
+    @classmethod
+    def cluster_to_sector(cls, region: Dict[str, Any], cluster: int) -> int:
+        if cluster < 2:
+            raise ValueError("FAT cluster number must be >= 2")
+        return int(region["first_data_sector"]) + (cluster - 2) * int(region["sectors_per_cluster"])
+
+    @classmethod
+    def cluster_to_byte_offset(cls, region: Dict[str, Any], cluster: int) -> int:
+        return cls.cluster_to_sector(region, cluster) * int(region["bytes_per_sector"])
+
+    @classmethod
+    def fat_entry_location(cls, region: Dict[str, Any], cluster: int, fat_index: int = 0) -> Dict[str, int]:
+        if region["fat_type"] != "FAT32":
+            raise ValueError("fat_entry_location helper is for FAT32")
+        fat_base_byte = (int(region["fat1_start_sector"]) + fat_index * int(region["fat_size_sectors"])) * int(region["bytes_per_sector"])
+        byte_offset = fat_base_byte + cluster * 4
+        bps = int(region["bytes_per_sector"])
+        return {
+            "byte_offset": byte_offset,
+            "sector": byte_offset // bps,
+            "offset_in_sector": byte_offset % bps,
+        }
+
+    @classmethod
+    def validate_fat32(cls, sector: bytes) -> Dict[str, Any]:
+        """Validate FAT32 BPB invariants (Microsoft fatgen103)."""
+        errors: List[str] = []
+        b = cls.parse_sector(sector)
+        bps = b["bytes_per_sector"]
+        spc = b["sectors_per_cluster"]
+
+        if bps not in (512, 1024, 2048, 4096):
+            errors.append(f"invalid bytes_per_sector: {bps}")
+        if spc == 0 or (spc & (spc - 1)) != 0 or spc > 128:
+            errors.append(f"invalid sectors_per_cluster: {spc}")
+        if b["reserved_sector_count"] == 0:
+            errors.append("reserved_sector_count must be >= 1")
+        if b["num_fats"] == 0:
+            errors.append("num_fats must be >= 1")
+        if b["root_entry_count"] != 0:
+            errors.append(f"FAT32 root_entry_count must be 0 (got {b['root_entry_count']})")
+        if b["total_sectors_16"] != 0 or b["total_sectors_32"] == 0:
+            errors.append("FAT32 requires total_sectors_16==0 and total_sectors_32>0")
+        if b["fat_size_16"] != 0 or b["fat_size_32"] == 0:
+            errors.append("FAT32 requires fat_size_16==0 and fat_size_32>0")
+        if b["root_cluster"] < 2:
+            errors.append(f"FAT32 root_cluster must be >= 2 (got {b['root_cluster']})")
+        if b["boot_signature"] != 0x29:
+            errors.append(f"extended boot_signature must be 0x29 (got 0x{b['boot_signature']:02x})")
+        if b["boot_sector_signature"] != 0xAA55:
+            errors.append(
+                f"boot sector signature at 0x1FE must be 0xAA55 LE (got 0x{b['boot_sector_signature']:04x})"
+            )
+
+        if not errors:
+            reg = cls.compute_region_map(sector)
+            if reg["fat_type"] != "FAT32":
+                errors.append(
+                    f"CountOfClusters={reg['count_of_clusters']} yields {reg['fat_type']} (< 65525)"
+                )
+
+        return {"ok": len(errors) == 0, "errors": errors}
+
+
+def generate_ch17_04_bpb_memory_map_and_packed_diff(output_path: Path) -> Path:
+    """Fig 17.4: 90-byte BPB layout (Common + FAT32 EBPB) and packed vs unpacked drift."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.22, 0.92], wspace=0.14)
+
+    # ---- Panel A: Exact 90-byte BPB field table ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. MikanOS fat::BPB (90 B, __attribute__((packed))) フィールド配置",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    col_labels = ["Offset", "Size", "フィールド名", "型", "MikanOS 例"]
+    rows = []
+    region_flags = []
+    unaligned_names = {"bytes_per_sector", "root_entry_count", "total_sectors_16", "volume_id"}
+    for f in FatBpbCatalog.FIELDS:
+        rows.append([
+            f"0x{f['offset']:02X} ({f['offset']})",
+            f"{f['size']} B",
+            f["name"] + (" *" if f["name"] in unaligned_names else ""),
+            f["type"],
+            f["demo"],
+        ])
+        region_flags.append((f["region"], f["name"] in unaligned_names))
+
+    tbl = ax_a.table(
+        cellText=rows,
+        colLabels=col_labels,
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.16, 0.09, 0.34, 0.18, 0.23],
+        bbox=[0.0, 0.06, 1.0, 0.92],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.8)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        else:
+            reg, is_unaligned = region_flags[r - 1]
+            if is_unaligned and c in (0, 2):
+                cell.set_facecolor("#FFEBEE")
+                cell.set_text_props(color="#B71C1C", fontweight="bold")
+            elif reg == "common":
+                cell.set_facecolor("#E3F2FD" if r % 2 == 1 else "#EDF5FD")
+                cell.set_text_props(color="#0D47A1" if c == 2 else "#263238")
+            else:
+                cell.set_facecolor("#FFF3E0" if r % 2 == 1 else "#FFF8EE")
+                cell.set_text_props(color="#E65100" if c == 2 else "#263238")
+        cell.set_edgecolor("#CFD8DC")
+
+    ax_a.text(
+        0.5, 0.015,
+        "青: 共通 BPB (0x00–0x23, 36 B)   |   橙: FAT32 拡張 BPB (0x24–0x59, 54 B)   |   * 赤: 自然アライメント非整列 (B4)",
+        ha="center", va="center", fontsize=7.2, color="#37474F", fontweight="bold",
+        transform=ax_a.transAxes,
+    )
+
+    # ---- Panel B: packed vs unpacked offset drift chart ----
+    gs_b = gs[0, 1].subgridspec(2, 1, height_ratios=[1.25, 0.85], hspace=0.34)
+    ax_b1 = fig.add_subplot(gs_b[0, 0])
+
+    unpacked = FatBpbCatalog.compute_unpacked_layout()
+    names = [r["name"] for r in unpacked["rows"]]
+    drifts = [r["drift"] for r in unpacked["rows"]]
+    y_pos = np.arange(len(names))[::-1]
+
+    # Plot offset drift bar for key fields (every field, compact)
+    colors = ["#C62828" if d >= 4 else ("#EF6C00" if d > 0 else "#2E7D32") for d in drifts]
+    ax_b1.barh(y_pos, drifts, color=colors, height=0.72, alpha=0.90)
+    ax_b1.set_yticks(y_pos)
+    ax_b1.set_yticklabels(names, fontsize=6.0)
+    ax_b1.set_xlabel("packed に対するオフセットずれ (bytes)", fontsize=8.4)
+    ax_b1.set_xlim(0, 6.2)
+    ax_b1.set_xticks([0, 1, 2, 3, 4, 5, 6])
+    ax_b1.grid(axis="x", alpha=0.35)
+    ax_b1.set_title(
+        "B1. __attribute__((packed)) 欠落時のオフセットずれ (B1)",
+        fontsize=10.0, fontweight="bold", color="#1A237E", pad=6,
+    )
+    for y, d in zip(y_pos, drifts):
+        if d > 0:
+            ax_b1.text(d + 0.1, y, f"+{d}", va="center", ha="left", fontsize=5.6, color="#37474F", fontweight="bold")
+
+    # Summary box B2: exact padding insertion points
+    ax_b2 = fig.add_subplot(gs_b[1, 0])
+    ax_b2.set_xlim(0, 100)
+    ax_b2.set_ylim(0, 100)
+    ax_b2.axis("off")
+    ax_b2.set_title(
+        "B2. GCC x86-64 が自動挿入する 6 バイトのパディング内訳",
+        fontsize=9.8, fontweight="bold", color="#1A237E", pad=4,
+    )
+    ax_b2.add_patch(FancyBboxPatch((2, 6), 96, 88, boxstyle="round,pad=1.5",
+                                   facecolor="#F8FAFC", edgecolor="#90A4AE", lw=1.2))
+
+    # Visual strip comparing 90 B vs 96 B
+    ax_b2.add_patch(Rectangle((6, 70), 82, 13, facecolor="#C8E6C9", edgecolor="#2E7D32", lw=1.3))
+    ax_b2.text(47, 76.5, "packed BPB: 90 B (0x00–0x59) — ディスク上の実バイト列と完全一致",
+               ha="center", va="center", fontsize=7.1, fontweight="bold", color="#1B5E20")
+
+    ax_b2.add_patch(Rectangle((6, 51), 87.5, 13, facecolor="#FFCDD2", edgecolor="#C62828", lw=1.3))
+    ax_b2.text(49.7, 57.5, "unpacked BPB: 96 B (+6 B) — alignof=4, fat_size_32 は 36→40 へ破壊",
+               ha="center", va="center", fontsize=7.0, fontweight="bold", color="#B71C1C")
+
+    pad_lines = [
+        "1. bytes_per_sector 直前 (offset 11→12): +1 B    4. fat_size_16 直前 (offset 25→26): +1 B",
+        "2. reserved_sector_count 直前 (15→16): +1 B    5. volume_id 直前 (offset 71→72): +1 B",
+        "3. root_entry_count 直前 (19→20): +1 B         6. 末尾アライメント (95→96): +1 B",
+    ]
+    for i, line in enumerate(pad_lines):
+        ax_b2.text(6, 39 - i * 10.5, line, fontsize=6.7, color="#263238", va="center")
+    ax_b2.text(50, 11.5, "→ 対策: __attribute__((packed)) + static_assert(sizeof/offsetof) + memcpy デコード",
+               ha="center", va="center", fontsize=6.9, fontweight="bold", color="#0D47A1")
+
+    fig.suptitle(
+        "図 17.4: FAT32 BPB (90 B) メモリレイアウトと packed 欠落によるパディング崩壊",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_05_mikanos_boot_sector_hex_anatomy(output_path: Path) -> Path:
+    """Fig 17.5: Real mkfs.fat 200MiB MikanOS BPB hex dump, LE decode, and FAT12/16 vs 32."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sec = FatBpbParser.build_mikanos_demo_boot_sector()
+    # Color categories by offset (0..89)
+    byte_colors = ["#ECEFF1"] * 96
+    byte_edges = ["#CFD8DC"] * 96
+    palette = [
+        (0x00, 0x03, "#E0F2F1", "#00695C", "jump_boot"),
+        (0x03, 0x0B, "#E8EAF6", "#283593", "oem_name"),
+        (0x0B, 0x0D, "#FFCDD2", "#C62828", "bytes_per_sector"),
+        (0x0D, 0x0E, "#FFE0B2", "#E65100", "sectors_per_cluster"),
+        (0x0E, 0x10, "#C8E6C9", "#2E7D32", "reserved_sector_count"),
+        (0x10, 0x11, "#BBDEFB", "#1565C0", "num_fats"),
+        (0x11, 0x15, "#F5F5F5", "#9E9E9E", "root/tot16 (=0)"),
+        (0x15, 0x16, "#F3E5F5", "#6A1B9A", "media"),
+        (0x16, 0x18, "#F5F5F5", "#9E9E9E", "fat_size_16 (=0)"),
+        (0x18, 0x20, "#EFEBE9", "#4E342E", "CHS/hidden"),
+        (0x20, 0x24, "#B3E5FC", "#0277BD", "total_sectors_32"),
+        (0x24, 0x28, "#DCEDC8", "#558B2F", "fat_size_32"),
+        (0x28, 0x2C, "#FFF9C4", "#F9A825", "ext_flags/fs_ver"),
+        (0x2C, 0x30, "#FFCCBC", "#D84315", "root_cluster"),
+        (0x30, 0x34, "#D1C4E9", "#4527A0", "fs_info/backup"),
+        (0x34, 0x40, "#F5F5F5", "#BDBDBD", "reserved[12]"),
+        (0x40, 0x43, "#CFD8DC", "#37474F", "drv/rsv1/sig(0x29)"),
+        (0x43, 0x47, "#FCE4EC", "#AD1457", "volume_id"),
+        (0x47, 0x52, "#E1F5FE", "#0288D1", "volume_label"),
+        (0x52, 0x5A, "#E8F5E9", "#2E7D32", "fs_type"),
+    ]
+    for s, e, fc, ec, _ in palette:
+        for i in range(s, e):
+            byte_colors[i] = fc
+            byte_edges[i] = ec
+
+    fig = plt.figure(figsize=(15.2, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.18, 1.0], hspace=0.22)
+
+    # ---- Panel A: Color-coded 96-byte real hex dump + trailer 0x1FE..0x1FF ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. 実機 mkfs.fat -n 'MIKAN OS' -s 2 -f 2 -R 32 -F 32 (200 MiB) 先頭 96 バイト Hex ダンプ",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=10,
+    )
+
+    cell_w = 3.85
+    x0 = 9.0
+    row_h = 9.8
+    y_top = 82.0
+    # Column headers
+    ax_a.text(5.2, y_top + 6.5, "Offset", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#37474F")
+    for c in range(16):
+        cx = x0 + c * cell_w + (1.4 if c >= 8 else 0.0) + cell_w / 2
+        ax_a.text(cx, y_top + 6.5, f"{c:02X}", ha="center", va="center", fontsize=7.1, fontweight="bold",
+                  family="monospace", color="#546E7A")
+    ax_a.text(85.2, y_top + 6.5, "ASCII", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#37474F")
+
+    for r in range(6):
+        y = y_top - (r + 1) * (row_h + 1.0)
+        ax_a.text(5.2, y + row_h / 2, f"0x{r * 16:02X}", ha="center", va="center",
+                  fontsize=7.6, fontweight="bold", family="monospace", color="#1A237E")
+        ascii_chars = []
+        for c in range(16):
+            idx = r * 16 + c
+            val = sec[idx] if idx < 90 else 0
+            cx = x0 + c * cell_w + (1.4 if c >= 8 else 0.0)
+            ax_a.add_patch(Rectangle((cx, y), cell_w - 0.15, row_h,
+                                     facecolor=byte_colors[idx], edgecolor=byte_edges[idx], lw=0.85))
+            txt = f"{val:02x}" if idx < 90 else ".."
+            ax_a.text(cx + (cell_w - 0.15) / 2, y + row_h / 2, txt, ha="center", va="center",
+                      fontsize=7.1, family="monospace",
+                      color="#212121" if idx < 90 else "#9E9E9E",
+                      fontweight="bold" if idx in (0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2C) else "normal")
+            ascii_chars.append(chr(val) if (idx < 90 and 32 <= val < 127) else ".")
+        ax_a.add_patch(Rectangle((73.8, y), 23.0, row_h, facecolor="#FAFAFA", edgecolor="#CFD8DC", lw=0.8))
+        ax_a.text(75.0, y + row_h / 2, "".join(ascii_chars), ha="left", va="center",
+                  fontsize=7.5, family="monospace", color="#37474F")
+
+    # Legend strip + Boot sector signature 0x1FE..0x1FF
+    legend_items = [
+        ("#FFCDD2", "#C62828", "0B: bps=512"),
+        ("#FFE0B2", "#E65100", "0D: spc=2"),
+        ("#C8E6C9", "#2E7D32", "0E: rsv=32"),
+        ("#B3E5FC", "#0277BD", "20: tot32=409,600"),
+        ("#DCEDC8", "#558B2F", "24: fat32=1,588"),
+        ("#FFCCBC", "#D84315", "2C: root=2"),
+        ("#D1C4E9", "#4527A0", "30: fsinfo=1/bk=6"),
+        ("#E1F5FE", "#0288D1", "47: 'MIKAN OS   '"),
+    ]
+    lx = 2.0
+    for fc, ec, lbl in legend_items:
+        ax_a.add_patch(Rectangle((lx, 5.2), 1.9, 6.2, facecolor=fc, edgecolor=ec, lw=1.0))
+        ax_a.text(lx + 2.4, 8.3, lbl, ha="left", va="center", fontsize=6.4, color="#263238", fontweight="bold")
+        lx += 11.4 if len(lbl) < 16 else 13.0
+
+    # Mini trailer bar showing offset 0x1FE..0x1FF
+    ax_a.add_patch(FancyBboxPatch((2.0, 91.2), 96.0, 7.6, boxstyle="round,pad=0.3",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.0))
+    ax_a.text(50, 95.0,
+              "セクタ末尾 0x1FE–0x1FF (510–511 B):  55 AA  (Little-Endian uint16_t = 0xAA55)  —  ブートセクタ有効署名（落とし穴 B2 / B6）",
+              ha="center", va="center", fontsize=7.6, fontweight="bold", color="#1B5E20")
+
+    # ---- Panel B: Little-Endian decoding (left) + FAT12/16 vs FAT32 0x24 branch (right) ----
+    gs_b = gs[1, 0].subgridspec(1, 2, width_ratios=[1.05, 1.0], wspace=0.14)
+
+    ax_b1 = fig.add_subplot(gs_b[0, 0])
+    ax_b1.axis("off")
+    ax_b1.set_title("B1. リトルエンディアン (LE) 多バイト復元の具体例 (B2)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=5)
+    le_rows = [
+        ["bytes_per_sector", "0x0B–0x0C", "00 02", "0x0200", "512 B"],
+        ["reserved_sector_count", "0x0E–0x0F", "20 00", "0x0020", "32 sectors"],
+        ["total_sectors_32", "0x20–0x23", "00 40 06 00", "0x00064000", "409,600 sectors"],
+        ["fat_size_32", "0x24–0x27", "34 06 00 00", "0x00000634", "1,588 sectors"],
+        ["root_cluster", "0x2C–0x2F", "02 00 00 00", "0x00000002", "cluster #2"],
+        ["volume_id", "0x43–0x46", "b3 ed 23 23", "0x2323EDB3", "serial ID"],
+        ["trailer signature", "0x1FE–0x1FF", "55 AA", "0xAA55", "valid boot sec"],
+    ]
+    tbl_le = ax_b1.table(
+        cellText=le_rows,
+        colLabels=["フィールド", "Offset", "ディスク上の並び", "LE 値 (Hex)", "10進 / 意味"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.27, 0.16, 0.19, 0.18, 0.20],
+        bbox=[0.0, 0.06, 1.0, 0.88],
+    )
+    tbl_le.auto_set_font_size(False)
+    tbl_le.set_fontsize(7.0)
+    for (r, c), cell in tbl_le.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 2:
+            cell.set_facecolor("#FFF3E0")
+            cell.set_text_props(color="#E65100", fontweight="bold")
+        elif c == 3:
+            cell.set_facecolor("#E3F2FD")
+            cell.set_text_props(color="#0D47A1", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 == 0 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+    ax_b1.text(0.5, 0.01, "LSB が低アドレス、MSB が高アドレス。誤って BE で読むと 0x0002 = 2 B になり即破綻。",
+               ha="center", va="center", fontsize=6.9, color="#455A64", transform=ax_b1.transAxes)
+
+    ax_b2 = fig.add_subplot(gs_b[0, 1])
+    ax_b2.set_xlim(0, 100)
+    ax_b2.set_ylim(0, 100)
+    ax_b2.axis("off")
+    ax_b2.set_title("B2. Offset 0x24 (36 B) 以降の FAT12/16 vs FAT32 分岐 (B3)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=5)
+
+    # Common top block
+    ax_b2.add_patch(FancyBboxPatch((4, 69), 92, 24, boxstyle="round,pad=1.0",
+                                   facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.3))
+    ax_b2.text(50, 81, "共通 BPB: 0x00–0x23 (36 B)\njump_boot / oem_name / bytes_per_sector / sectors_per_cluster /\nreserved / num_fats / root_entry_count / total_sectors / fat_size_16",
+               ha="center", va="center", fontsize=7.0, fontweight="bold", color="#0D47A1")
+
+    # Arrows
+    ax_b2.annotate("", xy=(26, 59), xytext=(40, 69), arrowprops=dict(arrowstyle="-|>", color="#EF6C00", lw=1.6))
+    ax_b2.annotate("", xy=(74, 59), xytext=(60, 69), arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.6))
+
+    # FAT12/16 branch
+    ax_b2.add_patch(FancyBboxPatch((4, 12), 44, 46, boxstyle="round,pad=1.0",
+                                   facecolor="#FFF3E0", edgecolor="#EF6C00", lw=1.3))
+    ax_b2.text(26, 51, "FAT12 / FAT16 (EBPB: 26 B)", ha="center", va="center", fontsize=7.7, fontweight="bold", color="#E65100")
+    ax_b2.text(26, 31, "0x24: drive_number (1 B)\n0x25: reserved1 (1 B)\n0x26: boot_signature = 0x29\n0x27: volume_id (4 B)\n0x2B: volume_label (11 B)\n0x36: fs_type (8 B)\n計 62 B (0x00–0x3D)",
+               ha="center", va="center", fontsize=6.7, color="#263238", linespacing=1.45)
+
+    # FAT32 branch
+    ax_b2.add_patch(FancyBboxPatch((52, 12), 44, 46, boxstyle="round,pad=1.0",
+                                   facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.3))
+    ax_b2.text(74, 51, "FAT32 (EBPB: 54 B)", ha="center", va="center", fontsize=7.7, fontweight="bold", color="#1B5E20")
+    ax_b2.text(74, 31, "0x24: fat_size_32 (4 B)\n0x28: ext_flags / fs_ver (4 B)\n0x2C: root_cluster (4 B)\n0x30: fs_info / backup (4 B)\n0x34: reserved[12]\n0x40: drv/sig(0x29)/id/label/type\n計 90 B (0x00–0x59)",
+               ha="center", va="center", fontsize=6.7, color="#263238", linespacing=1.45)
+
+    ax_b2.text(50, 4.0, "判定は CountOfClusters (<4,085 / <65,525 / ≥65,525) で行う。",
+               ha="center", va="center", fontsize=7.0, color="#455A64", fontweight="bold")
+
+    fig.suptitle(
+        "図 17.5: MikanOS 実機 FAT32 ブートセクタ Hex 解剖・リトルエンディアン復元と EBPB 分岐",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_06_fat32_region_offsets_and_cluster_calc(output_path: Path) -> Path:
+    """Fig 17.6: Exact 200MiB MikanOS region offsets, GetClusterAddr flow, and -s 2 vs -s 8."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sec = FatBpbParser.build_mikanos_demo_boot_sector()
+    reg = FatBpbParser.compute_region_map(sec)
+
+    fig = plt.figure(figsize=(15.2, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.15, 0.95], wspace=0.16)
+
+    # ---- Panel A: Zoomed region map + proportional bar ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 100)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. MikanOS 200 MiB FAT32 ボリューム各領域の開始セクタ・バイト位置",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    # Zoomed schematic blocks (not to linear scale so Reserved/FAT1/FAT2 are readable)
+    blocks = [
+        (4, 15, "#FFE0B2", "#E65100", "予約領域\nReserved", "32 sec\n16 KiB", "0 .. 31\n0x0000"),
+        (19, 17, "#C8E6C9", "#2E7D32", "FAT1\nテーブル", "1,588 sec\n794 KiB", "32 .. 1,619\n0x4000"),
+        (36, 17, "#A5D6A7", "#1B5E20", "FAT2\n(ミラー)", "1,588 sec\n794 KiB", "1,620 .. 3,207\n0xCA800"),
+        (53, 14, "#FFF3E0", "#EF6C00", "Cluster #2\nRoot Dir", "2 sec\n1 KiB", "3,208 .. 3,209\n0x191000"),
+        (67, 29, "#BBDEFB", "#1565C0", "データ領域 (Cluster #3 .. #203,197)\nEFI/BOOT/BOOTX64.EFI, kernel.elf ...", "406,390 sec\n~198.4 MiB", "3,210 .. 409,599\n0x191400 .."),
+    ]
+    y_bar = 60
+    h_bar = 22
+    for x, w, fc, ec, title, sz, rng in blocks:
+        ax_a.add_patch(Rectangle((x, y_bar), w, h_bar, facecolor=fc, edgecolor=ec, lw=1.4))
+        ax_a.text(x + w / 2, y_bar + h_bar * 0.65, title, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#212121")
+        ax_a.text(x + w / 2, y_bar + h_bar * 0.24, sz, ha="center", va="center", fontsize=6.4, color="#37474F")
+        ax_a.text(x + w / 2, y_bar - 4.8, rng, ha="center", va="center", fontsize=6.3, family="monospace", color="#0D47A1", fontweight="bold")
+
+    # Reserved region callouts (BPB #0, FSInfo #1, Backup #6)
+    ax_a.annotate("BPB #0 / FSInfo #1 / Backup #6", xy=(11.5, y_bar + h_bar), xytext=(22, 91.5),
+                  ha="center", va="center", fontsize=7.0, fontweight="bold", color="#E65100",
+                  arrowprops=dict(arrowstyle="-|>", color="#E65100", lw=1.3))
+    ax_a.annotate("first_data_sector = 3,208\n(0x191000 B)", xy=(53, y_bar + h_bar), xytext=(60, 91.5),
+                  ha="center", va="center", fontsize=7.0, fontweight="bold", color="#1565C0",
+                  arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=1.3))
+
+    # Proportional summary bar
+    ax_a.text(4, 44, "実比率バー (全 409,600 セクタ = 200 MiB)", fontsize=8.0, fontweight="bold", color="#37474F")
+    sys_pct = reg["first_data_sector"] / reg["total_sectors"] * 100.0
+    data_pct = reg["data_sectors"] / reg["total_sectors"] * 100.0
+    sys_w = max(2.2, 92.0 * sys_pct / 100.0)
+    ax_a.add_patch(Rectangle((4, 34), sys_w, 7.2, facecolor="#81C784", edgecolor="#2E7D32", lw=1.0))
+    ax_a.add_patch(Rectangle((4 + sys_w, 34), 92.0 - sys_w, 7.2, facecolor="#64B5F6", edgecolor="#1565C0", lw=1.0))
+    ax_a.text(4 + sys_w + (92.0 - sys_w) / 2, 37.6, f"データ領域 {data_pct:.2f}% (198.43 MiB)",
+              ha="center", va="center", fontsize=7.4, fontweight="bold", color="#0D47A1")
+    ax_a.text(4, 29.5, f"メタデータ領域 (予約+FAT1+FAT2): 3,208 sec = 1,642,496 B ({sys_pct:.2f}%)",
+              fontsize=7.0, color="#2E7D32", fontweight="bold")
+
+    # Summary formula card
+    ax_a.add_patch(FancyBboxPatch((4, 4.5), 92, 20.5, boxstyle="round,pad=1.0",
+                                  facecolor="#F8FAFC", edgecolor="#90A4AE", lw=1.2))
+    formula_text = (
+        "FAT1 開始セクタ  = reserved_sector_count = 32  →  0x4000 (16,384 B)\n"
+        "FAT2 開始セクタ  = 32 + fat_size_32 = 32 + 1,588 = 1,620  →  0xCA800 (829,440 B)\n"
+        "FAT1 サイズ検算  = ceil((203,196 + 2) × 4 / 512) = ceil(812,792 / 512) = 1,588 sec\n"
+        "Cluster(k) 先頭  = (32 + 2 × 1,588 + (k - 2) × 2) × 512 = (3,208 + 2(k - 2)) × 512"
+    )
+    ax_a.text(6.5, 14.8, formula_text, ha="left", va="center", fontsize=7.55, color="#263238", linespacing=1.55)
+
+    # ---- Panel B: -s 2 vs -s 8 on 200 MiB (FAT32 vs FAT16 trap) ----
+    gs_b = gs[0, 1].subgridspec(2, 1, height_ratios=[1.15, 0.95], hspace=0.34)
+    ax_b1 = fig.add_subplot(gs_b[0, 0])
+
+    spc_opts = [1, 2, 4, 8, 16]
+    cluster_counts = []
+    fat_labels = []
+    bar_colors = []
+    # Fixed 200 MiB (409,600 sectors), reserved=32, num_fats=2
+    for spc in spc_opts:
+        # Approximate exact mkfs.fat equilibrium for FAT32/FAT16
+        c_est = (409600 - 32) // spc
+        for _ in range(5):
+            entry_b = 4 if c_est >= 65525 else 2
+            fsz = ((c_est + 2) * entry_b + 511) // 512
+            c_est = (409600 - 32 - 2 * fsz) // spc
+        ftype = FatBasicsSimulator.classify_fat_type(c_est)
+        cluster_counts.append(c_est / 1000.0)
+        fat_labels.append(ftype)
+        bar_colors.append("#1565C0" if ftype == "FAT32" else "#EF6C00")
+
+    x = np.arange(len(spc_opts))
+    bars = ax_b1.bar(x, cluster_counts, color=bar_colors, width=0.58, alpha=0.9)
+    ax_b1.axhline(65.525, color="#C62828", linestyle="--", lw=1.4, label="FAT32 下限: 65,525 clusters")
+    ax_b1.set_xticks(x)
+    ax_b1.set_xticklabels([f"-s {s}\n({s * 512} B)" for s in spc_opts], fontsize=7.6)
+    ax_b1.set_ylabel("CountOfClusters (× 1,000)", fontsize=8.4)
+    ax_b1.set_ylim(0, 470)
+    ax_b1.set_title("B1. なぜ MikanOS は mkfs.fat -s 2 を使うのか？ (200 MiB)", fontsize=9.9, fontweight="bold", color="#1A237E", pad=6)
+    ax_b1.grid(axis="y", alpha=0.3)
+    ax_b1.legend(loc="upper right", fontsize=7.3, frameon=True, facecolor="#FFFFFF")
+
+    for rect, c_k, lbl in zip(bars, cluster_counts, fat_labels):
+        if lbl == "FAT32":
+            ax_b1.text(rect.get_x() + rect.get_width() / 2, c_k + 10, f"{c_k:.1f}k\n{lbl}",
+                       ha="center", va="bottom", fontsize=6.7, fontweight="bold",
+                       color="#0D47A1")
+        else:
+            ax_b1.text(rect.get_x() + rect.get_width() / 2, 74.0, f"{c_k:.1f}k\n{lbl}",
+                       ha="center", va="bottom", fontsize=6.7, fontweight="bold",
+                       color="#E65100",
+                       bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor="none", alpha=0.9))
+
+    # B2: fat::GetClusterAddr(cluster) trace table
+    ax_b2 = fig.add_subplot(gs_b[1, 0])
+    ax_b2.axis("off")
+    ax_b2.set_title("B2. fat::GetClusterAddr(cluster) 変換トレース", fontsize=9.9, fontweight="bold", color="#1A237E", pad=4)
+    trace_rows = [
+        ["#2 (Root Dir)", "3,208 + 0 = 3,208", "1,642,496 B", "0x191000", "0x4008"],
+        ["#3", "3,208 + 2 = 3,210", "1,643,520 B", "0x191400", "0x400C"],
+        ["#5", "3,208 + 6 = 3,214", "1,645,568 B", "0x191C00", "0x4014"],
+        ["#100", "3,208 + 196 = 3,404", "1,742,848 B", "0x1A9800", "0x4190"],
+        ["#10,000", "3,208 + 19,996 = 23,204", "11,880,448 B", "0xB54800", "0xDC40"],
+    ]
+    tbl_tr = ax_b2.table(
+        cellText=trace_rows,
+        colLabels=["Cluster", "先頭セクタ番号", "バイトオフセット", "Hex Offset", "FAT1 Entry"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.20, 0.25, 0.22, 0.17, 0.16],
+        bbox=[0.0, 0.05, 1.0, 0.90],
+    )
+    tbl_tr.auto_set_font_size(False)
+    tbl_tr.set_fontsize(6.9)
+    for (r, c), cell in tbl_tr.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 1:
+            cell.set_facecolor("#FFF3E0")
+            cell.set_text_props(color="#E65100", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 == 0 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.6: MikanOS FAT32 領域オフセットマップ・クラスタ変換と -s 2 選定の必然性",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
