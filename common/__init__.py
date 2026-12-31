@@ -850,6 +850,11 @@ from common.os_sim import (
     generate_ch16_07_inner_writer_and_clear_rect,
     generate_ch16_08_cursor_reset_and_clear_flow,
     generate_ch16_09_day16c_commits_and_pitfalls,
+    Day16dDiffCatalog,
+    TerminalLspciSimulator,
+    generate_ch16_10_pci_make_address_and_lspci_format,
+    generate_ch16_11_lspci_terminal_output_and_scroll,
+    generate_ch16_12_day16d_commits_and_pitfalls,
 )
 
 __all__ = [
@@ -1702,4 +1707,9 @@ __all__ = [
     "generate_ch16_07_inner_writer_and_clear_rect",
     "generate_ch16_08_cursor_reset_and_clear_flow",
     "generate_ch16_09_day16c_commits_and_pitfalls",
+    "Day16dDiffCatalog",
+    "TerminalLspciSimulator",
+    "generate_ch16_10_pci_make_address_and_lspci_format",
+    "generate_ch16_11_lspci_terminal_output_and_scroll",
+    "generate_ch16_12_day16d_commits_and_pitfalls",
 ]

@@ -67289,3 +67289,749 @@ def generate_ch16_09_day16c_commits_and_pitfalls(output_path: Path | str) -> Pat
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+class Day16dDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day16c -> osbook_day16d."""
+
+    TAG_FROM = "osbook_day16c"
+    TAG_TO = "osbook_day16d"
+    UNIQUE_FILES = ["kernel/terminal.cpp"]
+    COMMITS = [
+        {
+            "hash": "ab7ee99",
+            "title": "implement lspci command",
+            "files": 1,
+            "add": 12,
+            "del": 2,
+            "note": '#include "pci.hpp" を追加し、ExecuteLine() に lspci 分岐（header=/class= 表示）を実装',
+        },
+        {
+            "hash": "c68deff",
+            "title": "show vendor id of PCI devices",
+            "files": 1,
+            "add": 5,
+            "del": 4,
+            "note": "pci::ReadVendorId() の実時間読取を追加し、vend=%04x head=%02x の短縮書式へ更新",
+        },
+    ]
+
+    TERMINAL_CPP_LINES = [
+        ("day16a", 146, "InputKey / Scroll1"),
+        ("day16b", 197, "+ExecuteLine / echo / Print"),
+        ("day16c", 195, "+clear / -8 review tags"),
+        ("day16d", 206, "+lspci / +pci.hpp"),
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        raw_add = sum(int(c["add"]) for c in cls.COMMITS)
+        raw_del = sum(int(c["del"]) for c in cls.COMMITS)
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.UNIQUE_FILES),
+            "net_additions": 13,
+            "net_deletions": 2,
+            "net_delta": 11,
+            "raw_commit_additions": raw_add,
+            "raw_commit_deletions": raw_del,
+        }
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "P1",
+                "severity": "高",
+                "title": "0x0cf8/0x0cfc 非原子ペア競合",
+                "file": "kernel/pci.cpp:193 / terminal.cpp:117",
+                "detail": "OUT(0x0cf8) と IN(0x0cfc) の間に割込が入ると別デバイスの Vendor ID を誤読。TaskTerminal の IF=0 リークで偶然回避中",
+                "fix": "ReadVendorId() 前後を cli/sti（または spinlock）で排他保護",
+            },
+            {
+                "id": "P2",
+                "severity": "中",
+                "title": "char s[64] + sprintf 境界リスク",
+                "file": "kernel/terminal.cpp:114,118",
+                "detail": "c68deff は 41 文字+NUL=42 B（最悪 function=255 でも 44 B）で余裕 20 B だが、書式拡張時にバッファ溢れの恐れ",
+                "fix": "snprintf(s, sizeof(s), ...) に置換して切詰め保証",
+            },
+            {
+                "id": "P3",
+                "severity": "中",
+                "title": "<cstdio> の明示インクルード欠落",
+                "file": "kernel/terminal.cpp:1-7,118",
+                "detail": "sprintf() を呼ぶが #include <cstdio> が無く、他ヘッダ経由の間接インクルードに依存している",
+                "fix": "terminal.cpp 先頭に #include <cstdio> を明記",
+            },
+            {
+                "id": "P4",
+                "severity": "低",
+                "title": "vendor_id 未キャッシュと 3引数呼出",
+                "file": "kernel/pci.hpp:39,59 / terminal.cpp:117",
+                "detail": "pci::Device (7 B, alignof=1) は vendor_id を保持せず毎回 2 回の I/O ポート操作。1引数 ReadVendorId(dev) も未使用",
+                "fix": "pci::ReadVendorId(dev) を使うか探索時にキャッシュ",
+            },
+            {
+                "id": "P5",
+                "severity": "中",
+                "title": "InitializePCI() の %08x UB",
+                "file": "kernel/pci.cpp:333",
+                "detail": "起動時ログは 3 B 構造体 ClassCode を %08x に直渡しし LE 逆順 (0x0030030c)。lspci は各フィールド %02x.%02x.%02x で正常",
+                "fix": "InitializePCI() 側も base/sub/interface を個別出力",
+            },
+            {
+                "id": "P6",
+                "severity": "低",
+                "title": "60×15 表示上限・32台上限・2N描画",
+                "file": "kernel/pci.hpp:82 / terminal.cpp:121",
+                "detail": "15台以上で上部が消滅（スクロールバック 0）。devices[32] で kFull。Print(s) が毎行カーソルを2回再描画 (2N)",
+                "fix": "スクロールバック保持・全出力後にカーソル1回描画・動的配列化",
+            },
+        ]
+
+
+class TerminalLspciSimulator:
+    """Faithful Python model of MikanOS osbook_day16d lspci command and PCI bus."""
+
+    K_ROWS = 15
+    K_COLS = 60
+    K_LINE_MAX = 128
+    MAX_DEVICES = 32
+    BUF_SIZE = 64
+
+    DEFAULT_QEMU_DEVICES: list[dict[str, object]] = [
+        {"bus": 0, "device": 0, "function": 0, "vendor_id": 0x8086, "device_id": 0x1237,
+         "header_type": 0x00, "base": 0x06, "sub": 0x00, "interface": 0x00, "name": "Host Bridge (440FX)"},
+        {"bus": 0, "device": 1, "function": 0, "vendor_id": 0x8086, "device_id": 0x7000,
+         "header_type": 0x80, "base": 0x06, "sub": 0x01, "interface": 0x00, "name": "ISA Bridge (PIIX3)"},
+        {"bus": 0, "device": 1, "function": 1, "vendor_id": 0x8086, "device_id": 0x7010,
+         "header_type": 0x00, "base": 0x01, "sub": 0x01, "interface": 0x80, "name": "IDE Controller"},
+        {"bus": 0, "device": 1, "function": 3, "vendor_id": 0x8086, "device_id": 0x7113,
+         "header_type": 0x00, "base": 0x06, "sub": 0x80, "interface": 0x00, "name": "ACPI Bridge"},
+        {"bus": 0, "device": 2, "function": 0, "vendor_id": 0x1234, "device_id": 0x1111,
+         "header_type": 0x00, "base": 0x03, "sub": 0x00, "interface": 0x00, "name": "VGA (QEMU Std)"},
+        {"bus": 0, "device": 3, "function": 0, "vendor_id": 0x8086, "device_id": 0x100E,
+         "header_type": 0x00, "base": 0x02, "sub": 0x00, "interface": 0x00, "name": "Ethernet (e1000)"},
+        {"bus": 0, "device": 4, "function": 0, "vendor_id": 0x1B36, "device_id": 0x000D,
+         "header_type": 0x00, "base": 0x0C, "sub": 0x03, "interface": 0x30, "name": "xHCI USB 3.0"},
+        {"bus": 0, "device": 5, "function": 0, "vendor_id": 0x1B36, "device_id": 0x0001,
+         "header_type": 0x01, "base": 0x06, "sub": 0x04, "interface": 0x00, "name": "PCI-PCI Bridge"},
+        {"bus": 1, "device": 1, "function": 0, "vendor_id": 0x8086, "device_id": 0x2415,
+         "header_type": 0x00, "base": 0x04, "sub": 0x01, "interface": 0x00, "name": "Audio (AC97)"},
+    ]
+
+    def __init__(
+        self,
+        devices: list[dict[str, object]] | None = None,
+        use_ab7ee99_format: bool = False,
+    ) -> None:
+        source = self.DEFAULT_QEMU_DEVICES if devices is None else devices
+        self.devices: list[dict[str, object]] = [dict(d) for d in source[: self.MAX_DEVICES]]
+        self.dropped_devices: int = max(0, len(source) - self.MAX_DEVICES)
+        self.use_ab7ee99_format = use_ab7ee99_format
+
+        self.screen_grid: list[list[str]] = [[" "] * self.K_COLS for _ in range(self.K_ROWS)]
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.linebuf: list[str] = []
+        self.cursor_drawn_white = False
+        self.draw_cursor_calls = 0
+        self.scroll_count = 0
+        self.io_out_count = 0
+        self.io_in_count = 0
+        self.last_strcmp_calls = 0
+        self.printed_lines: list[str] = []
+        self.print_str(">")
+        self.reset_stats()
+
+    @staticmethod
+    def make_address(bus: int, device: int, function: int, reg_addr: int = 0x00) -> int:
+        return (
+            (1 << 31)
+            | ((bus & 0xFF) << 16)
+            | ((device & 0x1F) << 11)
+            | ((function & 0x07) << 8)
+            | (reg_addr & 0xFC)
+        )
+
+    @staticmethod
+    def format_ab7ee99(dev: dict[str, object]) -> str:
+        return (
+            f"{int(dev['bus']):02x}:{int(dev['device']):02x}.{int(dev['function'])} "
+            f"header={int(dev['header_type']):02x} "
+            f"class={int(dev['base']):02x}.{int(dev['sub']):02x}.{int(dev['interface']):02x}\n"
+        )
+
+    @staticmethod
+    def format_c68deff(dev: dict[str, object]) -> str:
+        return (
+            f"{int(dev['bus']):02x}:{int(dev['device']):02x}.{int(dev['function'])} "
+            f"vend={int(dev['vendor_id']):04x} "
+            f"head={int(dev['header_type']):02x} "
+            f"class={int(dev['base']):02x}.{int(dev['sub']):02x}.{int(dev['interface']):02x}\n"
+        )
+
+    @staticmethod
+    def class_code_le_u32(base: int, sub: int, interface: int) -> int:
+        return (base & 0xFF) | ((sub & 0xFF) << 8) | ((interface & 0xFF) << 16)
+
+    def reset_stats(self) -> None:
+        self.draw_cursor_calls = 0
+        self.scroll_count = 0
+        self.io_out_count = 0
+        self.io_in_count = 0
+        self.last_strcmp_calls = 0
+
+    def _draw_cursor(self, visible: bool) -> None:
+        self.cursor_drawn_white = visible
+        self.draw_cursor_calls += 1
+
+    def _scroll1(self) -> None:
+        self.screen_grid = self.screen_grid[1:] + [[" "] * self.K_COLS]
+        self.scroll_count += 1
+
+    def _newline(self) -> None:
+        self.cursor_x = 0
+        if self.cursor_y < self.K_ROWS - 1:
+            self.cursor_y += 1
+        else:
+            self._scroll1()
+
+    def print_str(self, text: str) -> None:
+        self._draw_cursor(False)
+        for ch in text:
+            if ch == "\n":
+                self._newline()
+            else:
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                if self.cursor_x == self.K_COLS - 1:
+                    self._newline()
+                else:
+                    self.cursor_x += 1
+        self._draw_cursor(True)
+
+    def _read_vendor_id(self, dev: dict[str, object]) -> int:
+        _ = self.make_address(int(dev["bus"]), int(dev["device"]), int(dev["function"]), 0x00)
+        self.io_out_count += 1
+        self.io_in_count += 1
+        return int(dev["vendor_id"])
+
+    def execute_line(self, line: str) -> dict[str, object]:
+        parts = line.split(" ", 1)
+        cmd = parts[0]
+        arg = parts[1] if len(parts) > 1 else None
+        if cmd == "echo":
+            self.last_strcmp_calls = 1
+            if arg is not None:
+                self.print_str(arg)
+            self.print_str("\n")
+            return {"outcome": "echo", "strcmp_calls": 1}
+        if cmd == "clear":
+            self.last_strcmp_calls = 2
+            self.screen_grid = [[" "] * self.K_COLS for _ in range(self.K_ROWS)]
+            self.cursor_y = 0
+            return {"outcome": "clear", "strcmp_calls": 2}
+        if cmd == "lspci":
+            self.last_strcmp_calls = 3
+            self.printed_lines = []
+            for dev in self.devices:
+                if self.use_ab7ee99_format:
+                    s = self.format_ab7ee99(dev)
+                else:
+                    vend = self._read_vendor_id(dev)
+                    d_live = dict(dev)
+                    d_live["vendor_id"] = vend
+                    s = self.format_c68deff(d_live)
+                self.printed_lines.append(s)
+                self.print_str(s)
+            return {"outcome": "lspci", "strcmp_calls": 3, "device_count": len(self.devices)}
+        self.last_strcmp_calls = 3
+        if cmd != "":
+            self.print_str("no such command: ")
+            self.print_str(cmd)
+            self.print_str("\n")
+        return {"outcome": "unknown" if cmd else "empty", "strcmp_calls": 3}
+
+    def input_key(self, ch: str) -> None:
+        self._draw_cursor(False)
+        if ch == "\n":
+            line = "".join(self.linebuf)
+            self.linebuf = []
+            self.cursor_x = 0
+            if self.cursor_y < self.K_ROWS - 1:
+                self.cursor_y += 1
+            else:
+                self._scroll1()
+            self.execute_line(line)
+            self.print_str(">")
+        elif ch == "\b":
+            if self.cursor_x > 0:
+                self.cursor_x -= 1
+                self.screen_grid[self.cursor_y][self.cursor_x] = " "
+                if self.linebuf:
+                    self.linebuf.pop()
+        elif ch != "":
+            if self.cursor_x < self.K_COLS - 1 and len(self.linebuf) < self.K_LINE_MAX - 1:
+                self.linebuf.append(ch)
+                self.screen_grid[self.cursor_y][self.cursor_x] = ch
+                self.cursor_x += 1
+        self._draw_cursor(True)
+
+    def type_line(self, line: str) -> None:
+        for ch in line:
+            self.input_key(ch)
+        self.input_key("\n")
+
+    @property
+    def screen_lines(self) -> list[str]:
+        return ["".join(r).rstrip(" ") for r in self.screen_grid]
+
+    @classmethod
+    def simulate_io_race(cls, interrupts_masked: bool) -> dict[str, object]:
+        target = cls.DEFAULT_QEMU_DEVICES[6]   # 00:04.0 xHCI vend=1b36
+        intruder = cls.DEFAULT_QEMU_DEVICES[0] # 00:00.0 Host Bridge vend=8086
+        latched = cls.make_address(int(target["bus"]), int(target["device"]), int(target["function"]), 0)
+        if not interrupts_masked:
+            latched = cls.make_address(
+                int(intruder["bus"]), int(intruder["device"]), int(intruder["function"]), 0
+            )
+        addr_map = {
+            cls.make_address(int(d["bus"]), int(d["device"]), int(d["function"]), 0): int(d["vendor_id"])
+            for d in cls.DEFAULT_QEMU_DEVICES
+        }
+        observed = addr_map[latched]
+        return {
+            "target_bdf": "00:04.0",
+            "expected_vendor": int(target["vendor_id"]),
+            "observed_vendor": observed,
+            "corrupted": observed != int(target["vendor_id"]),
+            "interrupts_masked": interrupts_masked,
+        }
+
+    @classmethod
+    def buffer_margin_stats(cls) -> dict[str, int]:
+        sample_ab = cls.format_ab7ee99(cls.DEFAULT_QEMU_DEVICES[0])
+        sample_c6 = cls.format_c68deff(cls.DEFAULT_QEMU_DEVICES[0])
+        worst = cls.format_c68deff({
+            "bus": 0xFF, "device": 0x1F, "function": 255,
+            "vendor_id": 0xFFFF, "header_type": 0xFF,
+            "base": 0xFF, "sub": 0xFF, "interface": 0xFF,
+        })
+        return {
+            "buf_size": cls.BUF_SIZE,
+            "ab7ee99_chars": len(sample_ab),
+            "ab7ee99_bytes": len(sample_ab) + 1,
+            "c68deff_chars": len(sample_c6),
+            "c68deff_bytes": len(sample_c6) + 1,
+            "c68deff_margin": cls.BUF_SIZE - (len(sample_c6) + 1),
+            "worst_chars": len(worst),
+            "worst_bytes": len(worst) + 1,
+            "worst_margin": cls.BUF_SIZE - (len(worst) + 1),
+        }
+
+    @classmethod
+    def scaling_metrics(cls, n_devices: int) -> dict[str, int]:
+        # Starting at clean prompt ">lspci" on row 0:
+        # total rows occupied = 1 (">lspci") + n_devices + 1 (trailing ">")
+        total_rows = n_devices + 2
+        scrolls = max(0, total_rows - cls.K_ROWS)
+        visible_devices = min(n_devices, cls.K_ROWS - 1)
+        return {
+            "n_devices": n_devices,
+            "io_ops": 2 * n_devices,
+            "draw_cursor_calls": 2 + 2 * n_devices + 2,
+            "scrolls": scrolls,
+            "visible_devices": visible_devices,
+            "lost_devices": n_devices - visible_devices,
+        }
+
+
+def generate_ch16_10_pci_make_address_and_lspci_format(output_path: Path | str) -> Path:
+    """Figure 16.10: CONFIG_ADDRESS 32-bit layout, pci::Device 7B struct, and format length comparison."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.05, 1.0], hspace=0.32, wspace=0.16)
+
+    # ---- Panel A (top, spanning both columns): CONFIG_ADDRESS 32-bit layout ----
+    ax_a = fig.add_subplot(gs[0, :])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-0.5, 32.5)
+    ax_a.set_ylim(-2.6, 2.3)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. PCI CONFIG_ADDRESS (I/O Port 0x0cf8) 32-bit ビットレイアウトと ReadVendorId() 実時間読取",
+        fontsize=10.5, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    fields = [
+        (0, 1, "En\n(1)", "#C62828", "31"),
+        (1, 7, "Reserved\n(0000000)", "#B0BEC5", "30..24"),
+        (8, 8, "Bus Number\n(bus << 16)", "#1565C0", "23..16"),
+        (16, 5, "Device\n(dev << 11)", "#2E7D32", "15..11"),
+        (21, 3, "Func\n(fn<<8)", "#6A1B9A", "10..8"),
+        (24, 6, "Reg Offset\n(reg & 0xfc)", "#EF6C00", "7..2"),
+        (30, 2, "00\n(4B)", "#546E7A", "1..0"),
+    ]
+    for x0, width, label, color, bits in fields:
+        ax_a.add_patch(Rectangle((x0, 0.2), width, 1.2, facecolor=color, edgecolor="#FFFFFF", lw=1.6))
+        ax_a.text(x0 + width / 2, 0.8, label, ha="center", va="center",
+                  color="#FFFFFF" if color != "#B0BEC5" else "#263238",
+                  fontsize=7.6 if width >= 3 else 6.6, fontweight="bold")
+        ax_a.text(x0 + width / 2, 1.62, f"bit {bits}", ha="center", va="bottom",
+                  color="#37474F", fontsize=6.8, fontweight="bold", family="monospace")
+
+    # Example for xHCI 00:04.0 reg=0x00 -> 0x80002000
+    ax_a.add_patch(FancyBboxPatch((0.2, -1.05), 31.6, 0.9, boxstyle="round,pad=0.06",
+                                  facecolor="#ECEFF1", edgecolor="#455A64", lw=1.1))
+    ax_a.text(16.0, -0.60,
+              "例: xHCI (00:04.0, reg=0x00)  →  MakeAddress(0, 4, 0, 0x00) = (1<<31) | (0<<16) | (4<<11) | (0<<8) | 0x00 = 0x80002000",
+              ha="center", va="center", fontsize=7.8, fontweight="bold", color="#1A237E")
+
+    # Flow boxes for OUT 0x0cf8 -> IN 0x0cfc -> & 0xffff
+    steps = [
+        (0.4, 9.2, "1. IoOut32(0x0cf8, 0x80002000)\nCONFIG_ADDRESS へ書込", "#E3F2FD", "#1565C0"),
+        (11.4, 9.2, "2. IoIn32(0x0cfc) → 0x000d1b36\nCONFIG_DATA から 32bit 読取", "#E8F5E9", "#2E7D32"),
+        (22.4, 9.2, "3. & 0xffffu → 0x1b36\n下位16bit = Vendor ID (QEMU)", "#FFF3E0", "#EF6C00"),
+    ]
+    for sx, sw, txt, fc, ec in steps:
+        ax_a.add_patch(FancyBboxPatch((sx, -2.35), sw, 0.92, boxstyle="round,pad=0.05",
+                                      facecolor=fc, edgecolor=ec, lw=1.3))
+        ax_a.text(sx + sw / 2, -1.89, txt, ha="center", va="center",
+                  fontsize=7.3, fontweight="bold", color="#263238")
+    for ax_x in (9.75, 20.75):
+        ax_a.annotate("", xy=(ax_x + 1.5, -1.89), xytext=(ax_x, -1.89),
+                      arrowprops=dict(arrowstyle="->", color="#263238", lw=1.6))
+
+    # ---- Panel B (bottom left): pci::Device 7B struct & devices[32] ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(-0.4, 7.6)
+    ax_b.set_ylim(-0.6, 5.2)
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. pci::Device 構造体 (7 B, パディングなし) と devices[32] (224 B)",
+        fontsize=9.8, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    byte_fields = [
+        (0, "bus\n1B", "#1565C0"),
+        (1, "dev\n1B", "#2E7D32"),
+        (2, "func\n1B", "#6A1B9A"),
+        (3, "head\n1B", "#EF6C00"),
+        (4, "base\n1B", "#00838F"),
+        (5, "sub\n1B", "#00838F"),
+        (6, "if\n1B", "#00838F"),
+    ]
+    for bx, label, col in byte_fields:
+        ax_b.add_patch(Rectangle((bx, 3.2), 1.0, 1.1, facecolor=col, edgecolor="#FFFFFF", lw=1.2))
+        ax_b.text(bx + 0.5, 3.75, label, ha="center", va="center",
+                  color="#FFFFFF",
+                  fontsize=7.3, fontweight="bold")
+        ax_b.text(bx + 0.5, 4.42, f"+{bx}", ha="center", va="bottom",
+                  color="#455A64", fontsize=6.8, family="monospace")
+
+    # Brace for ClassCode (3B)
+    ax_b.plot([4.05, 4.05, 6.95, 6.95], [3.08, 2.86, 2.86, 3.08], color="#00838F", lw=1.4)
+    ax_b.text(5.5, 2.68, "ClassCode (3 B) — alignof=1 のため末尾パディング 0 B",
+              ha="center", va="top", fontsize=6.9, fontweight="bold", color="#006064")
+
+    # Note box: vendor_id is NOT stored
+    ax_b.add_patch(FancyBboxPatch((0.0, 0.25), 7.0, 1.95, boxstyle="round,pad=0.08",
+                                  facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.3))
+    ax_b.text(3.5, 1.75, "inline std::array<Device, 32> devices;  (224 B)",
+              ha="center", va="center", fontsize=7.6, fontweight="bold", color="#E65100", family="monospace")
+    ax_b.text(3.5, 1.22, "× vendor_id メンバは存在しないため、lspci 実行のたびに",
+              ha="center", va="center", fontsize=7.0, color="#37474F")
+    ax_b.text(3.5, 0.78, "pci::ReadVendorId(dev.bus, dev.device, dev.function) で再読取",
+              ha="center", va="center", fontsize=6.8, color="#1A237E")
+    ax_b.text(3.5, 0.42, "※ 32 台超は ScanAllBus() が Error::kFull で停止",
+              ha="center", va="center", fontsize=6.7, color="#C62828", fontweight="bold")
+
+    # ---- Panel C (bottom right): Format string length vs char s[64] & 60 cols ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FAFAFA")
+    labels = [
+        "ab7ee99\n(33文字+NUL)",
+        "c68deff\n(41文字+NUL)",
+        "c68deff 最悪値\n(func=255)",
+        "char s[64]\nスタック枠",
+    ]
+    values = [34, 42, 44, 64]
+    colors = ["#42A5F5", "#1E88E5", "#FB8C00", "#CFD8DC"]
+    y_pos = np.arange(len(labels))
+    bars = ax_c.barh(y_pos, values, color=colors, edgecolor="#37474F", height=0.58, lw=0.9)
+    ax_c.axvline(60, color="#2E7D32", ls="--", lw=1.4, label="MikanTerm 横幅 kColumns = 60")
+    ax_c.axvline(64, color="#C62828", ls="-", lw=1.6, label="char s[64] 上限 (64 B)")
+    for bar, v in zip(bars, values):
+        ax_c.text(v + 0.8, bar.get_y() + bar.get_height() / 2, f"{v} B",
+                  va="center", fontsize=8.0, fontweight="bold", color="#263238")
+    ax_c.set_yticks(y_pos)
+    ax_c.set_yticklabels(labels, fontsize=7.6)
+    ax_c.invert_yaxis()
+    ax_c.set_xlim(0, 74)
+    ax_c.set_xlabel("バイト数 (末尾 '\\n' + NUL '\\0' を含む)", fontsize=8.2, fontweight="bold")
+    ax_c.set_title("C. 出力書式バイト数 vs char s[64] と 60 列上限",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=6)
+    ax_c.legend(loc="upper right", fontsize=6.9, frameon=True)
+    ax_c.grid(axis="x", alpha=0.35, ls=":")
+
+    fig.suptitle(
+        "図 16.10: PCI CONFIG_ADDRESS (0x0cf8) 構造・pci::Device (7 B)・lspci 出力書式比較 (osbook_day16d)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.05, right=0.97, top=0.90, bottom=0.09)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_11_lspci_terminal_output_and_scroll(output_path: Path | str) -> Path:
+    """Figure 16.11: Simulated MikanTerm 60x15 lspci screen and N=1..32 scroll/IO/DrawCursor scaling."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sim = TerminalLspciSimulator()
+    sim.type_line("lspci")
+
+    fig = plt.figure(figsize=(16.5, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(1, 2, width_ratios=[1.2, 1.0], wspace=0.18)
+
+    # ---- Panel A: MikanTerm 60x15 realistic window ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(-12, 508)
+    ax_a.set_ylim(294, -18)
+    ax_a.set_aspect("equal")
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. MikanTerm (60×15) で lspci 実行直後の実画面再現 (QEMU 9 デバイス)",
+        fontsize=10.0, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Outer window bevel & title bar
+    ax_a.add_patch(Rectangle((0, 0), 496, 276, facecolor="#C6C6C6", edgecolor="#263238", lw=1.6))
+    ax_a.add_patch(Rectangle((3, 3), 490, 18, facecolor="#000084", edgecolor="none"))
+    ax_a.text(10, 12.2, "MikanTerm", color="#FFFFFF", fontsize=8.0, fontweight="bold", va="center")
+    # Close button mock
+    ax_a.add_patch(Rectangle((475, 5), 16, 14, facecolor="#C6C6C6", edgecolor="#424242", lw=0.8))
+    ax_a.text(483, 12.2, "×", color="#000000", fontsize=8.5, fontweight="bold", ha="center", va="center")
+    # Inner black terminal screen
+    ax_a.add_patch(Rectangle((4, 24), 488, 248, facecolor="#000000", edgecolor="#848484", lw=1.6))
+
+    # Render lines
+    for r, line in enumerate(sim.screen_lines):
+        if not line:
+            continue
+        color = "#FFFFFF"
+        if "vend=1b36" in line and "0c.03.30" in line:
+            ax_a.add_patch(Rectangle((6, 27 + r * 16), 484, 15.5, facecolor="#1A237E", alpha=0.85))
+            color = "#FFD54F"
+        elif "head=01" in line:
+            ax_a.add_patch(Rectangle((6, 27 + r * 16), 484, 15.5, facecolor="#1B5E20", alpha=0.55))
+            color = "#A5D6A7"
+        elif "head=80" in line:
+            ax_a.add_patch(Rectangle((6, 27 + r * 16), 484, 15.5, facecolor="#4A148C", alpha=0.50))
+            color = "#CE93D8"
+        elif r == 0:
+            color = "#81D4FA"
+        ax_a.text(9, 28 + r * 16 + 7.5, line, color=color, fontsize=6.6,
+                  family="monospace", va="center", ha="left")
+
+    # Cursor block on row 10, col 1
+    ax_a.add_patch(Rectangle((8 + 8 * 1, 28 + 16 * 10), 7, 15, facecolor="#FFFFFF", edgecolor="none"))
+
+    # Highlight annotations on right side (margin text below)
+    ax_a.text(248, 286,
+              "黄: xHCI USB 3.0 (vend=1b36, 0c.03.30)  |  紫: 多機能 (head=80)  |  緑: PCI-PCI ブリッジ (head=01)",
+              ha="center", va="center", fontsize=6.8, fontweight="bold", color="#263238")
+
+    # ---- Panel B: Scaling chart for N = 1..32 devices ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FAFAFA")
+    ns = np.arange(1, 33)
+    io_ops = [TerminalLspciSimulator.scaling_metrics(int(n))["io_ops"] for n in ns]
+    cursor_calls = [TerminalLspciSimulator.scaling_metrics(int(n))["draw_cursor_calls"] for n in ns]
+    scrolls = [TerminalLspciSimulator.scaling_metrics(int(n))["scrolls"] for n in ns]
+    lost = [TerminalLspciSimulator.scaling_metrics(int(n))["lost_devices"] for n in ns]
+
+    ax_b.plot(ns, io_ops, color="#1565C0", lw=2.2, label="PCI I/O 回数 (2N: OUT+IN)")
+    ax_b.plot(ns, cursor_calls, color="#EF6C00", lw=2.2, ls="--", label="DrawCursor 呼出 (2N+4)")
+    ax_b.plot(ns, scrolls, color="#C62828", lw=2.0, label="Scroll1 回数 (max(0, N-13))")
+    ax_b.fill_between(ns, 0, lost, color="#FFCDD2", alpha=0.45, label="画面外へ消滅する台数 (N-14)")
+
+    ax_b.axvline(9, color="#2E7D32", ls=":", lw=1.6)
+    ax_b.text(9.3, 62, "QEMU\nN=9台\nスクロール 0", fontsize=7.0, fontweight="bold", color="#1B5E20", va="top")
+    ax_b.axvline(14, color="#6A1B9A", ls=":", lw=1.6)
+    ax_b.text(14.3, 50, "表示上限\nN=14台", fontsize=7.0, fontweight="bold", color="#4A148C", va="top")
+    ax_b.axvline(32, color="#B71C1C", ls="-.", lw=1.4)
+    ax_b.text(28.5, 68, "devices[32]\n上限", fontsize=6.8, fontweight="bold", color="#B71C1C", ha="center", va="top")
+
+    ax_b.set_xlim(1, 33)
+    ax_b.set_ylim(0, 72)
+    ax_b.set_xlabel("検出済み PCI デバイス数 N (1 .. 32)", fontsize=8.8, fontweight="bold")
+    ax_b.set_ylabel("回数 / デバイス台数", fontsize=8.8, fontweight="bold")
+    ax_b.set_title("B. デバイス数 N に対する I/O・カーソル描画・スクロール喪失",
+                   fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.legend(loc="upper left", fontsize=7.2, frameon=True)
+    ax_b.grid(True, alpha=0.35, ls=":")
+
+    fig.suptitle(
+        "図 16.11: MikanTerm での lspci 実行出力再現と N=1..32 スケーリング解析 (osbook_day16d)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.98,
+    )
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.10)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_12_day16d_commits_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.12: osbook_day16d commit diff, P1 IO race / P5 %08x endian, and P1-P6 audit matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[0.95, 1.15], width_ratios=[1.0, 1.1], hspace=0.32, wspace=0.16)
+
+    # ---- Panel A (top left): terminal.cpp growth & day16d commit breakdown ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FAFAFA")
+    stages = [t[0] for t in Day16dDiffCatalog.TERMINAL_CPP_LINES]
+    lines = [t[1] for t in Day16dDiffCatalog.TERMINAL_CPP_LINES]
+    bar_colors = ["#90CAF9", "#64B5F6", "#42A5F5", "#1565C0"]
+    bars = ax_a.bar(stages, lines, color=bar_colors, edgecolor="#263238", width=0.55, lw=1.0)
+    for b, v, note in zip(bars, lines, [t[2] for t in Day16dDiffCatalog.TERMINAL_CPP_LINES]):
+        ax_a.text(b.get_x() + b.get_width() / 2, v + 3, f"{v} 行",
+                  ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#1A237E")
+        ax_a.text(b.get_x() + b.get_width() / 2, v / 2, note.replace(" / ", "\n"),
+                  ha="center", va="center", fontsize=6.6, color="#FFFFFF" if v >= 195 else "#0D47A1",
+                  fontweight="bold")
+    ax_a.set_ylim(0, 262)
+    ax_a.set_ylabel("kernel/terminal.cpp 行数", fontsize=8.5, fontweight="bold")
+    ax_a.set_title("A. kernel/terminal.cpp 規模推移と day16d 2コミット (net +13/-2)",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="y", alpha=0.35, ls=":")
+    ax_a.text(
+        0.5, 0.95,
+        "ab7ee99 (+12/-2: lspci実装)  →  c68deff (+5/-4: vend=%04x追加)  |  raw合計 +17/-6",
+        transform=ax_a.transAxes, ha="center", va="top",
+        fontsize=6.8, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF8E1", edgecolor="#F9A825"),
+    )
+
+    # ---- Panel B (top right): P1 0x0cf8/0x0cfc race timeline ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 10)
+    ax_b.set_ylim(0, 4.4)
+    ax_b.axis("off")
+    ax_b.set_title("B. P1: 0x0cf8/0x0cfc 非原子ペア競合と P5: %08x エンディアン逆転",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    # Track 1: TaskTerminal
+    ax_b.text(0.15, 3.65, "TaskTerminal\n(IF=1 想定)", fontsize=7.0, fontweight="bold", color="#1565C0", va="center")
+    ax_b.plot([1.7, 9.7], [3.65, 3.65], color="#BBDEFB", lw=6, solid_capstyle="round", zorder=1)
+    ax_b.add_patch(FancyBboxPatch((1.8, 3.25), 2.3, 0.80, boxstyle="round,pad=0.04", facecolor="#1565C0", edgecolor="none", zorder=2))
+    ax_b.text(2.95, 3.65, "OUT 0x0cf8\n00:04.0", ha="center", va="center", color="#FFFFFF", fontsize=6.6, fontweight="bold", zorder=3)
+    ax_b.add_patch(FancyBboxPatch((7.0, 3.25), 2.6, 0.80, boxstyle="round,pad=0.04", facecolor="#C62828", edgecolor="none", zorder=2))
+    ax_b.text(8.3, 3.65, "IN 0x0cfc → 0x8086\n× xHCI(1b36)誤読", ha="center", va="center", color="#FFFFFF", fontsize=6.4, fontweight="bold", zorder=3)
+
+    # Track 2: Preempting task
+    ax_b.text(0.15, 2.30, "割込タスク\n(別PCI読取)", fontsize=7.0, fontweight="bold", color="#6A1B9A", va="center")
+    ax_b.plot([1.7, 9.7], [2.30, 2.30], color="#E1BEE7", lw=6, solid_capstyle="round", zorder=1)
+    ax_b.add_patch(FancyBboxPatch((4.25, 1.90), 2.6, 0.80, boxstyle="round,pad=0.04", facecolor="#6A1B9A", edgecolor="none", zorder=2))
+    ax_b.text(5.55, 2.30, "OUT 0x0cf8 (00:00.0)\nIN 0x0cfc (0x8086)", ha="center", va="center", color="#FFFFFF", fontsize=6.4, fontweight="bold", zorder=3)
+
+    ax_b.annotate("", xy=(4.25, 2.72), xytext=(4.10, 3.23),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.4, ls="--"), zorder=4)
+    ax_b.annotate("", xy=(7.00, 3.23), xytext=(6.85, 2.72),
+                  arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.4, ls="--"), zorder=4)
+    ax_b.text(5.55, 2.98, "ラッチ上書き!", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#C62828", zorder=4)
+
+    # P5 comparison box at bottom of Panel B
+    ax_b.add_patch(FancyBboxPatch((0.2, 0.18), 9.6, 1.32, boxstyle="round,pad=0.06",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.2))
+    ax_b.text(5.0, 1.15, "P5 比較: 起動時 InitializePCI() ログ vs ターミナル lspci",
+              ha="center", va="center", fontsize=7.6, fontweight="bold", color="#1B5E20")
+    ax_b.text(5.0, 0.72, "InitializePCI(): %08x に ClassCode{0c,03,30} を直渡し → 0030030c (LE逆順/UB)",
+              ha="center", va="center", fontsize=6.8, color="#C62828", fontweight="bold")
+    ax_b.text(5.0, 0.37, "lspci (day16d): %02x.%02x.%02x で個別出力 → 0c.03.30 (完全正確)",
+              ha="center", va="center", fontsize=6.8, color="#1B5E20", fontweight="bold")
+
+    # ---- Panel C (bottom, spanning both columns): P1-P6 Pitfall Audit Table ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day16d (lspci コマンド) 6 大落とし穴監査マトリクス (P1〜P6)",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    def _wrap_cjk(text: str, width: int) -> str:
+        lines_out: list[str] = []
+        cur = ""
+        cur_w = 0
+        for ch in text:
+            w = 2 if ord(ch) > 127 else 1
+            if cur_w + w > width and cur:
+                lines_out.append(cur)
+                cur = ch
+                cur_w = w
+            else:
+                cur += ch
+                cur_w += w
+        if cur:
+            lines_out.append(cur)
+        return "\n".join(lines_out)
+
+    pitfalls = Day16dDiffCatalog.audit_pitfalls()
+    cell_text = [
+        [
+            p["id"],
+            p["severity"],
+            _wrap_cjk(p["title"], 22),
+            _wrap_cjk(p["file"], 28),
+            _wrap_cjk(p["detail"], 58),
+            _wrap_cjk(p["fix"], 34),
+        ]
+        for p in pitfalls
+    ]
+    col_labels = ["ID", "重要度", "落とし穴", "該当箇所", "現象・根拠", "推奨対策"]
+    table = ax_c.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        cellLoc="left",
+        colWidths=[0.04, 0.055, 0.16, 0.175, 0.355, 0.215],
+        loc="center",
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(6.65)
+    sev_bg = {"高": "#FFEBEE", "中": "#FFF8E1", "低": "#E8F5E9"}
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor("#B0BEC5")
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.4)
+        else:
+            p = pitfalls[r - 1]
+            cell.set_facecolor(sev_bg[p["severity"]] if c == 1 else ("#FAFAFA" if r % 2 == 0 else "#FFFFFF"))
+            if c in (0, 1):
+                cell.set_text_props(fontweight="bold", ha="center")
+            elif c == 2:
+                cell.set_text_props(fontweight="bold", color="#1A237E")
+            elif c == 3:
+                cell.set_text_props(family="monospace", fontsize=6.4, color="#37474F")
+
+    fig.suptitle(
+        "図 16.12: osbook_day16d コミット差分・非原子 I/O 競合・6 大落とし穴監査 (P1〜P6)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.90, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
