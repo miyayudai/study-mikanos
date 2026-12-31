@@ -387,6 +387,9 @@ add_test(NAME test_ch16_lspci_command COMMAND ch16_lspci_command)
 add_executable(ch16_command_history src/ch16/os_chapter16_command_history.cpp)
 add_test(NAME test_ch16_command_history COMMAND ch16_command_history)
 
+add_executable(ch16_power_saving src/ch16/os_chapter16_power_saving.cpp)
+add_test(NAME test_ch16_power_saving COMMAND ch16_power_saving)
+
 
 
 

@@ -860,6 +860,11 @@ from common.os_sim import (
     generate_ch16_13_history_deque_and_keycodes,
     generate_ch16_14_history_navigation_and_draw_area,
     generate_ch16_15_day16e_commits_and_pitfalls,
+    Day16fDiffCatalog,
+    PowerSavingSchedulerSimulator,
+    generate_ch16_16_day16f_task_topology_and_id_shift,
+    generate_ch16_17_power_saving_timeline_and_metrics,
+    generate_ch16_18_day16f_commits_and_pitfalls,
 )
 
 __all__ = [
@@ -1722,4 +1727,9 @@ __all__ = [
     "generate_ch16_13_history_deque_and_keycodes",
     "generate_ch16_14_history_navigation_and_draw_area",
     "generate_ch16_15_day16e_commits_and_pitfalls",
+    "Day16fDiffCatalog",
+    "PowerSavingSchedulerSimulator",
+    "generate_ch16_16_day16f_task_topology_and_id_shift",
+    "generate_ch16_17_power_saving_timeline_and_metrics",
+    "generate_ch16_18_day16f_commits_and_pitfalls",
 ]

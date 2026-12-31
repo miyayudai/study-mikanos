@@ -67972,20 +67972,42 @@ def generate_ch16_12_day16d_commits_and_pitfalls(output_path: Path | str) -> Pat
                    fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
 
     def _wrap_cjk(text: str, width: int) -> str:
+        # Word-aware CJK/ASCII wrapper to avoid splitting tokens like 'TaskB' or '16,640'
+        tokens: list[str] = []
+        buf = ""
+        for ch in text:
+            if ord(ch) > 127:
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(ch)
+            elif ch == " ":
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(" ")
+            else:
+                buf += ch
+        if buf:
+            tokens.append(buf)
         lines_out: list[str] = []
         cur = ""
         cur_w = 0
-        for ch in text:
-            w = 2 if ord(ch) > 127 else 1
-            if cur_w + w > width and cur:
-                lines_out.append(cur)
-                cur = ch
-                cur_w = w
+        for tok in tokens:
+            tw = sum(2 if ord(c) > 127 else 1 for c in tok)
+            if cur_w + tw > width and cur:
+                lines_out.append(cur.rstrip())
+                if tok == " ":
+                    cur = ""
+                    cur_w = 0
+                    continue
+                cur = tok
+                cur_w = tw
             else:
-                cur += ch
-                cur_w += w
+                cur += tok
+                cur_w += tw
         if cur:
-            lines_out.append(cur)
+            lines_out.append(cur.rstrip())
         return "\n".join(lines_out)
 
     pitfalls = Day16dDiffCatalog.audit_pitfalls()
@@ -68035,6 +68057,9 @@ def generate_ch16_12_day16d_commits_and_pitfalls(output_path: Path | str) -> Pat
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
 
 
 class Day16eDiffCatalog:
@@ -68776,20 +68801,42 @@ def generate_ch16_15_day16e_commits_and_pitfalls(output_path: Path | str) -> Pat
                    fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
 
     def _wrap_cjk(text: str, width: int) -> str:
+        # Word-aware CJK/ASCII wrapper to avoid splitting tokens like 'TaskB' or '16,640'
+        tokens: list[str] = []
+        buf = ""
+        for ch in text:
+            if ord(ch) > 127:
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(ch)
+            elif ch == " ":
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(" ")
+            else:
+                buf += ch
+        if buf:
+            tokens.append(buf)
         lines_out: list[str] = []
         cur = ""
         cur_w = 0
-        for ch in text:
-            w = 2 if ord(ch) > 127 else 1
-            if cur_w + w > width and cur:
-                lines_out.append(cur)
-                cur = ch
-                cur_w = w
+        for tok in tokens:
+            tw = sum(2 if ord(c) > 127 else 1 for c in tok)
+            if cur_w + tw > width and cur:
+                lines_out.append(cur.rstrip())
+                if tok == " ":
+                    cur = ""
+                    cur_w = 0
+                    continue
+                cur = tok
+                cur_w = tw
             else:
-                cur += ch
-                cur_w += w
+                cur += tok
+                cur_w += tw
         if cur:
-            lines_out.append(cur)
+            lines_out.append(cur.rstrip())
         return "\n".join(lines_out)
 
     pitfalls = Day16eDiffCatalog.audit_pitfalls()
@@ -68832,6 +68879,706 @@ def generate_ch16_15_day16e_commits_and_pitfalls(output_path: Path | str) -> Pat
 
     fig.suptitle(
         "図 16.15: osbook_day16e コミット差分・H1 バグ修正・6 大落とし穴監査 (H1〜H6)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.90, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+# ==============================================================================
+# Chapter 16.6: Power Saving when Inactive / Removing TaskB (osbook_day16f)
+# ==============================================================================
+
+
+class Day16fDiffCatalog:
+    """Exact diff catalog for uchan-nos/mikanos osbook_day16e -> osbook_day16f."""
+
+    TAG_FROM = "osbook_day16e"
+    TAG_TO = "osbook_day16f"
+    UNIQUE_FILES = [
+        "kernel/main.cpp",
+        "kernel/terminal.cpp",
+        "kernel/terminal.hpp",
+    ]
+    COMMITS = [
+        {
+            "hash": "87a4bad",
+            "date": "2019-10-02",
+            "title": "remove review tags",
+            "files": 2,
+            "add": 0,
+            "del": 10,
+            "note": "terminal.cpp (-8) / terminal.hpp (-2) から day16e のレビュー用範囲タグを削除",
+        },
+        {
+            "hash": "68e88c0",
+            "date": "2019-10-02",
+            "title": "remove TaskB",
+            "files": 1,
+            "add": 0,
+            "del": 65,
+            "note": "main.cpp から TaskB / InitializeTaskBWindow / task_b_window / 's','w' 分岐を削除し CPU を常時 HLT 待機へ",
+        },
+    ]
+
+    FILE_LINE_DELTAS = [
+        ("kernel/main.cpp", 300, 235, -65),
+        ("kernel/terminal.cpp", 249, 241, -8),
+        ("kernel/terminal.hpp", 48, 46, -2),
+    ]
+
+    @classmethod
+    def total_diff_stats(cls) -> dict[str, int]:
+        return {
+            "commit_count": len(cls.COMMITS),
+            "unique_file_count": len(cls.UNIQUE_FILES),
+            "net_additions": 0,
+            "net_deletions": 75,
+            "net_delta": -75,
+            "raw_commit_additions": sum(int(c["add"]) for c in cls.COMMITS),
+            "raw_commit_deletions": sum(int(c["del"]) for c in cls.COMMITS),
+            "main_cpp_before": 300,
+            "main_cpp_after": 235,
+            "terminal_cpp_before": 249,
+            "terminal_cpp_after": 241,
+            "terminal_hpp_before": 48,
+            "terminal_hpp_after": 46,
+        }
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "S1",
+                "severity": "中",
+                "title": "TASK.md 事前記述との乖離",
+                "file": "osbook_day16f (68e88c0)",
+                "detail": "事前メモの「非アクティブ時カーソルタイマ停止」とは異なり、実体は TaskB と task_b_window の完全削除 (-65 行)",
+                "fix": "公式リポジトリ実差分に準拠し、カーソル停止案は発展比較として分離",
+            },
+            {
+                "id": "S2",
+                "severity": "高",
+                "title": "TaskTerminal の IF=0 リーク継続",
+                "file": "kernel/terminal.cpp:208-220",
+                "detail": "ReceiveMessage() 後の switch (msg->type) 直前に sti がなく、割り込み禁止のまま BlinkCursor() 等を実行",
+                "fix": "if (!msg) ブロック直後・switch 直前に __asm__(\"sti\"); を追加",
+            },
+            {
+                "id": "S3",
+                "severity": "中",
+                "title": "main_window 常時全再描画と無駄起床",
+                "file": "kernel/main.cpp:164-173,218",
+                "detail": "Main 起床毎に 160×52=8,320 px を再描画（0.5 s 点滅 1 回で 2 回 = 16,640 px）。kLayerFinish で Terminal も 1 回無駄起床",
+                "fix": "tick 変化時のみ時計更新し DrawArea 化、不要な返信を省略",
+            },
+            {
+                "id": "S4",
+                "severity": "中",
+                "title": "task_terminal_id シフト (4 → 3)",
+                "file": "kernel/main.cpp:150-156",
+                "detail": "TaskB 削除で latest_id_ が 1 詰まり、TaskTerminal の ID が 4 から 3 へ暗黙変化（ID 直書きコードは破綻）",
+                "fix": "main.cpp と同様に NewTask().ID() の戻り値を常に参照",
+            },
+            {
+                "id": "S5",
+                "severity": "低",
+                "title": "100 Hz 定期割り込みで HLT 解除",
+                "file": "kernel/timer.cpp:74-86",
+                "detail": "完全待機時も LAPIC タイマ 100 Hz (10 ms) と kTaskTimerPeriod=2 (50 Hz) が CPU を毎回一時起床させる",
+                "fix": "次回タイムアウト時刻までタイマ間隔を伸ばす Tickless 設計へ拡張",
+            },
+            {
+                "id": "S6",
+                "severity": "低",
+                "title": "非アクティブ 2 Hz 点滅と初期フォーカス",
+                "file": "kernel/main.cpp:146-204",
+                "detail": "非アクティブでも Text Box Test と MikanTerm が 2 Hz で点滅継続。起動時は TaskB を経ず MikanTerm が初回アクティブ化",
+                "fix": "アクティブレイヤ以外のカーソルタイマ配信を抑制して更なる省電力化",
+            },
+        ]
+
+
+class PowerSavingSchedulerSimulator:
+    """Deterministic tick-level scheduler & GUI traffic simulator for osbook_day16f."""
+
+    K_TIMER_FREQ_HZ = 100
+    K_TASK_TIMER_PERIOD_TICKS = 2
+    K_TIMER_05SEC_TICKS = 50
+
+    MAIN_WIN_RECT = (300, 100, 160, 52)     # 8,320 px
+    TEXT_WIN_RECT = (500, 100, 160, 52)     # 8,320 px
+    TASK_B_WIN_RECT = (100, 100, 160, 52)   # 8,320 px (removed in day16f)
+    TERM_WIN_RECT = (100, 200, 496, 276)    # 136,896 px
+    TERM_INNER_PX = 488 * 248               # 121,024 px
+    CURSOR_PX = 7 * 15                      # 105 px
+
+    @staticmethod
+    def _rect_area(r: tuple[int, int, int, int]) -> int:
+        return r[2] * r[3]
+
+    @classmethod
+    def topology(cls, mode: str) -> dict[str, object]:
+        if mode == "day16e":
+            return {
+                "tasks": [
+                    (1, "Main", 3),
+                    (2, "TaskIdle", 0),
+                    (3, "TaskB", 1),
+                    (4, "TaskTerminal", 1),
+                ],
+                "terminal_id": 4,
+                "initial_active_before_term": "TaskB Window",
+                "active_after_term": "MikanTerm",
+            }
+        return {
+            "tasks": [
+                (1, "Main", 3),
+                (2, "TaskIdle", 0),
+                (3, "TaskTerminal", 1),
+            ],
+            "terminal_id": 3,
+            "initial_active_before_term": "(none)",
+            "active_after_term": "MikanTerm",
+        }
+
+    @classmethod
+    def simulate(
+        cls,
+        mode: str = "day16f",
+        duration_ticks: int = 6000,
+        active_is_terminal: bool = True,
+    ) -> dict[str, object]:
+        """Simulate 'day16e' (with TaskB), 'day16f' (actual), or 'bonus' (gated+dirty)."""
+        if mode not in ("day16e", "day16f", "bonus"):
+            raise ValueError(f"Unknown mode: {mode}")
+        if duration_ticks <= 0:
+            raise ValueError("duration_ticks must be positive")
+
+        main_px = cls._rect_area(cls.MAIN_WIN_RECT)
+        text_px = cls._rect_area(cls.TEXT_WIN_RECT)
+        taskb_px = cls._rect_area(cls.TASK_B_WIN_RECT)
+        cur_px = cls.CURSOR_PX
+
+        idle_hlt_ticks = 0
+        main_active_ticks = 0
+        task_b_active_ticks = 0
+        terminal_active_ticks = 0
+        lapic_irqs = 0
+        cursor_events = 0
+        layer_draw_calls = 0
+        main_window_redraws = 0
+        spurious_finish = 0
+        total_px = 0
+        ctx_switches = 0
+        if0_hits = 0
+
+        timeline: list[int] = []  # 0=HLT, 1=Main+Term burst, 2=TaskB spin
+        cum_px: list[int] = []
+
+        for t in range(1, duration_ticks + 1):
+            lapic_irqs += 1
+            cursor_to = (t % cls.K_TIMER_05SEC_TICKS == 0)
+            if cursor_to:
+                cursor_events += 1
+
+            if mode == "day16e":
+                task_b_active_ticks += 1
+                layer_draw_calls += 1
+                main_window_redraws += 1
+                total_px += taskb_px + main_px
+                ctx_switches += 2
+                if cursor_to:
+                    layer_draw_calls += 2
+                    main_window_redraws += 1
+                    total_px += text_px + main_px + cur_px
+                    if0_hits += 1
+                    spurious_finish += 1
+                    ctx_switches += 3
+                timeline.append(2)
+            elif mode == "day16f":
+                if cursor_to:
+                    main_active_ticks += 1
+                    terminal_active_ticks += 1
+                    layer_draw_calls += 2
+                    main_window_redraws += 2  # S3: drawn twice per blink burst
+                    total_px += text_px + main_px + cur_px + main_px
+                    if0_hits += 1             # S2: IF=0 leak
+                    spurious_finish += 1      # S3: extra wake on kLayerFinish
+                    ctx_switches += 5         # Idle->Main->Term->Main->Term->Idle
+                    timeline.append(1)
+                else:
+                    idle_hlt_ticks += 1
+                    timeline.append(0)
+            else:  # bonus: inactive-cursor-gated + dirty main_window (1 Hz clock)
+                if cursor_to:
+                    main_active_ticks += 1
+                    if not active_is_terminal:
+                        layer_draw_calls += 1
+                        total_px += cur_px
+                    if t % cls.K_TIMER_FREQ_HZ == 0:
+                        main_window_redraws += 1
+                        total_px += main_px
+                    if active_is_terminal:
+                        terminal_active_ticks += 1
+                        layer_draw_calls += 1
+                        total_px += cur_px
+                    ctx_switches += 3
+                    timeline.append(1)
+                else:
+                    idle_hlt_ticks += 1
+                    timeline.append(0)
+            cum_px.append(total_px)
+
+        topo = cls.topology(mode)
+        return {
+            "mode": mode,
+            "total_ticks": duration_ticks,
+            "idle_hlt_ticks": idle_hlt_ticks,
+            "hlt_ratio": idle_hlt_ticks / duration_ticks,
+            "main_active_ticks": main_active_ticks,
+            "task_b_active_ticks": task_b_active_ticks,
+            "terminal_active_ticks": terminal_active_ticks,
+            "lapic_irqs": lapic_irqs,
+            "cursor_timer_events": cursor_events,
+            "layer_draw_calls": layer_draw_calls,
+            "main_window_redraws": main_window_redraws,
+            "spurious_layer_finish_wakeups": spurious_finish,
+            "total_pixels_drawn": total_px,
+            "context_switches": ctx_switches,
+            "if0_leak_hits": if0_hits,
+            "terminal_task_id": topo["terminal_id"],
+            "timeline": timeline,
+            "cumulative_pixels": cum_px,
+        }
+
+
+def generate_ch16_16_day16f_task_topology_and_id_shift(output_path: Path | str) -> Path:
+    """Figure 16.16: Task topology & ID shift (4->3), file line deltas, and day16f desktop layout."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.12, 1.0], height_ratios=[1.06, 1.0], hspace=0.36, wspace=0.18)
+
+    # ---- Panel A (top, full width): day16e vs day16f TaskManager run-queue topology ----
+    ax_a = fig.add_subplot(gs[0, :])
+    ax_a.set_facecolor("#FFFFFF")
+    ax_a.set_xlim(0, 16)
+    ax_a.set_ylim(0, 4.95)
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. タスク構成・優先度レベルと TaskID シフトの比較（osbook_day16e → osbook_day16f）",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Left container: day16e
+    ax_a.add_patch(FancyBboxPatch((0.2, 0.25), 7.25, 4.42, boxstyle="round,pad=0.06",
+                                  facecolor="#FFEBEE", edgecolor="#C62828", lw=1.4))
+    ax_a.text(3.825, 4.34, "osbook_day16e（TaskB あり / 4 タスク）",
+              ha="center", va="center", fontsize=8.8, fontweight="bold", color="#B71C1C")
+    e_tasks = [
+        (3.22, "Lv 3", "ID=1  Main", "kLayer / タイマ処理", "#1565C0", "#FFFFFF"),
+        (2.30, "Lv 1", "ID=3  TaskB（削除対象）", "無限ループで常時再描画", "#C62828", "#FFFFFF"),
+        (1.42, "Lv 1", "ID=4  TaskTerminal", "MikanTerm (2 Hz 点滅)", "#00838F", "#FFFFFF"),
+        (0.54, "Lv 0", "ID=2  TaskIdle (HLT)", "到達率 0%（餓死）", "#78909C", "#FFFFFF"),
+    ]
+    for y, lv, name, desc, fc, tc in e_tasks:
+        ax_a.add_patch(FancyBboxPatch((0.45, y), 6.75, 0.68, boxstyle="round,pad=0.04",
+                                      facecolor=fc, edgecolor="#263238", lw=1.0))
+        ax_a.text(0.88, y + 0.34, lv, ha="center", va="center", fontsize=7.0,
+                  fontweight="bold", color=tc)
+        ax_a.text(2.45, y + 0.34, name, ha="center", va="center", fontsize=7.4,
+                  fontweight="bold", color=tc)
+        ax_a.text(5.40, y + 0.34, desc, ha="center", va="center", fontsize=6.9, color=tc)
+
+    # Transition arrow
+    ax_a.annotate("", xy=(8.52, 2.38), xytext=(7.48, 2.38),
+                  arrowprops=dict(arrowstyle="->", color="#263238", lw=2.6))
+    ax_a.text(8.0, 2.86, "68e88c0\n-65 行", ha="center", va="center",
+              fontsize=7.0, fontweight="bold", color="#C62828")
+
+    # Right container: day16f
+    ax_a.add_patch(FancyBboxPatch((8.55, 0.25), 7.25, 4.42, boxstyle="round,pad=0.06",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4))
+    ax_a.text(12.175, 4.34, "osbook_day16f（TaskB 削除 / 3 タスク）",
+              ha="center", va="center", fontsize=8.8, fontweight="bold", color="#1B5E20")
+    f_tasks = [
+        (3.22, "Lv 3", "ID=1  Main", "イベント時のみ起床", "#1565C0", "#FFFFFF"),
+        (1.82, "Lv 1", "ID=3  TaskTerminal (4→3)", "2 Hz カーソル点滅 / 入力", "#00838F", "#FFFFFF"),
+        (0.56, "Lv 0", "ID=2  TaskIdle (HLT)", "待機時常駐（Tick 98% HLT）", "#2E7D32", "#FFFFFF"),
+    ]
+    for y, lv, name, desc, fc, tc in f_tasks:
+        ax_a.add_patch(FancyBboxPatch((8.80, y), 6.75, 0.74, boxstyle="round,pad=0.04",
+                                      facecolor=fc, edgecolor="#263238", lw=1.0))
+        ax_a.text(9.23, y + 0.37, lv, ha="center", va="center", fontsize=7.0,
+                  fontweight="bold", color=tc)
+        ax_a.text(10.95, y + 0.37, name, ha="center", va="center", fontsize=7.3,
+                  fontweight="bold", color=tc)
+        ax_a.text(13.85, y + 0.37, desc, ha="center", va="center", fontsize=6.9, color=tc)
+
+    # S4 badge highlighting ID shift
+    ax_a.text(12.175, 2.86, "※ latest_id_ が 1 詰まり、TaskTerminal ID が 4 → 3 にシフト (S4)",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#E65100",
+              bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.0))
+
+    # ---- Panel B (bottom left): File line counts before/after ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FAFAFA")
+    files = ["main.cpp", "terminal.cpp", "terminal.hpp"]
+    before = [300, 249, 48]
+    after = [235, 241, 46]
+    deltas = [-65, -8, -2]
+    x = np.arange(len(files))
+    w = 0.34
+    b1 = ax_b.bar(x - w / 2, before, width=w, color="#90A4AE", edgecolor="#263238", label="day16e (変更前)")
+    b2 = ax_b.bar(x + w / 2, after, width=w, color="#2E7D32", edgecolor="#263238", label="day16f (変更後)")
+    for bar, v in zip(b1, before):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v + 5, f"{v}", ha="center", va="bottom",
+                  fontsize=7.6, color="#37474F", fontweight="bold")
+    for bar, v, d in zip(b2, after, deltas):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v + 5, f"{v}\n({d})", ha="center", va="bottom",
+                  fontsize=7.2, color="#1B5E20", fontweight="bold")
+    ax_b.set_xticks(x)
+    ax_b.set_xticklabels(files, fontsize=8.4, fontweight="bold")
+    ax_b.set_ylim(0, 365)
+    ax_b.set_ylabel("ファイル行数", fontsize=8.5, fontweight="bold")
+    ax_b.set_title("B. 変更 3 ファイルの行数差分（net +0 / -75 行）",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.legend(loc="upper right", fontsize=7.4, frameon=True)
+    ax_b.grid(axis="y", alpha=0.35, ls=":")
+
+    # ---- Panel C (bottom right): day16f boot desktop geometry (TaskB Window gone) ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.set_xlim(0, 800)
+    ax_c.set_ylim(540, 0)
+    ax_c.set_aspect("equal")
+    ax_c.axis("off")
+    ax_c.set_title("C. 起動直後のデスクトップ配置（800×600 上部）",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    # Desktop background + taskbar hint
+    ax_c.add_patch(Rectangle((0, 0), 800, 520, facecolor="#2D6E6E", edgecolor="#263238", lw=1.4))
+
+    def _draw_win(rx: int, ry: int, rw: int, rh: int, title: str, active: bool, body: str, ghost: bool = False) -> None:
+        if ghost:
+            ax_c.add_patch(Rectangle((rx, ry), rw, rh, facecolor="#FFCDD2", alpha=0.35,
+                                     edgecolor="#FF1744", lw=1.6, ls="--"))
+            ax_c.text(rx + rw / 2, ry + rh / 2 - 4, "TaskB Window\n(削除済)",
+                      ha="center", va="center", fontsize=6.4, fontweight="bold", color="#FFEBEE")
+            ax_c.text(rx + rw / 2, ry + rh + 12, "{100,100} 160×52",
+                      ha="center", va="top", fontsize=5.8, color="#FFCDD2")
+            return
+        ax_c.add_patch(Rectangle((rx, ry), rw, rh, facecolor="#C6C6C6", edgecolor="#212121", lw=1.1))
+        bar_col = "#000084" if active else "#848484"
+        ax_c.add_patch(Rectangle((rx + 3, ry + 3), rw - 6, 18, facecolor=bar_col, edgecolor="none"))
+        ax_c.text(rx + 8, ry + 12, title, va="center", ha="left", fontsize=6.3, color="#FFFFFF", fontweight="bold")
+        if title == "MikanTerm":
+            ax_c.add_patch(Rectangle((rx + 4, ry + 24), rw - 8, rh - 28, facecolor="#000000", edgecolor="#848484", lw=1.0))
+            ax_c.text(rx + 11, ry + 42, ">", va="center", ha="left", fontsize=7.6,
+                      color="#FFFFFF", family="monospace", fontweight="bold")
+            ax_c.add_patch(Rectangle((rx + 28, ry + 34), 8, 16, facecolor="#FFFFFF", edgecolor="none"))
+        else:
+            ax_c.add_patch(Rectangle((rx + 4, ry + 24), rw - 8, rh - 28,
+                                     facecolor="#FFFFFF" if "Text" in title else "#C6C6C6",
+                                     edgecolor="#848484", lw=0.8))
+            ax_c.text(rx + rw / 2, ry + 36, body, va="center", ha="center",
+                      fontsize=6.4, color="#000000", family="monospace")
+
+    _draw_win(100, 100, 160, 52, "TaskB Window", False, "", ghost=True)
+    _draw_win(300, 100, 160, 52, "Hello Window", False, "0000000150")
+    _draw_win(500, 100, 160, 52, "Text Box Test", False, "|")
+    _draw_win(100, 200, 496, 276, "MikanTerm", True, "")
+
+    ax_c.text(380, 164, "{300,100} 160×52", ha="center", va="top", fontsize=5.8, color="#ECEFF1")
+    ax_c.text(580, 164, "{500,100} 160×52", ha="center", va="top", fontsize=5.8, color="#ECEFF1")
+    ax_c.text(348, 488, "{100,200} 496×276 (起動直後からアクティブ / 青タイトルバー)",
+              ha="center", va="top", fontsize=6.4, fontweight="bold", color="#FFFFFF")
+
+    fig.suptitle(
+        "図 16.16: タスク構成と ID シフト (4→3)・変更行数・デスクトップ配置 (osbook_day16f)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.07)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_17_power_saving_timeline_and_metrics(output_path: Path | str) -> Path:
+    """Figure 16.17: 1.5 s CPU state timeline, 60 s cumulative pixels, and wakeup/HLT breakdown."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    m_e = PowerSavingSchedulerSimulator.simulate("day16e", 6000)
+    m_f = PowerSavingSchedulerSimulator.simulate("day16f", 6000)
+    m_b = PowerSavingSchedulerSimulator.simulate("bonus", 6000)
+
+    fig = plt.figure(figsize=(16.5, 9.0), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, width_ratios=[1.12, 1.0], height_ratios=[1.05, 1.0], hspace=0.38, wspace=0.18)
+
+    # ---- Panel A (top, full width): 1.5 s (150 ticks) CPU execution timeline ----
+    ax_a = fig.add_subplot(gs[0, :])
+    ax_a.set_facecolor("#FAFAFA")
+    n_show = 150  # 1.5 seconds
+    xs = np.arange(1, n_show + 1) * 0.01  # seconds
+
+    rows_data = [
+        ("bonus\n(発展案)", m_b["timeline"][:n_show], 0.2),
+        ("day16f\n(実コード)", m_f["timeline"][:n_show], 1.2),
+        ("day16e\n(TaskB あり)", m_e["timeline"][:n_show], 2.2),
+    ]
+    color_map = {0: "#43A047", 1: "#1E88E5", 2: "#D32F2F"}
+    for _, states, y0 in rows_data:
+        for i, st in enumerate(states):
+            ax_a.add_patch(Rectangle((i * 0.01, y0), 0.0102, 0.72, facecolor=color_map[st], edgecolor="none"))
+        ax_a.add_patch(Rectangle((0, y0), 1.5, 0.72, facecolor="none", edgecolor="#263238", lw=0.9))
+
+    ax_a.set_xlim(0, 1.5)
+    ax_a.set_ylim(0.0, 3.30)
+    ax_a.set_yticks([0.56, 1.56, 2.56])
+    ax_a.set_yticklabels([r[0] for r in rows_data], fontsize=8.4, fontweight="bold")
+    ax_a.set_xlabel("経過時間 [s]（1 ティック = 10 ms / 100 Hz）", fontsize=8.5, fontweight="bold")
+    ax_a.set_title("A. 先頭 1.5 秒（150 ticks）の CPU 実行状態タイムライン比較",
+                   fontsize=10.4, fontweight="bold", color="#1A237E", pad=26)
+
+    # Mark 0.5 s cursor blink intervals
+    for tx in (0.5, 1.0, 1.5):
+        ax_a.axvline(tx, color="#263238", ls="--", lw=0.8, alpha=0.55)
+        ax_a.text(tx - 0.012, 3.00, f"t={tx:.1f}s (点滅)", ha="right", va="bottom",
+                  fontsize=6.8, color="#37474F", fontweight="bold")
+
+    legend_handles = [
+        Rectangle((0, 0), 1, 1, facecolor="#D32F2F", edgecolor="#263238", label="TaskB↔Main 連続描画スピン (HLT 不可)"),
+        Rectangle((0, 0), 1, 1, facecolor="#1E88E5", edgecolor="#263238", label="イベント起床ティック (0.5 s 周期バースト)"),
+        Rectangle((0, 0), 1, 1, facecolor="#43A047", edgecolor="#263238", label="TaskIdle HLT 省電力待機"),
+    ]
+    ax_a.legend(handles=legend_handles, loc="lower center", bbox_to_anchor=(0.5, 1.015),
+                ncol=3, fontsize=7.2, frameon=True, facecolor="#FFFFFF")
+
+    # ---- Panel B (bottom left): 60 s cumulative pixels drawn (log scale) ----
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.set_facecolor("#FAFAFA")
+    ts = np.arange(1, 6001) * 0.01
+    ax_b.plot(ts, np.array(m_e["cumulative_pixels"]) / 1e6, color="#D32F2F", lw=2.2,
+              label=f"day16e (TaskB): {m_e['total_pixels_drawn']/1e6:.1f} M px")
+    ax_b.plot(ts, np.array(m_f["cumulative_pixels"]) / 1e6, color="#1565C0", lw=2.2,
+              label=f"day16f (実コード): {m_f['total_pixels_drawn']/1e6:.2f} M px")
+    ax_b.plot(ts, np.array(m_b["cumulative_pixels"]) / 1e6, color="#2E7D32", lw=2.2, ls="--",
+              label=f"bonus (停止+差分): {m_b['total_pixels_drawn']/1e6:.2f} M px")
+    ax_b.set_yscale("log")
+    ax_b.set_xlim(0, 60)
+    ax_b.set_ylim(1e-3, 300)
+    ax_b.set_xlabel("経過時間 [s]", fontsize=8.4, fontweight="bold")
+    ax_b.set_ylabel("累積再描画画素数 [百万 px, 対数]", fontsize=8.3, fontweight="bold")
+    ax_b.set_title("B. 60 秒間の累積再描画ピクセル数（day16e→16f で 33.86× 削減）",
+                   fontsize=9.6, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.legend(loc="lower right", fontsize=7.0, frameon=True)
+    ax_b.grid(True, which="both", alpha=0.30, ls=":")
+
+    # ---- Panel C (bottom right): 60 s summary bar comparison ----
+    ax_c = fig.add_subplot(gs[1, 1])
+    ax_c.set_facecolor("#FAFAFA")
+    cats = ["HLT 比率\n[%]", "main_window\n再描画 [回]", "kLayerFinish\n無駄起床 [回]", "IF=0 リーク\n到達 [回]"]
+    vals_e = [m_e["hlt_ratio"] * 100.0, m_e["main_window_redraws"], m_e["spurious_layer_finish_wakeups"], m_e["if0_leak_hits"]]
+    vals_f = [m_f["hlt_ratio"] * 100.0, m_f["main_window_redraws"], m_f["spurious_layer_finish_wakeups"], m_f["if0_leak_hits"]]
+    vals_b = [m_b["hlt_ratio"] * 100.0, m_b["main_window_redraws"], m_b["spurious_layer_finish_wakeups"], m_b["if0_leak_hits"]]
+
+    x = np.arange(len(cats))
+    w = 0.25
+    b_e = ax_c.bar(x - w, [max(v, 0.4) for v in vals_e], width=w, color="#D32F2F", edgecolor="#263238", label="day16e")
+    b_f = ax_c.bar(x, [max(v, 0.4) for v in vals_f], width=w, color="#1565C0", edgecolor="#263238", label="day16f")
+    b_b = ax_c.bar(x + w, [max(v, 0.4) for v in vals_b], width=w, color="#2E7D32", edgecolor="#263238", label="bonus")
+    ax_c.set_yscale("log")
+    ax_c.set_ylim(0.3, 28000)
+
+    for bars, raw_vals in ((b_e, vals_e), (b_f, vals_f), (b_b, vals_b)):
+        for bar, rv in zip(bars, raw_vals):
+            lbl = f"{rv:.0f}" if rv >= 1 else "0"
+            ax_c.text(bar.get_x() + bar.get_width() / 2, bar.get_height() * 1.15, lbl,
+                      ha="center", va="bottom", fontsize=5.8, fontweight="bold", color="#263238")
+
+    ax_c.set_xticks(x)
+    ax_c.set_xticklabels(cats, fontsize=7.4, fontweight="bold")
+    ax_c.set_ylabel("値（対数表示 / 0 は底線に配置）", fontsize=8.0, fontweight="bold")
+    ax_c.set_title("C. 60 秒間の省電力・品質指標比較（S2 / S3 / HLT）",
+                   fontsize=9.6, fontweight="bold", color="#1A237E", pad=8)
+    ax_c.legend(loc="upper right", fontsize=7.2, frameon=True)
+    ax_c.grid(axis="y", alpha=0.35, ls=":")
+
+    fig.suptitle(
+        "図 16.17: 省電力化の効果 — CPU 実行タイムライン・累積画素数・品質指標 (osbook_day16f)",
+        fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
+    )
+    fig.subplots_adjust(left=0.07, right=0.97, top=0.89, bottom=0.09)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch16_18_day16f_commits_and_pitfalls(output_path: Path | str) -> Path:
+    """Figure 16.18: osbook_day16f commits, S2/S3 blink-burst sequence, and S1-S6 audit matrix."""
+    _configure_ch16_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.5, 9.6), dpi=300, facecolor="#FFFFFF")
+    gs = GridSpec(2, 2, height_ratios=[1.02, 1.12], width_ratios=[0.95, 1.2], hspace=0.32, wspace=0.14)
+
+    # ---- Panel A (top left): Commit summary & net deletion breakdown ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_facecolor("#FAFAFA")
+    labels = ["87a4bad\nreview tags\n(terminal.*)", "68e88c0\nremove TaskB\n(main.cpp)"]
+    dels = [10, 65]
+    cols = ["#FB8C00", "#2E7D32"]
+    bars = ax_a.bar(labels, dels, width=0.52, color=cols, edgecolor="#263238", lw=1.1)
+    for bar, d in zip(bars, dels):
+        ax_a.text(bar.get_x() + bar.get_width() / 2, d + 2, f"-{d} 行",
+                  ha="center", va="bottom", fontsize=9.0, fontweight="bold", color="#1A237E")
+    ax_a.set_ylim(0, 88)
+    ax_a.set_ylabel("削除行数（追加 0 行）", fontsize=8.5, fontweight="bold")
+    ax_a.set_title("A. osbook_day16f 2 コミット（2019-10-02）",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="y", alpha=0.35, ls=":")
+    ax_a.text(
+        0.5, 0.93,
+        "合計: 3 ファイル / +0 行 / -75 行\n※ 16.5 ab695ed (2019-10-27) は後日 cherry-pick",
+        transform=ax_a.transAxes, ha="center", va="top",
+        fontsize=6.6, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF8E1", edgecolor="#F9A825"),
+    )
+
+    # ---- Panel B (top right): S2 & S3 actual 0.5 s timer burst sequence ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_facecolor("#FFFFFF")
+    ax_b.set_xlim(0, 10)
+    ax_b.set_ylim(0, 4.9)
+    ax_b.axis("off")
+    ax_b.set_title("B. 0.5 s 点滅バースト内の S2 (IF=0) / S3 (二重再描画) 連鎖",
+                   fontsize=9.8, fontweight="bold", color="#1A237E", pad=8)
+
+    lanes = [(1.2, "LAPIC/Timer"), (3.8, "Main (ID=1, Lv3)"), (6.5, "Terminal (ID=3, Lv1)"), (8.9, "Idle (Lv0)")]
+    for lx, ltitle in lanes:
+        ax_b.add_patch(FancyBboxPatch((lx - 1.0, 4.15), 2.0, 0.52, boxstyle="round,pad=0.04",
+                                      facecolor="#1A237E", edgecolor="#263238", lw=0.9))
+        ax_b.text(lx, 4.41, ltitle, ha="center", va="center", fontsize=6.5,
+                  fontweight="bold", color="#FFFFFF")
+        ax_b.plot([lx, lx], [0.22, 4.12], color="#90A4AE", lw=1.2, ls=":")
+
+    seq_steps = [
+        (3.75, 1.2, 3.8, "kTimerTimeout (1)", "#1565C0"),
+        (3.25, 3.8, 3.8, "text_window + main_window (1回目: 8,320px)", "#EF6C00"),
+        (2.75, 3.8, 6.5, "SendMessage(3, *msg)", "#1565C0"),
+        (2.25, 6.5, 6.5, "S2: sti 漏れ IF=0 で BlinkCursor()", "#C62828"),
+        (1.75, 6.5, 3.8, "kLayer(DrawArea, 7×15=105px)", "#00838F"),
+        (1.25, 3.8, 3.8, "S3: main_window 2回目 (8,320px!)", "#C62828"),
+        (0.75, 3.8, 6.5, "S3: kLayerFinish (無駄起床 → break)", "#FB8C00"),
+        (0.32, 6.5, 8.9, "全タスク睡眠 → HLT 待機へ復帰", "#2E7D32"),
+    ]
+    for sy, x1, x2, label, col in seq_steps:
+        if x1 == x2:
+            ax_b.add_patch(FancyBboxPatch((x1 - 1.58, sy - 0.175), 3.16, 0.35,
+                                          boxstyle="round,pad=0.03", facecolor="#FFF3E0" if col != "#C62828" else "#FFEBEE",
+                                          edgecolor=col, lw=1.1))
+            ax_b.text(x1, sy, label, ha="center", va="center", fontsize=5.8,
+                      fontweight="bold", color=col)
+        else:
+            ax_b.annotate("", xy=(x2, sy), xytext=(x1, sy),
+                          arrowprops=dict(arrowstyle="->", color=col, lw=1.7))
+            ax_b.text((x1 + x2) / 2, sy + 0.13, label, ha="center", va="bottom",
+                      fontsize=5.8, fontweight="bold", color=col)
+
+    # ---- Panel C (bottom, full width): S1-S6 Pitfall Audit Matrix ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.set_facecolor("#FFFFFF")
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day16f (省電力化) 6 大落とし穴・設計監査マトリクス (S1〜S6)",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    def _wrap_cjk(text: str, width: int) -> str:
+        # Word-aware CJK/ASCII wrapper to avoid splitting tokens like 'TaskB' or '16,640'
+        tokens: list[str] = []
+        buf = ""
+        for ch in text:
+            if ord(ch) > 127:
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(ch)
+            elif ch == " ":
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(" ")
+            else:
+                buf += ch
+        if buf:
+            tokens.append(buf)
+        lines_out: list[str] = []
+        cur = ""
+        cur_w = 0
+        for tok in tokens:
+            tw = sum(2 if ord(c) > 127 else 1 for c in tok)
+            if cur_w + tw > width and cur:
+                lines_out.append(cur.rstrip())
+                if tok == " ":
+                    cur = ""
+                    cur_w = 0
+                    continue
+                cur = tok
+                cur_w = tw
+            else:
+                cur += tok
+                cur_w += tw
+        if cur:
+            lines_out.append(cur.rstrip())
+        return "\n".join(lines_out)
+
+    pitfalls = Day16fDiffCatalog.audit_pitfalls()
+    cell_text = [
+        [
+            p["id"],
+            p["severity"],
+            _wrap_cjk(p["title"], 28),
+            _wrap_cjk(p["file"], 30),
+            _wrap_cjk(p["detail"], 68),
+            _wrap_cjk(p["fix"], 40),
+        ]
+        for p in pitfalls
+    ]
+    table = ax_c.table(
+        cellText=cell_text,
+        colLabels=["ID", "重要度", "監査項目・落とし穴", "該当箇所", "現象・根拠", "推奨対策"],
+        cellLoc="left",
+        colWidths=[0.04, 0.055, 0.175, 0.16, 0.355, 0.215],
+        loc="center",
+        bbox=[0.0, 0.0, 1.0, 0.96],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(6.65)
+    sev_bg = {"高": "#FFEBEE", "中": "#FFF8E1", "低": "#E8F5E9"}
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor("#B0BEC5")
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.4)
+        else:
+            p = pitfalls[r - 1]
+            cell.set_facecolor(sev_bg[p["severity"]] if c == 1 else ("#FAFAFA" if r % 2 == 0 else "#FFFFFF"))
+            if c in (0, 1):
+                cell.set_text_props(fontweight="bold", ha="center")
+            elif c == 2:
+                cell.set_text_props(fontweight="bold", color="#1A237E")
+            elif c == 3:
+                cell.set_text_props(fontsize=6.4, color="#37474F")
+
+    fig.suptitle(
+        "図 16.18: osbook_day16f コミット内訳・0.5 s バースト連鎖・6 大監査項目 (S1〜S6)",
         fontsize=12.2, fontweight="bold", color="#0D47A1", y=0.985,
     )
     fig.subplots_adjust(left=0.04, right=0.97, top=0.90, bottom=0.05)
