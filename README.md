@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-971%20passed%20(ch17%2031%2F31)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-57.0%25%20(130%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-976%20passed%20(ch18%205%2F5)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-57.5%25%20(131%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -105,7 +105,7 @@ cmake --build build
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal`、部分再描画高速化 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | `[x]` 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | [`17_Exercises.ipynb`](17/17_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
+| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[-]` 進行中 (1/5) |
 | **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[ ]` 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST、`PutString`、`SyscallExit`、スタック復帰、ウィンドウ生成API | `21_Exercises.ipynb` | `[ ]` 未着手 (0/10) |
@@ -343,6 +343,12 @@ cmake --build build
 | [`17.4_Loading_FAT_Volume_into_Memory.ipynb`](17/17.4_Loading_FAT_Volume_into_Memory.ipynb) | 17.4 ボリュームを読み出す（`osbook_day17a`・2コミット `85f34e7`/`5b6c38c` `+147/-22`・UEFI 2段 `OpenProtocol` `LoadedImage→DeviceHandle→BlockIo`・2経路読込 `\fat_disk` vs `ReadBlocks(LBA=0)`・コラム17.1 `16 MiB` 上限検算 `14,780/203,196`=`7.274%` & FAT32最小 `32.0 MiB`・第4引数 `RCX` 透過転送・`IsAvailable(kEfiLoaderData)==false` 保護・先頭 256 B `16×16` ヘキサダンプ・6大落とし穴 `V1`〜`V6`・C++20/ASan/UBSan/CMake/`ctest` 4/4 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.4_Loading_FAT_Volume_into_Memory.ipynb) |
 | [`17.5_Implementing_ls_Command.ipynb`](17/17.5_Implementing_ls_Command.ipynb) | 17.5 lsコマンド（`osbook_day17b`・3コミット `c48f58f`/`befe970`/`58face1` `+179/-34`・`kernel/fat.hpp` 104行/`fat.cpp` 42行新設・`GetClusterAddr()` 分離＋`template <class T> GetSectorByCluster`・`ReadName()` ADL 解決・クラスタ `#2` 32枠走査＆`MikanTerm` 60×15 再現・6大監査項目 `L1`〜`L6` (`cluster<2`/`kVolumeID`/単一クラスタ32枠制限/`signed char 0xE5`/`BPB`未検証/ADL・`<cstdio>`)・C++20/ASan/UBSan/CMake/`ctest` 5/5 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.5_Implementing_ls_Command.ipynb) |
 | [`17_Exercises.ipynb`](17/17_Exercises.ipynb) | 第17章 演習問題（17.1〜17.5 + コラム17.1 `osbook_day16f`→`day17a`〜`17b` 全5コミット・7ファイル `+292/-22`・30監査項目総合演習：スラック数理・`fatgen103`・FAT32 28bit EOC、90B `BPB` vs 96B 崩壊・領域境界・`203,196`クラスタ、32B `DirectoryEntry` (`align 1→4`)・LFN `0x0F`/`0x1B`・DOS日時、`day17a` 16 MiB上限 (`7.274%`)・`RCX`・`EfiLoaderData`保護、`day17b` `GetSectorByCluster<T>`・32枠制限 (`L3`)・`signed char 0xE5`罠 (`L4`)・C++20/ASan/UBSan/CMake/`ctest`（警告ゼロ・6/6）・300 DPI 図版2枚・10問自己採点テスト(100%)・5軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17_Exercises.ipynb) |
+
+### 第18章 アプリケーション (`18/`)
+
+| ノートブック | 内容 | Colab で開く |
+|---|---|:---:|
+| [`18.1_Traversing_FAT_Cluster_Chains.ipynb`](18/18.1_Traversing_FAT_Cluster_Chains.ipynb) | 18.1 ファイルアロケーションテーブル（`osbook_day18a`・3コミット `1e60d0b`/`6c0262f`/`6cdcc1b` 5ファイル `+131/-23`・`bytes_per_cluster`・`kEndOfClusterchain=0x0ffffffflu`・`NextCluster()`・複数クラスタ `FindFile()` `#2→#3`・`NameIsEqual()`・`cat` コマンド＆`Print(char)` 分離・`DrawCursor` `2,075×` 削減・6大監査項目 `C1`〜`C6`（28-bitマスク欠落/NULL逆参照/`s[64]` `48 B`境界/`toupper` UB・8.3エッジケース/`0x00`/`0xE5`/`0x0F`/循環未防御/`ls`単一枠継続）・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/18/18.1_Traversing_FAT_Cluster_Chains.ipynb) |
 
 
 

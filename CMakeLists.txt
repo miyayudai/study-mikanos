@@ -412,6 +412,10 @@ add_test(NAME test_ch17_ls_command COMMAND ch17_ls_command)
 add_executable(ch17_os_chapter17_exercises src/ch17/os_chapter17_exercises.cpp)
 add_test(NAME test_ch17_os_chapter17_exercises COMMAND ch17_os_chapter17_exercises)
 
+# Chapter 18
+add_executable(ch18_fat_chain src/ch18/os_chapter18_fat_chain.cpp)
+add_test(NAME test_ch18_fat_chain COMMAND ch18_fat_chain)
+
 
 
 

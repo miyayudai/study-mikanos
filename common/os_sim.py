@@ -74460,3 +74460,744 @@ def plot_chapter17_mastery_radar(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 18.1: FAT Cluster Chains & cat Command (osbook_day18a)
+# =============================================================================
+
+
+class Day18aFatChainCatalog:
+    """Verified diff metadata and audit pitfalls for osbook_day17b..osbook_day18a."""
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "1e60d0b",
+            "date": "2019-10-15",
+            "title": "remove review tags",
+            "files": 4,
+            "add": 0,
+            "del": 12,
+            "note": "day17b 書籍用 #@@range タグ整理",
+        },
+        {
+            "sha": "6c0262f",
+            "date": "2019-10-15",
+            "title": "implement cat command (multi-cluster)",
+            "files": 4,
+            "add": 131,
+            "del": 13,
+            "note": "bytes_per_cluster / NextCluster / FindFile / NameIsEqual / cat / Print(char)",
+        },
+        {
+            "sha": "6cdcc1b",
+            "date": "2019-10-18",
+            "title": "add review tag",
+            "files": 1,
+            "add": 2,
+            "del": 0,
+            "note": "fat.hpp DirectoryEntry に #@@range タグ付与",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "kernel/fat.cpp", "add": 60, "del": 4},
+        {"path": "kernel/fat.hpp", "add": 24, "del": 2},
+        {"path": "kernel/main.cpp", "add": 0, "del": 2},
+        {"path": "kernel/terminal.cpp", "add": 46, "del": 15},
+        {"path": "kernel/terminal.hpp", "add": 1, "del": 0},
+    ]
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "C1",
+                "title": "NextCluster 28-bit マスク欠落",
+                "cause": "fat[cluster] の上位4 bit 予約領域 (0xF0000000) を未マスク。0x1000000B が偽 EOC 扱い",
+                "fix": "fat[cluster] & 0x0fffffffu を適用し、cluster<2・範囲外・循環を検証",
+            },
+            {
+                "id": "C2",
+                "title": "cat 引数なし NULL 逆参照",
+                "cause": "echo と異なり if (first_arg) 欠落。nullptr が FindFile→NameIsEqual で即クラッシュ",
+                "fix": "cat 呼び出し前に if (!first_arg) で使用法表示し早期 return",
+            },
+            {
+                "id": "C3",
+                "title": "sprintf s[64] バッファ溢れ",
+                "cause": "'no such file: \\n\\0' で 16 B 消費し実質 48 B 上限 (linebuf_ は最大 123 B)",
+                "fix": "snprintf(s, sizeof(s), ...) を使用、または Print() 分割出力へ変更",
+            },
+            {
+                "id": "C4",
+                "title": "NameIsEqual toupper UB & 8.3 罠",
+                "cause": "符号付き char 負値で UB。8 文字超名で拡張子浸食、複数 '.' で i83=7 巻戻し",
+                "fix": "static_cast<unsigned char> を付与し、'.' 位置と長さを厳密検査",
+            },
+            {
+                "id": "C5",
+                "title": "FindFile 終端/削除/LFN/循環 未処理",
+                "cause": "0x00 停止・0xE5/0x0F スキップなし。ループ内 directory_cluster==0・循環防御なし",
+                "fix": "0x00 で即終了、0xE5/kLongName 除外、visited/上限で循環遮断",
+            },
+            {
+                "id": "C6",
+                "title": "ls 単一枠継続・乗算型・制御文字",
+                "cause": "ls は依然 32 枠上限。rsv*bps は int 昇格、cat は \\r/\\0 等と符号比較警告が未対処",
+                "fix": "ls も NextCluster 化、static_cast<uintptr_t> 明示、制御文字フィルタ検討",
+            },
+        ]
+
+
+class FatChainSimulator:
+    """Host-side simulator matching osbook_day18a fat.cpp / terminal.cpp cat."""
+
+    FAT32_ENTRY_MASK: int = 0x0FFF_FFFF
+    FAT32_EOC_MIN: int = 0x0FFF_FFF8
+    END_OF_CLUSTERCHAIN: int = 0x0FFF_FFFF
+    BAD_CLUSTER: int = 0x0FFF_FFF7
+
+    @classmethod
+    def classify_entry(cls, raw_entry: int, mask_upper_4bits: bool = True) -> str:
+        val = (raw_entry & cls.FAT32_ENTRY_MASK) if mask_upper_4bits else (raw_entry & 0xFFFF_FFFF)
+        if val == 0:
+            return "free"
+        if val == 1:
+            return "reserved"
+        if val == cls.BAD_CLUSTER:
+            return "bad"
+        if val >= cls.FAT32_EOC_MIN:
+            return "eoc"
+        if 0x0FFF_FFF0 <= val <= 0x0FFF_FFF6:
+            return "reserved_high"
+        return "next"
+
+    @classmethod
+    def next_cluster(
+        cls,
+        fat_table: list[int],
+        cluster: int,
+        mask_upper_4bits: bool = True,
+    ) -> int:
+        if cluster < 0 or cluster >= len(fat_table):
+            raise IndexError(f"cluster index out of range: {cluster}")
+        raw = fat_table[cluster] & 0xFFFF_FFFF
+        nxt = (raw & cls.FAT32_ENTRY_MASK) if mask_upper_4bits else raw
+        if nxt >= cls.FAT32_EOC_MIN:
+            return cls.END_OF_CLUSTERCHAIN
+        return nxt
+
+    @classmethod
+    def trace_chain(
+        cls,
+        fat_table: list[int],
+        start_cluster: int,
+        mask_upper_4bits: bool = True,
+    ) -> dict[str, object]:
+        chain: list[int] = []
+        raw_entries: list[int] = []
+        visited: set[int] = set()
+        cycle_detected = False
+        terminated_by = "eoc"
+        c = start_cluster
+
+        while c != 0 and c != cls.END_OF_CLUSTERCHAIN:
+            if c in visited:
+                cycle_detected = True
+                terminated_by = "cycle"
+                break
+            if c < 2 or c >= len(fat_table):
+                terminated_by = "oob"
+                break
+            visited.add(c)
+            chain.append(c)
+            raw = fat_table[c] & 0xFFFF_FFFF
+            raw_entries.append(raw)
+            nxt = cls.next_cluster(fat_table, c, mask_upper_4bits=mask_upper_4bits)
+            if nxt == 0:
+                terminated_by = "zero"
+                break
+            if nxt == cls.END_OF_CLUSTERCHAIN:
+                terminated_by = "eoc_masked" if (raw != (raw & cls.FAT32_ENTRY_MASK) and mask_upper_4bits) else (
+                    "false_eoc" if (raw != (raw & cls.FAT32_ENTRY_MASK) and not mask_upper_4bits and (raw & cls.FAT32_ENTRY_MASK) < cls.FAT32_EOC_MIN) else "eoc"
+                )
+                break
+            c = nxt
+
+        if start_cluster == 0:
+            terminated_by = "zero"
+
+        return {
+            "chain": chain,
+            "raw_entries": raw_entries,
+            "cycle_detected": cycle_detected,
+            "terminated_by": terminated_by,
+        }
+
+    @staticmethod
+    def name_to_83_trace(name: str) -> dict[str, object]:
+        name83 = bytearray([0x20] * 11)
+        steps: list[dict[str, object]] = []
+        i = 0
+        i83 = 0
+        overflow_ext = False
+        dot_resets = 0
+        while i < len(name) and i83 < 11:
+            ch = name[i]
+            if ch == ".":
+                dot_resets += 1
+                steps.append({"i": i, "ch": ch, "action": "reset i83->7"})
+                i83 = 7
+            else:
+                up = ch.upper().encode("ascii", errors="replace")[0]
+                if i83 >= 8 and dot_resets == 0:
+                    overflow_ext = True
+                name83[i83] = up
+                steps.append({"i": i, "ch": ch, "slot": i83, "val": chr(up)})
+            i += 1
+            i83 += 1
+        return {
+            "name83": bytes(name83),
+            "steps": steps,
+            "dot_resets": dot_resets,
+            "overflow_ext": overflow_ext,
+        }
+
+    @classmethod
+    def name_is_equal_day18a(cls, entry_raw11: bytes, name: str) -> bool:
+        if len(entry_raw11) != 11:
+            raise ValueError("entry_raw11 must be 11 bytes")
+        return bytes(cls.name_to_83_trace(name)["name83"]) == entry_raw11
+
+    @staticmethod
+    def build_demo_volume() -> dict[str, object]:
+        bps = 512
+        spc = 2
+        bytes_per_cluster = bps * spc  # 1024
+        reserved = 2
+        num_fats = 1
+        fat_size_32 = 1  # 128 uint32 entries
+        fat_table = [0] * 128
+        fat_table[0] = 0x0FFF_FFF8
+        fat_table[1] = 0x0FFF_FFFF
+        # Root dir chain: #2 -> #3 -> EOC
+        fat_table[2] = 3
+        fat_table[3] = 0x0FFF_FFFF
+        # Fragmented README.TXT: #5 -> #8 -> #6 -> EOC (2,075 B)
+        fat_table[5] = 8
+        fat_table[8] = 6
+        fat_table[6] = 0x0FFF_FFF8
+        # Masked upper-4-bit file MASKED.TXT: #10 -> 0x1000000B -> 0x2FFFFFFF
+        fat_table[10] = 0x1000_000B
+        fat_table[11] = 0x2FFF_FFFF
+        # Corrupt loop file LOOP.TXT: #13 -> #14 -> #13
+        fat_table[13] = 14
+        fat_table[14] = 13
+
+        dir_c2 = [
+            {"raw": f"FILE{i:02d}  TXT".encode("ascii"), "attr": 0x20, "cluster": 19, "size": 10}
+            for i in range(32)
+        ]
+        dir_c3 = [
+            {"raw": b"README  TXT", "attr": 0x20, "cluster": 5, "size": 2075},
+            {"raw": b"MASKED  TXT", "attr": 0x20, "cluster": 10, "size": 1030},
+            {"raw": b"LOOP    TXT", "attr": 0x20, "cluster": 13, "size": 200},
+            {"raw": b"EMPTY   TXT", "attr": 0x20, "cluster": 0, "size": 0},
+        ]
+        while len(dir_c3) < 32:
+            dir_c3.append({"raw": bytes(11), "attr": 0x00, "cluster": 0, "size": 0})
+
+        p5 = b"A" * 1024
+        p8 = b"B" * 1024
+        p6 = b"END-OF-MULTI-CLUSTER-FILE!\n"
+        cluster_data = {
+            5: p5,
+            8: p8,
+            6: p6,
+            10: b"M" * 1024,
+            11: b"FAT32!",
+        }
+        return {
+            "bps": bps,
+            "spc": spc,
+            "bytes_per_cluster": bytes_per_cluster,
+            "reserved": reserved,
+            "num_fats": num_fats,
+            "fat_size_32": fat_size_32,
+            "root_cluster": 2,
+            "fat_table": fat_table,
+            "dir_clusters": {2: dir_c2, 3: dir_c3},
+            "cluster_data": cluster_data,
+        }
+
+    @classmethod
+    def simulate_find_file(
+        cls,
+        dir_clusters: dict[int, list[dict[str, object]]],
+        fat_table: list[int],
+        name: str | None,
+        root_cluster: int = 2,
+        safe_mode: bool = True,
+    ) -> dict[str, object]:
+        if name is None:
+            return {"entry": None, "error": "null_ptr", "clusters_visited": 0, "slots_scanned": 0}
+        if safe_mode and name == "":
+            return {"entry": None, "error": "empty_name", "clusters_visited": 0, "slots_scanned": 0}
+
+        cur = root_cluster
+        visited: set[int] = set()
+        clusters_visited = 0
+        slots_scanned = 0
+        stopped_on_end = False
+
+        while cur != 0 and cur != cls.END_OF_CLUSTERCHAIN:
+            if cur in visited:
+                return {"entry": None, "error": "cycle", "clusters_visited": clusters_visited, "slots_scanned": slots_scanned}
+            visited.add(cur)
+            clusters_visited += 1
+            entries = dir_clusters.get(cur, [])
+            for entry in entries:
+                slots_scanned += 1
+                raw = bytes(entry["raw"])  # type: ignore[arg-type]
+                if safe_mode:
+                    if raw[0] == 0x00:
+                        stopped_on_end = True
+                        return {"entry": None, "error": None, "clusters_visited": clusters_visited, "slots_scanned": slots_scanned, "stopped_on_end": stopped_on_end}
+                    if raw[0] == 0xE5 or entry["attr"] == 0x0F:
+                        continue
+                if cls.name_is_equal_day18a(raw, name):
+                    return {"entry": entry, "error": None, "clusters_visited": clusters_visited, "slots_scanned": slots_scanned, "stopped_on_end": stopped_on_end}
+            cur = cls.next_cluster(fat_table, cur, mask_upper_4bits=safe_mode)
+
+        return {"entry": None, "error": None, "clusters_visited": clusters_visited, "slots_scanned": slots_scanned, "stopped_on_end": stopped_on_end}
+
+    @classmethod
+    def simulate_cat(
+        cls,
+        vol: dict[str, object],
+        first_arg: str | None,
+        safe_mode: bool = True,
+    ) -> dict[str, object]:
+        fat_table: list[int] = vol["fat_table"]  # type: ignore[assignment]
+        dir_clusters: dict[int, list[dict[str, object]]] = vol["dir_clusters"]  # type: ignore[assignment]
+        cluster_data: dict[int, bytes] = vol["cluster_data"]  # type: ignore[assignment]
+        bpc: int = int(vol["bytes_per_cluster"])  # type: ignore[arg-type]
+
+        found = cls.simulate_find_file(dir_clusters, fat_table, first_arg, root_cluster=int(vol["root_cluster"]), safe_mode=safe_mode)  # type: ignore[arg-type]
+        if found["error"] == "null_ptr":
+            return {"output": "", "chain": [], "bytes_read": 0, "draw_cursor_calls": 0, "error": "null_ptr"}
+        entry = found["entry"]
+        if entry is None:
+            msg = f"no such file: {first_arg}\n"
+            return {"output": msg, "chain": [], "bytes_read": 0, "draw_cursor_calls": 2, "error": "not_found", "msg_bytes_with_nul": len(msg.encode("ascii")) + 1}
+
+        remain = int(entry["size"])  # type: ignore[arg-type]
+        cluster = int(entry["cluster"])  # type: ignore[arg-type]
+        chain_info = cls.trace_chain(fat_table, cluster, mask_upper_4bits=safe_mode)
+        out = bytearray()
+        for c in chain_info["chain"]:  # type: ignore[union-attr]
+            chunk = cluster_data.get(int(c), b"\x00" * bpc)
+            take = min(bpc, remain, len(chunk))
+            out.extend(chunk[:take])
+            remain -= take
+            if remain <= 0:
+                break
+        return {
+            "output": out.decode("ascii", errors="replace"),
+            "chain": chain_info["chain"],
+            "terminated_by": chain_info["terminated_by"],
+            "bytes_read": len(out),
+            "draw_cursor_calls": 2,
+            "unbatched_cursor_calls": 2 * len(out),
+            "error": "cycle" if chain_info["cycle_detected"] else None,
+        }
+
+
+def generate_ch18_01_day18a_diff_and_fat32_entry_bits(output_path: Path | str) -> Path:
+    """Fig 18.1: osbook_day17b..day18a commits/file diff and 32-bit FAT32 table entry layout."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.8), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.95, 1.15], width_ratios=[1.05, 1.12], hspace=0.34, wspace=0.18)
+
+    # Panel A: 5-file net diff
+    ax_a = fig.add_subplot(gs[0, 0])
+    files = list(reversed(Day18aFatChainCatalog.DIFF_FILES))
+    labels = [str(f["path"]) for f in files]
+    adds = [int(f["add"]) for f in files]
+    dels = [-int(f["del"]) for f in files]
+    y = list(range(len(files)))
+    ax_a.barh(y, adds, color="#2E7D32", alpha=0.88, height=0.56, label="追加 (+131 行)")
+    ax_a.barh(y, dels, color="#C62828", alpha=0.88, height=0.56, label="削除 (-23 行)")
+    ax_a.axvline(0, color="#37474F", linewidth=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_a.text(a + 1.5, i, f"+{a}", va="center", ha="left", fontsize=7.8, color="#1B5E20", fontweight="bold")
+        if d < 0:
+            ax_a.text(d - 1.5, i, f"{d}", va="center", ha="right", fontsize=7.8, color="#B71C1C", fontweight="bold")
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=8.0, fontfamily="DejaVu Sans Mono")
+    ax_a.set_xlim(-28, 76)
+    ax_a.set_xlabel("差分行数 (net +108 行)", fontsize=8.6)
+    ax_a.set_title("A. osbook_day17b -> day18a ファイル別差分 (5 ファイル)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="lower right", fontsize=7.8, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 3-commit timeline
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. 3 コミット進化タイムライン (1e60d0b -> 6c0262f -> 6cdcc1b)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    c_colors = ["#546E7A", "#1565C0", "#6A1B9A"]
+    for idx, (commit, col) in enumerate(zip(Day18aFatChainCatalog.COMMITS, c_colors)):
+        y0 = 0.67 - idx * 0.31
+        rect = patches.FancyBboxPatch(
+            (0.02, y0), 0.96, 0.24,
+            boxstyle="round,pad=0.015,rounding_size=0.02",
+            linewidth=1.5, edgecolor=col, facecolor="#F8FAFC",
+        )
+        ax_b.add_patch(rect)
+        badge = patches.FancyBboxPatch(
+            (0.04, y0 + 0.06), 0.16, 0.12,
+            boxstyle="round,pad=0.008,rounding_size=0.015",
+            linewidth=0, facecolor=col,
+        )
+        ax_b.add_patch(badge)
+        ax_b.text(0.12, y0 + 0.12, str(commit["sha"]), ha="center", va="center", color="#FFFFFF", fontsize=8.0, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_b.text(0.23, y0 + 0.155, str(commit["title"]), ha="left", va="center", color="#1A237E", fontsize=8.4, fontweight="bold")
+        f_word = "file" if int(commit["files"]) == 1 else "files"
+        ax_b.text(
+            0.23, y0 + 0.065,
+            f"{commit['files']} {f_word}  (+{commit['add']} / -{commit['del']})  |  {commit['note']}",
+            ha="left", va="center", color="#37474F", fontsize=7.0,
+        )
+        if idx < 2:
+            ax_b.annotate(
+                "", xy=(0.50, y0 - 0.06), xytext=(0.50, y0 - 0.005),
+                arrowprops=dict(arrowstyle="-|>", color="#455A64", lw=1.6),
+            )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: 32-bit FAT32 Table Entry Bitfield & C1 bug
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. FAT32 テーブルエントリ (32 bit) の構造と上位 4 bit マスク欠落バグ (C1)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    # Bitfield bar (Bits 31..28 reserved, Bits 27..0 cluster)
+    rsv_box = patches.Rectangle((0.03, 0.66), 0.16, 0.22, facecolor="#FFCDD2", edgecolor="#C62828", linewidth=1.8)
+    val_box = patches.Rectangle((0.19, 0.66), 0.78, 0.22, facecolor="#E3F2FD", edgecolor="#1565C0", linewidth=1.8)
+    ax_c.add_patch(rsv_box)
+    ax_c.add_patch(val_box)
+    ax_c.text(0.11, 0.77, "予約 (4 bit)\n常に保持・無視", ha="center", va="center", fontsize=8.0, color="#B71C1C", fontweight="bold")
+    ax_c.text(0.58, 0.77, "次クラスタ番号 / 特殊コード (有効 28 bit: mask = 0x0FFFFFFF)", ha="center", va="center", fontsize=9.2, color="#0D47A1", fontweight="bold")
+    ax_c.text(0.03, 0.91, "bit 31", ha="left", va="bottom", fontsize=7.2, fontfamily="DejaVu Sans Mono", color="#455A64")
+    ax_c.text(0.188, 0.91, "28", ha="right", va="bottom", fontsize=7.2, fontfamily="DejaVu Sans Mono", color="#455A64")
+    ax_c.text(0.194, 0.91, "27", ha="left", va="bottom", fontsize=7.2, fontfamily="DejaVu Sans Mono", color="#455A64")
+    ax_c.text(0.97, 0.91, "bit 0", ha="right", va="bottom", fontsize=7.2, fontfamily="DejaVu Sans Mono", color="#455A64")
+
+    # Special value table
+    spec_rows = [
+        ["0x00000000", "空きクラスタ (Free)", "未割り当て"],
+        ["0x00000002 .. 0x0FFFFFEF", "次クラスタ番号 (Next)", "チェーン継続"],
+        ["0x0FFFFFF7", "不良クラスタ (Bad)", "使用禁止"],
+        ["0x0FFFFFF8 .. 0x0FFFFFFF", "終端 (EOC)", "kEndOfClusterchain"],
+    ]
+    tbl = ax_c.table(
+        cellText=spec_rows,
+        colLabels=["28-bit マスク後の値", "意味 (fatgen103)", "MikanOS 扱い"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.24, 0.19, 0.15],
+        bbox=[0.03, 0.08, 0.56, 0.49],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.6)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    # Right comparison box: C1 raw=0x1000000B
+    c1_bad = patches.FancyBboxPatch(
+        (0.62, 0.34), 0.35, 0.23,
+        boxstyle="round,pad=0.01,rounding_size=0.018",
+        linewidth=1.5, edgecolor="#C62828", facecolor="#FFEBEE",
+    )
+    ax_c.add_patch(c1_bad)
+    ax_c.text(0.64, 0.50, "× day18a (未マスク): fat[10] = 0x1000000B", fontsize=7.6, color="#B71C1C", fontweight="bold", va="center")
+    ax_c.text(
+        0.64, 0.40,
+        "0x1000000B >= 0x0FFFFFF8 -> TRUE!\nFalse EOC! Reads 1024 B instead of 1030 B.",
+        fontsize=6.9, color="#263238", fontfamily="DejaVu Sans Mono", va="center", linespacing=1.4,
+    )
+
+    c1_ok = patches.FancyBboxPatch(
+        (0.62, 0.08), 0.35, 0.22,
+        boxstyle="round,pad=0.01,rounding_size=0.018",
+        linewidth=1.5, edgecolor="#2E7D32", facecolor="#E8F5E9",
+    )
+    ax_c.add_patch(c1_ok)
+    ax_c.text(0.64, 0.24, "○ fatgen103 準拠: fat[10] & 0x0FFFFFFF", fontsize=7.6, color="#1B5E20", fontweight="bold", va="center")
+    ax_c.text(
+        0.64, 0.14,
+        "0x1000000B & 0x0FFFFFFF = 0x0000000B (#11)\nFollows chain #10 -> #11 (1030 B OK!)",
+        fontsize=6.9, color="#263238", fontfamily="DejaVu Sans Mono", va="center", linespacing=1.4,
+    )
+    ax_c.set_xlim(0, 1)
+    ax_c.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.1: osbook_day17b -> day18a 差分構造・3 コミット進化・FAT32 32-bit エントリ仕様",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.13, right=0.97, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_02_cluster_chain_and_find_file(output_path: Path | str) -> Path:
+    """Fig 18.2: Multi-cluster root dir FindFile, fragmented FAT32 chain, and MikanTerm cat."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.22, 0.94], wspace=0.12)
+
+    # Panel A: Cluster chain diagram (Dir #2->#3, FAT table, Data #5->#8->#6)
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. 複数クラスタ FindFile と断片化ファイル README.TXT のチェーン追跡", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    # Row 1: Root dir chain (#2 -> #3)
+    ax_a.text(0.02, 0.91, "1. ルートディレクトリ (FindFile(\"readme.txt\"))", fontsize=8.4, color="#0D47A1", fontweight="bold")
+    d2 = patches.FancyBboxPatch((0.03, 0.72), 0.34, 0.15, boxstyle="round,pad=0.01,rounding_size=0.02", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6)
+    d3 = patches.FancyBboxPatch((0.46, 0.72), 0.36, 0.15, boxstyle="round,pad=0.01,rounding_size=0.02", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.8)
+    ax_a.add_patch(d2)
+    ax_a.add_patch(d3)
+    ax_a.text(0.20, 0.815, "Cluster #2 (32 枠)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#0D47A1")
+    ax_a.text(0.20, 0.755, "FILE00.TXT .. FILE31.TXT\n(day17b ls はここで終了!)", ha="center", va="center", fontsize=6.9, color="#37474F")
+    ax_a.text(0.64, 0.815, "Cluster #3 (33 枠目で発見!)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#1B5E20")
+    ax_a.text(0.64, 0.755, "README.TXT\nfirst_cluster=5, size=2,075 B", ha="center", va="center", fontsize=6.9, color="#263238")
+    ax_a.annotate("", xy=(0.455, 0.795), xytext=(0.375, 0.795), arrowprops=dict(arrowstyle="-|>", color="#1565C0", lw=1.8))
+    ax_a.text(0.415, 0.835, "FAT[2]=3", ha="center", va="center", fontsize=6.5, fontfamily="DejaVu Sans Mono", color="#1565C0", fontweight="bold")
+    eoc_dir = patches.FancyBboxPatch((0.86, 0.75), 0.12, 0.09, boxstyle="round,pad=0.006,rounding_size=0.015", facecolor="#FCE4EC", edgecolor="#AD1457", lw=1.3)
+    ax_a.add_patch(eoc_dir)
+    ax_a.text(0.92, 0.795, "EOC\n0x0FFFFFFF", ha="center", va="center", fontsize=6.0, fontfamily="DejaVu Sans Mono", color="#880E4F", fontweight="bold")
+    ax_a.annotate("", xy=(0.858, 0.795), xytext=(0.822, 0.795), arrowprops=dict(arrowstyle="-|>", color="#AD1457", lw=1.5))
+
+    # Row 2: FAT32 array (indices 0..14)
+    ax_a.text(0.02, 0.61, "2. FAT32 テーブル配列 (fat_offset = rsv × bps = 1,024 B)", fontsize=8.4, color="#0D47A1", fontweight="bold")
+    fat_items = [
+        (0, "0x0FFFFFF8", "#ECEFF1", "#607D8B", "media"),
+        (1, "0x0FFFFFFF", "#ECEFF1", "#607D8B", "EOC"),
+        (2, "3", "#E3F2FD", "#1565C0", "DIR"),
+        (3, "EOC", "#E3F2FD", "#1565C0", "DIR"),
+        (5, "8", "#FFF8E1", "#EF6C00", "README"),
+        (6, "0x0FFFFFF8", "#FFF8E1", "#EF6C00", "END"),
+        (8, "6", "#FFF8E1", "#EF6C00", "README"),
+        (10, "0x1000000B", "#FFEBEE", "#C62828", "C1 罠!"),
+        (11, "0x2FFFFFFF", "#FFEBEE", "#C62828", "MASK"),
+        (13, "14", "#EDE7F6", "#6A1B9A", "LOOP"),
+        (14, "13", "#EDE7F6", "#6A1B9A", "LOOP"),
+    ]
+    cell_w = 0.082
+    gap = 0.006
+    for idx, (ci, val, bg, ec, tag) in enumerate(fat_items):
+        x0 = 0.025 + idx * (cell_w + gap)
+        box = patches.FancyBboxPatch((x0, 0.42), cell_w, 0.15, boxstyle="round,pad=0.003,rounding_size=0.01", facecolor=bg, edgecolor=ec, lw=1.2)
+        ax_a.add_patch(box)
+        ax_a.text(x0 + cell_w / 2, 0.54, f"[{ci}]", ha="center", va="center", fontsize=6.4, fontfamily="DejaVu Sans Mono", color="#37474F", fontweight="bold")
+        ax_a.text(x0 + cell_w / 2, 0.488, val, ha="center", va="center", fontsize=5.1 if len(val) > 5 else 7.2, fontfamily="DejaVu Sans Mono", color="#212121", fontweight="bold")
+        ax_a.text(x0 + cell_w / 2, 0.44, tag, ha="center", va="center", fontsize=5.6, color=ec, fontweight="bold")
+
+    # Row 3: Data clusters fragmented chain (#5 -> #8 -> #6 -> EOC)
+    ax_a.text(0.02, 0.34, "3. データ領域: 断片化チェーン追跡 (remain_bytes = 2,075 -> 1,051 -> 27 -> 0)", fontsize=8.4, color="#0D47A1", fontweight="bold")
+    data_boxes = [
+        (0.03, "#5 (1,024 B)", "'A' × 1,024\nremain: 2,075 -> 1,051", "#FFF8E1", "#EF6C00"),
+        (0.32, "#8 (1,024 B)", "'B' × 1,024\nremain: 1,051 -> 27", "#FFF8E1", "#EF6C00"),
+        (0.61, "#6 (終端 27 B)", "END-OF-MULTI-...\nremain: 27 -> 0", "#E8F5E9", "#2E7D32"),
+    ]
+    for x0, title, body, bg, ec in data_boxes:
+        bx = patches.FancyBboxPatch((x0, 0.14), 0.22, 0.15, boxstyle="round,pad=0.008,rounding_size=0.018", facecolor=bg, edgecolor=ec, lw=1.6)
+        ax_a.add_patch(bx)
+        ax_a.text(x0 + 0.11, 0.245, title, ha="center", va="center", fontsize=7.8, fontweight="bold", color=ec)
+        ax_a.text(x0 + 0.11, 0.18, body, ha="center", va="center", fontsize=6.6, color="#263238", linespacing=1.35)
+    ax_a.annotate("", xy=(0.315, 0.215), xytext=(0.255, 0.215), arrowprops=dict(arrowstyle="-|>", color="#EF6C00", lw=1.9))
+    ax_a.text(0.285, 0.255, "Next=8", ha="center", va="center", fontsize=6.3, fontfamily="DejaVu Sans Mono", color="#E65100", fontweight="bold")
+    ax_a.annotate("", xy=(0.605, 0.215), xytext=(0.545, 0.215), arrowprops=dict(arrowstyle="-|>", color="#EF6C00", lw=1.9))
+    ax_a.text(0.575, 0.255, "Next=6", ha="center", va="center", fontsize=6.3, fontfamily="DejaVu Sans Mono", color="#E65100", fontweight="bold")
+    eoc_f = patches.FancyBboxPatch((0.865, 0.17), 0.115, 0.09, boxstyle="round,pad=0.006,rounding_size=0.015", facecolor="#FCE4EC", edgecolor="#AD1457", lw=1.3)
+    ax_a.add_patch(eoc_f)
+    ax_a.text(0.922, 0.215, "EOC\n0x0FFFFFF8", ha="center", va="center", fontsize=5.8, fontfamily="DejaVu Sans Mono", color="#880E4F", fontweight="bold")
+    ax_a.annotate("", xy=(0.862, 0.215), xytext=(0.835, 0.215), arrowprops=dict(arrowstyle="-|>", color="#AD1457", lw=1.5))
+
+    ax_a.text(
+        0.50, 0.055,
+        "ポイント: 物理配置は #5 -> #6 -> #8 だが、FAT チェーンは論理順に #5 -> #8 -> #6 を辿る (非連続配置への完全対応)",
+        ha="center", va="center", fontsize=7.4, color="#1A237E",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#E8EAF6", edgecolor="#3F51B5", lw=1.0),
+    )
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: MikanTerm 60x15 cat command reproduction
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. MikanTerm (60×15 文字) cat コマンド実行画面再現", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    desktop = patches.Rectangle((0.03, 0.14), 0.94, 0.78, facecolor="#2E8B57", edgecolor="#1B5E20", linewidth=1.2)
+    ax_b.add_patch(desktop)
+    win = patches.Rectangle((0.07, 0.21), 0.86, 0.64, facecolor="#C6C6C6", edgecolor="#424242", linewidth=1.8)
+    ax_b.add_patch(win)
+    titlebar = patches.Rectangle((0.08, 0.785), 0.84, 0.055, facecolor="#000084", edgecolor="none")
+    ax_b.add_patch(titlebar)
+    ax_b.text(0.10, 0.812, "MikanTerm", ha="left", va="center", fontsize=8.8, color="#FFFFFF", fontweight="bold", fontfamily="DejaVu Sans Mono")
+    cbtn = patches.Rectangle((0.872, 0.793), 0.038, 0.038, facecolor="#C6C6C6", edgecolor="#424242", linewidth=0.9)
+    ax_b.add_patch(cbtn)
+    ax_b.text(0.891, 0.812, "×", ha="center", va="center", fontsize=9.0, color="#000000", fontweight="bold")
+    scr = patches.Rectangle((0.09, 0.23), 0.82, 0.54, facecolor="#000000", edgecolor="#848484", linewidth=1.6)
+    ax_b.add_patch(scr)
+
+    term_lines = [
+        (">cat readme.txt", "#E0E0E0"),
+        ("AAAAAAAA... (1024 B from cluster #5)", "#FFE082"),
+        ("BBBBBBBB... (1024 B from cluster #8)", "#FFCC80"),
+        ("END-OF-MULTI-CLUSTER-FILE!", "#A5D6A7"),
+        (">cat nope.txt", "#E0E0E0"),
+        ("no such file: nope.txt", "#EF9A9A"),
+        (">cat masked.txt  [day18a unmasked]", "#E0E0E0"),
+        ("MMMM... (1024 B -> FALSE EOC!)", "#EF5350"),
+        (">cat masked.txt  [28-bit masked]", "#E0E0E0"),
+        ("MMMM...FAT32! (1030 B COMPLETE)", "#81D4FA"),
+        (">cat empty.txt", "#E0E0E0"),
+        (">", "#E0E0E0"),
+    ]
+    for r_idx, (txt, col) in enumerate(term_lines):
+        y_row = 0.735 - r_idx * 0.041
+        ax_b.text(0.11, y_row, txt, ha="left", va="center", fontsize=7.0, color=col, fontfamily="DejaVu Sans Mono")
+    cur = patches.Rectangle((0.128, 0.735 - 11 * 0.041 - 0.012), 0.015, 0.025, facecolor="#FFFFFF", edgecolor="none")
+    ax_b.add_patch(cur)
+
+    ax_b.text(
+        0.50, 0.075,
+        "小文字入力 'readme.txt' は NameIsEqual() で大文字 8.3 へ正規化して一致\n"
+        "DrawCursor(false)/(true) でループ外を括るため 2,075 B 出力でもカーソル操作は計 2 回のみ",
+        ha="center", va="center", fontsize=7.2, color="#37474F", linespacing=1.45,
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.0),
+    )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.2: 複数クラスタ FindFile・断片化 FAT32 クラスタチェーン・cat コマンド動作再現",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_03_cat_pitfalls_and_name_is_equal(output_path: Path | str) -> Path:
+    """Fig 18.3: NameIsEqual 8.3 edge cases, C3 buffer/cursor metrics, and C1-C6 audit table."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.8), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.98, 1.15], width_ratios=[1.12, 1.0], hspace=0.32, wspace=0.16)
+
+    # Panel A: NameIsEqual 11-byte name83 buffer visualization
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. C4: NameIsEqual() の 11 B 変換バッファとエッジケース", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    cases = [
+        ('"readme.txt"', FatChainSimulator.name_to_83_trace("readme.txt")["name83"], "#E8F5E9", "#2E7D32", "○ 正常一致"),
+        ('"A.B.C"', FatChainSimulator.name_to_83_trace("A.B.C")["name83"], "#FFF3E0", "#E65100", "× i83=7 再巻戻し"),
+        ('"12345678901.TXT"', FatChainSimulator.name_to_83_trace("12345678901.TXT")["name83"], "#FFEBEE", "#C62828", "× 拡張子浸食 (.TXT 無視)"),
+    ]
+    for row_i, (label, raw11, bg, ec, status) in enumerate(cases):
+        y0 = 0.72 - row_i * 0.28
+        raw_b = bytes(raw11)  # type: ignore[arg-type]
+        ax_a.text(0.02, y0 + 0.14, f"{label}   [{status}]", ha="left", va="center", fontsize=7.9, color=ec, fontweight="bold")
+        for s_i in range(11):
+            x0 = 0.02 + s_i * 0.084 + (0.025 if s_i >= 8 else 0.0)
+            b_ch = chr(raw_b[s_i]) if raw_b[s_i] != 0x20 else "·"
+            cell_bg = bg if raw_b[s_i] != 0x20 else "#F5F5F5"
+            rect = patches.Rectangle((x0, y0 - 0.02), 0.076, 0.11, facecolor=cell_bg, edgecolor=ec, lw=1.0)
+            ax_a.add_patch(rect)
+            ax_a.text(x0 + 0.038, y0 + 0.035, b_ch, ha="center", va="center", fontsize=8.4, fontfamily="DejaVu Sans Mono", color="#212121", fontweight="bold")
+            if row_i == 0:
+                ax_a.text(x0 + 0.038, y0 - 0.06, str(s_i), ha="center", va="center", fontsize=6.2, fontfamily="DejaVu Sans Mono", color="#607D8B")
+    ax_a.text(0.35, 0.06, "← base [0..7] (8 B) →", ha="center", va="center", fontsize=7.2, color="#455A64")
+    ax_a.text(0.83, 0.06, "← ext [8..10] →", ha="center", va="center", fontsize=7.2, color="#455A64")
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: C3 Buffer Budget & DrawCursor Batching Comparison
+    ax_b = fig.add_subplot(gs[0, 1])
+    y_pos = [1.0, 0.0]
+    ax_b.barh([1.0], [123], height=0.45, color="#C62828", alpha=0.88, label="linebuf_(128) - 'cat '(4) - NUL(1)")
+    ax_b.barh([0.0], [48], height=0.45, color="#2E7D32", alpha=0.88, label="s[64] - 'no such file: \\n\\0'(16)")
+    ax_b.barh([0.0], [16], left=[48], height=0.45, color="#90A4AE", alpha=0.85, label="固定文字列+改行+NUL (16 B)")
+    ax_b.axvline(64, color="#B71C1C", linestyle="--", lw=1.4)
+    ax_b.text(65.5, 1.32, "s[64] 境界 = 64 B (49 文字目以降オーバーフロー!)", fontsize=7.1, color="#B71C1C", fontweight="bold")
+    ax_b.text(125, 1.0, "123 B", va="center", ha="left", fontsize=8.0, color="#B71C1C", fontweight="bold")
+    ax_b.text(24, 0.0, "48 B 安全", va="center", ha="center", fontsize=7.6, color="#FFFFFF", fontweight="bold")
+    ax_b.text(66, 0.0, "64 B", va="center", ha="left", fontsize=7.6, color="#37474F", fontweight="bold")
+    ax_b.set_yticks(y_pos)
+    ax_b.set_yticklabels(["入力側上限\n(first_arg)", "出力側上限\n(char s[64])"], fontsize=8.0)
+    ax_b.set_xlim(0, 148)
+    ax_b.set_ylim(-0.55, 1.55)
+    ax_b.set_xlabel("バイト数 (B)  |  参考: DrawCursor 呼出 4,150 回 -> 2 回 (2,075× 削減)", fontsize=7.8)
+    ax_b.set_title("B. C3: sprintf(s[64]) オーバーフロー境界と最適化", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.legend(loc="lower right", fontsize=6.6, frameon=True)
+    ax_b.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_b.spines["top"].set_visible(False)
+    ax_b.spines["right"].set_visible(False)
+
+    # Panel C: Full C1-C6 Audit Table
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day18a FAT チェーン追跡 & cat コマンド 6 大監査項目・落とし穴 (C1〜C6)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+    p_rows = [[p["id"], p["title"], p["cause"], p["fix"]] for p in Day18aFatChainCatalog.audit_pitfalls()]
+    tbl = ax_c.table(
+        cellText=p_rows,
+        colLabels=["ID", "落とし穴・制限", "発生原因 / 実挙動", "安全な対策 / 改善方針"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.05, 0.25, 0.37, 0.33],
+        bbox=[0.01, 0.04, 0.98, 0.90],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.2)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#B71C1C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 18.3: NameIsEqual 8.3 エッジケース (C4)・s[64] 境界 (C3)・6 大監査項目 (C1〜C6)",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.05, right=0.97, top=0.88, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

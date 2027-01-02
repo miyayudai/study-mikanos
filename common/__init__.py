@@ -900,6 +900,11 @@ from common.os_sim import (
     Chapter17TheoryValidator,
     plot_chapter17_exercises_summary,
     plot_chapter17_mastery_radar,
+    Day18aFatChainCatalog,
+    FatChainSimulator,
+    generate_ch18_01_day18a_diff_and_fat32_entry_bits,
+    generate_ch18_02_cluster_chain_and_find_file,
+    generate_ch18_03_cat_pitfalls_and_name_is_equal,
 )
 
 __all__ = [
@@ -1802,4 +1807,9 @@ __all__ = [
     "Chapter17TheoryValidator",
     "plot_chapter17_exercises_summary",
     "plot_chapter17_mastery_radar",
+    "Day18aFatChainCatalog",
+    "FatChainSimulator",
+    "generate_ch18_01_day18a_diff_and_fat32_entry_bits",
+    "generate_ch18_02_cluster_chain_and_find_file",
+    "generate_ch18_03_cat_pitfalls_and_name_is_equal",
 ]
