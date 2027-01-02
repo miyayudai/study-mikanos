@@ -409,6 +409,9 @@ add_test(NAME test_ch17_volume_load COMMAND ch17_volume_load)
 add_executable(ch17_ls_command src/ch17/os_chapter17_ls_command.cpp)
 add_test(NAME test_ch17_ls_command COMMAND ch17_ls_command)
 
+add_executable(ch17_os_chapter17_exercises src/ch17/os_chapter17_exercises.cpp)
+add_test(NAME test_ch17_os_chapter17_exercises COMMAND ch17_os_chapter17_exercises)
+
 
 
 

@@ -73858,3 +73858,605 @@ def generate_ch17_15_ls_pitfalls_and_single_cluster_limit(output_path: Path | st
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 17 Comprehensive Exercises (17.1-17.5 + Column 17.1)
+# =============================================================================
+
+
+@dataclass
+class Chapter17QuizQuestion:
+    """Single multiple-choice question for Chapter 17 self-assessment."""
+
+    question_id: str
+    section: str
+    question: str
+    options: list[str]
+    correct_index: int
+    explanation: str
+
+
+class Chapter17Quiz:
+    """10-question self-graded quiz covering Chapter 17 (2 questions per section)."""
+
+    def __init__(self) -> None:
+        self.questions: list[Chapter17QuizQuestion] = [
+            Chapter17QuizQuestion(
+                question_id="Q17-01",
+                section="17.1",
+                question=(
+                    "100 B の小さなファイルを 1,000 個、クラスタサイズ 32 KiB (32,768 B) の "
+                    "ボリュームに保存したとき、実際の割当容量と論理サイズに対する効率として正しいものはどれか？"
+                ),
+                options=[
+                    "割当 32,768,000 B (約 32.77 MB)、効率 約 0.305%",
+                    "割当 100,000 B (約 0.10 MB)、効率 100.0%",
+                    "割当 512,000 B (約 0.51 MB)、効率 約 19.5%",
+                    "割当 16,384,000 B (約 16.38 MB)、効率 約 0.610%",
+                ],
+                correct_index=0,
+                explanation=(
+                    "各ファイルが最小割当単位である 1 クラスタ (32,768 B) を占有するため、"
+                    "合計割当は 1,000 × 32,768 = 32,768,000 B、スラック領域は 32,668,000 B、"
+                    "効率は 100,000 / 32,768,000 ≈ 0.305% になります。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-02",
+                section="17.1",
+                question=(
+                    "FAT32 のエントリ値に関して、fatgen103 仕様で定められている"
+                    "「実効ビットマスク」と「クラスタチェーン終端 (EOC) 判定」の組合せとして正しいものはどれか？"
+                ),
+                options=[
+                    "マスク 0xFFFFFFFF / EOC >= 0xFFFFFFF8",
+                    "マスク 0x0FFFFFFF / EOC >= 0x0FFFFFF8",
+                    "マスク 0x00FFFFFF / EOC == 0x00FFFFF7",
+                    "マスク 0x0000FFFF / EOC >= 0x0000FFF8",
+                ],
+                correct_index=1,
+                explanation=(
+                    "FAT32 は 32 bit 格納のうち上位 4 bit が予約領域のため、必ず "
+                    "entry & 0x0FFFFFFF でマスクした上で比較します。"
+                    "0x0FFFFFF7 は不良クラスタ (Bad Cluster)、0x0FFFFFF8 以上が EOC です。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-03",
+                section="17.2",
+                question=(
+                    "MikanOS の fat::BPB (全 27 フィールド) 定義から __attribute__((packed)) を外した場合、"
+                    "LP64 環境での sizeof(BPB) と bytes_per_sector / fat_size_32 のオフセットはどうなるか？"
+                ),
+                options=[
+                    "90 B のまま変化しないが alignof が 1 から 4 に増える",
+                    "92 B に増え、fat_size_32 が 36 から 38 へずれる",
+                    "96 B に増え、bytes_per_sector が 11→12、fat_size_32 が 36→40 へずれる",
+                    "104 B に増え、volume_label が 71→80 へずれる",
+                ],
+                correct_index=2,
+                explanation=(
+                    "__attribute__((packed)) を欠落させると 5 箇所に合計 5 B の内部パディングと "
+                    "末尾 1 B パディングが挿入され、90 B → 96 B へ膨張します。"
+                    "結果として bytes_per_sector (11→12) や fat_size_32 (36→40) など主要フィールドが崩壊します。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-04",
+                section="17.2",
+                question=(
+                    "MikanOS の 200 MiB FAT32 イメージ (bytes_per_sector=512, sectors_per_cluster=2, "
+                    "reserved=32, num_fats=2, fat_size_32=1588) における FirstDataSector と先頭バイトオフセットはどれか？"
+                ),
+                options=[
+                    "sector 32 / 0x4000",
+                    "sector 1,620 / 0xCA800",
+                    "sector 3,214 / 0x191C00",
+                    "sector 3,208 / 0x191000",
+                ],
+                correct_index=3,
+                explanation=(
+                    "FirstDataSector = reserved_sector_count + num_fats * fat_size_32 "
+                    "= 32 + 2 * 1,588 = 3,208。バイトオフセットは 3,208 * 512 = 1,642,496 B = 0x191000 です。"
+                    "32/0x4000 は FAT1、1,620/0xCA800 は FAT2、3,214/0x191C00 はクラスタ #5 (KERNEL.ELF) です。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-05",
+                section="17.3",
+                question=(
+                    "32 B の fat::DirectoryEntry について、__attribute__((packed)) の有無による違いと "
+                    "VFAT 長いファイル名 (LFN) エントリの attr 値の組合せとして正しいものはどれか？"
+                ),
+                options=[
+                    "サイズはいずれも 32 B だが alignof が 1→4 へ変わり、LFN の attr は 0x0F",
+                    "packed 欠落で 36 B に膨張し、LFN の attr は 0x1F",
+                    "packed 欠落で 40 B に膨張し、LFN の attr は 0x08",
+                    "サイズ・alignof ともに不変で、LFN の attr は 0x20",
+                ],
+                correct_index=0,
+                explanation=(
+                    "BPB と異なり DirectoryEntry は全メンバが自然整列しているため sizeof は 32 B 不変ですが、"
+                    "alignof は 1→4 に変化し非整列アドレスでの UB リスクが生じます。"
+                    "LFN は ReadOnly|Hidden|System|VolumeID = 0x0F (kLongName) で識別されます。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-06",
+                section="17.3",
+                question=(
+                    "DirectoryEntry の 8.3 短縮名 'HELLOW~1TXT' に対する VFAT LFN チェックサム値と、"
+                    "DOS 日時 (create_date=2026-12-31, create_time=14:25:44, create_time_tenth=150) の"
+                    "デコード結果として正しいものはどれか？"
+                ),
+                options=[
+                    "チェックサム 0xA5 / 2026-12-31 14:25:44.150",
+                    "チェックサム 0x1B / 2026-12-31 14:25:45.500",
+                    "チェックサム 0x1B / 2026-12-31 14:25:44.500",
+                    "チェックサム 0xE5 / 2026-12-31 14:25:45.000",
+                ],
+                correct_index=1,
+                explanation=(
+                    "右 1 bit ローテート加算による LFN チェックサムは 0x1B です。"
+                    "また DOS 時刻は 2 秒粒度のため create_time_tenth=150 (10 ms 単位 = 1.500 s) を加算すると "
+                    "14:25:44 + 1.500 s = 14:25:45.500 になります。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-07",
+                section="17.4",
+                question=(
+                    "osbook_day17a (Main.c) で \\fat_disk が存在しない場合の BlockIo->ReadBlocks(LBA=0) 読込に "
+                    "設けた 16 MiB 上限について、コラム17.1 の観点で正しいものはどれか？"
+                ),
+                options=[
+                    "200 MiB FAT32 (-s 2) の約 50% を収容できる",
+                    "16 MiB 単体でも最小クラスタ数 65,525 の FAT32 ボリュームを余裕で収容できる",
+                    "200 MiB FAT32 (-s 2) では先頭 14,780/203,196 クラスタ (約 7.27%) しか読み込めない",
+                    "BlockIo 経路は 16 MiB を超えて自動的に全容量を読み込む",
+                ],
+                correct_index=2,
+                explanation=(
+                    "16 MiB (16,777,216 B) から予約+FAT領域 (1,642,496 B) を引いた 15,134,720 B は "
+                    "1,024 B/クラスタで 14,780 クラスタ (14,780 / 203,196 ≈ 7.274%) のみです。"
+                    "また fatgen103 の FAT32 最小クラスタ数 65,525 は 512 B/クラスタでも約 32.0 MiB を要します。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-08",
+                section="17.4",
+                question=(
+                    "osbook_day17a で UEFI ローダから KernelMainNewStack() へ volume_image ポインタを渡す際、"
+                    "System V AMD64 ABI で使われるレジスタと ExitBootServices() 後のメモリ保護状態の組合せはどれか？"
+                ),
+                options=[
+                    "第 3 引数 RDX / kEfiLoaderData は空き領域として再割当される",
+                    "第 4 引数 R8 / kEfiBootServicesData は保護される",
+                    "第 1 引数 RDI / kEfiLoaderCode は空き領域として再割当される",
+                    "第 4 引数 RCX / IsAvailable(kEfiLoaderData) == false により保護される",
+                ],
+                correct_index=3,
+                explanation=(
+                    "KernelMainNewStack の第 4 引数 volume_image は System V AMD64 ABI の第 4 整数引数 "
+                    "レジスタ RCX で asmfunc.asm を無修正のまま透過転送されます。"
+                    "AllocatePool(EfiLoaderData, ...) で確保した領域は IsAvailable(kEfiLoaderData)==false のため保護されます。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-09",
+                section="17.5",
+                question=(
+                    "osbook_day17b の kernel/terminal.cpp における ls 実装の制約・落とし穴として正しいものはどれか？"
+                ),
+                options=[
+                    "ルートディレクトリは先頭 1 クラスタ (32 枠) のみ走査し、kVolumeID も出力される",
+                    "NextCluster() で全クラスタチェーンを辿るため 36 件以上も完全表示される",
+                    "ReadName() はディレクトリ名の末尾に自動で '/' を付与する",
+                    "c48f58f で BPB 署名 0x55 0xAA の厳密検証が必須化された",
+                ],
+                correct_index=0,
+                explanation=(
+                    "day17b では NextCluster() 未実装 (第 18.1 節で導入) のため、1 クラスタ (1,024 B = 32 枠) のみ走査します (L3)。"
+                    "また attr == kVolumeID の除外やディレクトリ末尾 '/' 付与も行われません (L2)。"
+                ),
+            ),
+            Chapter17QuizQuestion(
+                question_id="Q17-10",
+                section="17.5",
+                question=(
+                    "DirectoryEntry::name[11] の型がもし unsigned char ではなく signed char だった場合、"
+                    "day17b の ls で削除済みエントリ判定 entry.name[0] == 0xE5 が引き起こすバグ (L4) はどれか？"
+                ),
+                options=[
+                    "クラスタ番号が 2 ではなく 0 から計算される",
+                    "0xE5 が符号拡張で -27 となり 229 と等しくならず、削除済みファイルが出力に混入する",
+                    "すべての通常ファイルが EOF (0x00) として早期 break される",
+                    "LFN エントリのチェックサムが反転する",
+                ],
+                correct_index=1,
+                explanation=(
+                    "整数昇格により signed char の 0xE5 は int の -27 になり、int の 0xE5 (229) と常に不一致となります。"
+                    "そのため MikanOS は unsigned char name[11] を採用しています。"
+                ),
+            ),
+        ]
+
+    def evaluate(self, user_answers: dict[str, int]) -> dict[str, Any]:
+        """Grade user answers and return per-section mastery percentages."""
+        section_totals: dict[str, int] = {}
+        section_correct: dict[str, int] = {}
+        details: list[dict[str, Any]] = []
+        total_correct = 0
+
+        for q in self.questions:
+            section_totals[q.section] = section_totals.get(q.section, 0) + 1
+            section_correct.setdefault(q.section, 0)
+            chosen = user_answers.get(q.question_id)
+            is_ok = chosen == q.correct_index
+            if is_ok:
+                total_correct += 1
+                section_correct[q.section] += 1
+            details.append(
+                {
+                    "question_id": q.question_id,
+                    "section": q.section,
+                    "chosen": chosen,
+                    "correct_index": q.correct_index,
+                    "is_correct": is_ok,
+                    "explanation": q.explanation,
+                }
+            )
+
+        total_q = len(self.questions)
+        pct = 100.0 * total_correct / total_q if total_q else 0.0
+        mastery_rates = {
+            sec: 100.0 * section_correct[sec] / section_totals[sec]
+            for sec in sorted(section_totals)
+        }
+        return {
+            "total_questions": total_q,
+            "correct_count": total_correct,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter17TheoryValidator:
+    """Static validators for Chapter 17 Exercises (17.1-17.5 + Column 17.1)."""
+
+    @staticmethod
+    def validate_fat_intro(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "allocated_bytes_1000x100": 32_768_000,
+            "slack_bytes_1000x100": 32_668_000,
+            "fat12_max_exclusive": 4085,
+            "fat16_max_exclusive": 65525,
+            "fat32_mask": 0x0FFFFFFF,
+            "fat32_eoc_min": 0x0FFFFFF8,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"17.1 検証不一致: {key} (期待={exp}, 入力={got})"
+        eff = answers.get("efficiency_pct")
+        if not isinstance(eff, (int, float)) or abs(float(eff) - (100_000 / 32_768_000 * 100.0)) > 0.005:
+            return False, f"17.1 検証不一致: efficiency_pct (期待≈0.305%, 入力={eff})"
+        return True, "正解！17.1 のスラック数理・fatgen103 閾値・FAT32 28 bit マスク/EOC を確認しました。"
+
+    @staticmethod
+    def validate_fat_bpb(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "packed_size": 90,
+            "unpacked_size": 96,
+            "padding_total": 6,
+            "fat1_sector": 32,
+            "fat1_offset": 0x4000,
+            "fat2_sector": 1620,
+            "fat2_offset": 0xCA800,
+            "first_data_sector": 3208,
+            "first_data_offset": 0x191000,
+            "count_of_clusters": 203196,
+            "fat_size_32": 1588,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"17.2 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！17.2 の 90 B BPB パッキング崩壊・領域オフセット・クラスタ数を検証しました。"
+
+    @staticmethod
+    def validate_fat_dirent(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "dirent_size": 32,
+            "packed_align": 1,
+            "unpacked_align": 4,
+            "attr_long_name": 0x0F,
+            "lfn_checksum_hello": 0x1B,
+            "decoded_datetime": (2026, 12, 31, 14, 25, 45, 500),
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"17.3 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！17.3 の 32 B DirectoryEntry・LFN チェックサム 0x1B・DOS 日時復号を確認しました。"
+
+    @staticmethod
+    def validate_volume_load(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day17a_commits": 2,
+            "day17a_add": 147,
+            "day17a_del": 22,
+            "cap_bytes": 16_777_216,
+            "fat32_min_clusters": 65525,
+            "abi_arg_reg": "RCX",
+            "loader_data_available": False,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"17.4 検証不一致: {key} (期待={exp}, 入力={got})"
+        cov = answers.get("mikanos_200mib_coverage_pct")
+        if not isinstance(cov, (int, float)) or abs(float(cov) - 7.273765) > 0.01:
+            return False, f"17.4 検証不一致: mikanos_200mib_coverage_pct (期待≈7.274%, 入力={cov})"
+        return True, "正解！17.4 (osbook_day17a) とコラム17.1 の 16 MiB 上限・RCX 転送・保護を確認しました。"
+
+    @staticmethod
+    def validate_ls_command(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day17b_commits": 3,
+            "day17b_add": 179,
+            "day17b_del": 34,
+            "cluster2_sector": 3208,
+            "cluster2_offset": 0x191000,
+            "cluster5_sector": 3214,
+            "cluster5_offset": 0x191C00,
+            "entries_per_cluster": 32,
+            "demo_ls_count": 8,
+            "buggy_e5_ls_count": 9,
+            "single_cluster_cap": 32,
+            "chained_ls_count": 36,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"17.5 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！17.5 (osbook_day17b) の ls 走査・32 枠制限 (L3)・signed char 0xE5 罠 (L4) を確認しました。"
+
+
+def plot_chapter17_exercises_summary(
+    output_path: Path | str = "17/result/fig17_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 17 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 11.4), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第17章 ファイルシステム — 総合演習サマリ (osbook_day16f → day17a〜17b, 全5コミット・30監査項目)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1: Chapter 17 roadmap cards
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第17章 17.1〜17.5 ロードマップ (7 ファイル net +292/-22)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    topics = [
+        ("17.1 ファイルシステムと FAT (理論基盤)", "スラック数理・fatgen103 閾値・28 bit マスク/EOC・F1〜F6", "#FCE4EC", "#AD1457"),
+        ("17.2 BIOS パラメータブロック (BPB)", "90 B vs 96 B 崩壊・FAT1/2/Data 境界・203,196 クラスタ・B1〜B6", "#FFF3E0", "#E65100"),
+        ("17.3 ディレクトリエントリ (32 B)", "align 1→4・8.3 SFN・LFN 0x0F (0x1B)・DOS 日時・D1〜D6", "#E3F2FD", "#1565C0"),
+        ("17.4 ボリューム読込 (day17a, 2 commits)", "BlockIo 16 MiB 上限 (7.27%)・コラム17.1・RCX 転送・V1〜V6", "#E8F5E9", "#2E7D32"),
+        ("17.5 ls コマンド (day17b, 3 commits)", "fat.hpp/cpp・GetSectorByCluster<T>・32 枠制限・L1〜L6", "#F3E5F5", "#6A1B9A"),
+    ]
+    y_pos = 0.885
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.068), 0.95, 0.145,
+            boxstyle="round,pad=0.008", facecolor=bg, edgecolor=border, lw=1.2,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.028, title, fontsize=8.4, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.028, desc, fontsize=7.2, color="#263238")
+        y_pos -= 0.186
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2: Scope & verification donut chart
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全10問 + 30監査項目)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    wedge_labels = [
+        "17.1 FAT 理論\n(2問 / F1-F6)",
+        "17.2 BPB\n(2問 / B1-B6)",
+        "17.3 DirEntry\n(2問 / D1-D6)",
+        "17.4 day17a\n(2問 / V1-V6)",
+        "17.5 day17b\n(2問 / L1-L6)",
+    ]
+    wedge_colors = ["#EC407A", "#FFA726", "#42A5F5", "#66BB6A", "#AB47BC"]
+    wedges, texts, autotexts = ax2.pie(
+        [2, 2, 2, 2, 2],
+        labels=wedge_labels,
+        colors=wedge_colors,
+        autopct=lambda p: f"{p:.0f}%",
+        pctdistance=0.73,
+        labeldistance=1.14,
+        startangle=90,
+        counterclock=False,
+        wedgeprops=dict(width=0.45, edgecolor="#FFFFFF", linewidth=2.0),
+        textprops=dict(fontsize=7.8, color="#263238", fontweight="bold"),
+    )
+    for t in autotexts:
+        t.set_color("#FFFFFF")
+        t.set_fontsize(8.0)
+        t.set_fontweight("bold")
+    ax2.text(
+        0, 0, "全 10 問\n30 監査項目\nC++20/ASan",
+        ha="center", va="center", fontsize=9.0, fontweight="bold", color="#1A237E",
+    )
+
+    # Panel 3: Key quantitative metrics (normalized bar chart with exact labels)
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. 定量指標比較 (スラック効率・16 MiB 上限・32 枠制限)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    metric_labels = [
+        "100 B × 1,000\n@32 KiB 効率",
+        "200 MiB FAT32\n16 MiB カバー率",
+        "8 GiB USB\n16 MiB カバー率",
+        "day17b 単一枠\n(32 / 36 件)",
+        "BPB 正常比\n(90 / 96 B)",
+    ]
+    metric_vals = [
+        100_000 / 32_768_000 * 100.0,
+        7.273765,
+        0.1953125,
+        32.0 / 36.0 * 100.0,
+        90.0 / 96.0 * 100.0,
+    ]
+    bar_colors = ["#AD1457", "#2E7D32", "#00695C", "#6A1B9A", "#E65100"]
+    x_idx = np.arange(len(metric_labels))
+    bars = ax3.bar(x_idx, metric_vals, color=bar_colors, alpha=0.88, width=0.56)
+    for bar, val, extra in zip(
+        bars,
+        metric_vals,
+        ["0.305%", "7.274%", "0.195%", "88.9%\n(32/36)", "93.8%\n(90/96 B)"],
+    ):
+        ax3.text(
+            bar.get_x() + bar.get_width() / 2,
+            val + 2.5,
+            extra,
+            ha="center",
+            va="bottom",
+            fontsize=7.6,
+            fontweight="bold",
+            color="#263238",
+        )
+    ax3.set_xticks(x_idx)
+    ax3.set_xticklabels(metric_labels, fontsize=7.6, fontweight="bold")
+    ax3.set_ylim(0, 118)
+    ax3.set_ylabel("比率 (%)", fontsize=8.8)
+    ax3.grid(axis="y", linestyle="--", alpha=0.35)
+    ax3.spines["top"].set_visible(False)
+    ax3.spines["right"].set_visible(False)
+
+    # Panel 4: vendor/mikanos osbook_day16f -> day17a -> day17b diff stats
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. vendor/mikanos 差分規模 (day16f → day17a → day17b)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    stages = ["day17a\n(85f34e7/5b6c38c)", "day17b\n(c48f58f..58face1)", "通算 net\n(day16f→day17b)"]
+    adds = [147, 179, 292]
+    dels = [22, 34, 22]
+    xs = np.arange(len(stages))
+    w = 0.34
+    b1 = ax4.bar(xs - w / 2, adds, width=w, color="#2E7D32", alpha=0.88, label="追加行数 (+)")
+    b2 = ax4.bar(xs + w / 2, dels, width=w, color="#C62828", alpha=0.88, label="削除行数 (-)")
+    for b in b1:
+        ax4.text(b.get_x() + b.get_width() / 2, b.get_height() + 5, f"+{int(b.get_height())}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#1B5E20")
+    for b in b2:
+        ax4.text(b.get_x() + b.get_width() / 2, b.get_height() + 5, f"-{int(b.get_height())}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#B71C1C")
+    ax4.set_xticks(xs)
+    ax4.set_xticklabels(stages, fontsize=8.2, fontweight="bold")
+    ax4.set_ylim(0, 345)
+    ax4.set_ylabel("差分行数", fontsize=8.8)
+    ax4.legend(loc="upper left", fontsize=8.2, frameon=True)
+    ax4.grid(axis="y", linestyle="--", alpha=0.35)
+    ax4.spines["top"].set_visible(False)
+    ax4.spines["right"].set_visible(False)
+
+    plt.tight_layout(rect=[0.01, 0.01, 0.99, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter17_mastery_radar(
+    output_path: Path | str = "17/result/fig17_ex2_ch17_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 17 5-axis section-wise mastery radar chart (DPI 300)."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    sections = ["17.1", "17.2", "17.3", "17.4", "17.5"]
+    default_rates = {sec: 100.0 for sec in sections}
+    rates = mastery_rates if mastery_rates is not None else default_rates
+
+    labels = [
+        "17.1 FAT 理論\n(スラック・28 bit EOC)",
+        "17.2 BPB 構造\n(90 B・領域境界)",
+        "17.3 DirEntry\n(32 B・LFN 0x1B)",
+        "17.4 ボリューム読込\n(day17a・16 MiB 上限)",
+        "17.5 ls コマンド\n(day17b・32 枠・L4)",
+    ]
+
+    values = [rates.get(sec, 100.0) for sec in sections]
+    num_vars = len(labels)
+
+    angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
+    values_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+
+    fig, ax = plt.subplots(figsize=(10.2, 9.0), subplot_kw=dict(polar=True), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    ax.set_facecolor("#FFFFFF")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+
+    ax.plot(angles_closed, values_closed, color="#1565C0", linewidth=2.6, linestyle="solid")
+    ax.fill(angles_closed, values_closed, color="#42A5F5", alpha=0.30)
+    ax.scatter(angles, values, color="#0D47A1", s=48, zorder=5)
+
+    ax.set_yticklabels([])
+    ax.set_xticks(angles)
+    ax.set_xticklabels([])
+    ax.set_ylim(0, 108)
+
+    for angle, lbl in zip(angles, labels):
+        cos_a = np.sin(angle)
+        sin_a = np.cos(angle)
+        ha = "center" if abs(cos_a) < 0.2 else ("left" if cos_a > 0 else "right")
+        va = "center" if abs(sin_a) < 0.2 else ("bottom" if sin_a > 0 else "top")
+        ax.text(
+            angle, 121, lbl,
+            fontsize=9.0, fontweight="bold", color="#263238",
+            ha=ha, va=va,
+        )
+
+    r_label_angle = np.pi / num_vars
+    for r in [25, 50, 75, 100]:
+        ax.plot(np.linspace(0, 2 * np.pi, 100), [r] * 100, color="#CFD8DC", linestyle="--", linewidth=0.8)
+        ax.text(
+            r_label_angle, r + 4.5, f"{r}%",
+            color="#455A64", fontsize=8.0, fontweight="bold", ha="center", va="center",
+            bbox=dict(facecolor="#FFFFFF", edgecolor="none", alpha=0.85, pad=0.8),
+        )
+
+    avg_score = float(np.mean(values))
+    title_color = "#2E7D32" if avg_score >= 80.0 else "#C62828"
+    status_text = "合格 (PASSED)" if avg_score >= 80.0 else "要復習 (Review Needed)"
+
+    fig.suptitle(
+        f"第17章 ファイルシステム 理解度レーダーチャート\n"
+        f"平均習熟度: {avg_score:.1f}% [{status_text}]",
+        fontsize=13.5,
+        fontweight="bold",
+        color=title_color,
+        y=0.96,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.03, 0.96, 0.89])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return output_path

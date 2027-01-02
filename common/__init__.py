@@ -895,6 +895,11 @@ from common.os_sim import (
     generate_ch17_13_day17b_diff_and_fat_pipeline,
     generate_ch17_14_ls_cluster_scan_and_mikan_term,
     generate_ch17_15_ls_pitfalls_and_single_cluster_limit,
+    Chapter17QuizQuestion,
+    Chapter17Quiz,
+    Chapter17TheoryValidator,
+    plot_chapter17_exercises_summary,
+    plot_chapter17_mastery_radar,
 )
 
 __all__ = [
@@ -1792,4 +1797,9 @@ __all__ = [
     "generate_ch17_13_day17b_diff_and_fat_pipeline",
     "generate_ch17_14_ls_cluster_scan_and_mikan_term",
     "generate_ch17_15_ls_pitfalls_and_single_cluster_limit",
+    "Chapter17QuizQuestion",
+    "Chapter17Quiz",
+    "Chapter17TheoryValidator",
+    "plot_chapter17_exercises_summary",
+    "plot_chapter17_mastery_radar",
 ]

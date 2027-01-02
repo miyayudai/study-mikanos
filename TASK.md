@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 17.5 lsコマンド (`osbook_day17b`) (`17/17.5_Implementing_ls_Command.ipynb`) (Issue #130)
+- **直前完了タスク**: 第17章 演習問題 (`17/17_Exercises.ipynb`) (Issue #131)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -37,7 +37,7 @@
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
-| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 進行中 (5/6) |
+| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **129 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **130 / 228 ユニット完了** |
 
 ---
 
@@ -349,7 +349,8 @@
   - `osbook_day16f` → `osbook_day17a` 全2コミット（`85f34e7`, `5b6c38c`）・3ファイル `+147/-22`（純増 `+125`、`Loader.inf` `+3/-0`, `Main.c` `+122/-21`, `kernel/main.cpp` `+22/-1`）、`ReadFile()` 抽出・`OpenBlockIoProtocolForLoadedImage()` 2段オープン（`LoadedImage->DeviceHandle->BlockIo`）・2経路読込（`\fat_disk` 上限なし vs `BlockIo->ReadBlocks(LBA=0)` 16 MiB 上限）・`volume_bytes = (UINTN)BlockSize * (LastBlock + 1)`、**コラム17.1**（`16 MiB` 上限で200 MiB FAT32 `-s 2` は先頭 `14,780/203,196` クラスタ `7.274%` のみ・`fatgen103` 最小 `65,525` クラスタ ≈ `32.0 MiB` のため 16 MiB 単体は FAT32 不可）、System V AMD64 ABI 第4引数 `RCX` 透過転送（`asmfunc.asm` 無修正）・`ExitBootServices()` 再試行 & `IsAvailable(kEfiLoaderData)==false` 保護、`5b6c38c` 先頭 256 B（16×16, 8+8区切り）ヘキサダンプ、6大落とし穴 `V1`〜`V6`、`src/ch17/os_chapter17_volume_load.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch17` 4/4 パス）、300 DPI 図版3枚（`fig17_10`〜`fig17_12` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch17_volume_load.py` (5/5) & Ch17 `20/20` & 全体 `960/960` パス
 - [x] **17.5 lsコマンド (`osbook_day17b`)** (`17/17.5_Implementing_ls_Command.ipynb`) (Issue #130)
   - `osbook_day17a` → `osbook_day17b` 全3コミット（`c48f58f`, `befe970`, `58face1`）・7ファイル net `+179/-34`（`+145`、`kernel/fat.hpp` `+104`, `kernel/fat.cpp` `+42`, `kernel/terminal.cpp` `+28`, `kernel/main.cpp` `+4/-20`, `kernel/Makefile` `+1`, `Main.c` `-12`, `Loader.inf` `-2`）、`fat::Initialize(volume_image)`（256 B hex ダンプ撤去）・`GetClusterAddr()` 分離＋`template <class T> T* GetSectorByCluster(unsigned long)`（`58face1` 型安全化）、`ReadName()` の ADL 解決と `root_cluster` (`#2`, `0x191000`, 32 枠) 走査（`0x00` `break` / `0xE5` `continue` / `kLongName=0x0F` `continue`、`kVolumeID` 混入確認）、6大監査項目・落とし穴 `L1`〜`L6`（`L1` `cluster<2` 符号なしアンダーフロー/`L2` `kVolumeID`・Dir `/` なし/`L3` 単一クラスタ32枠制限・18.1 `NextCluster()` 解消/`L4` `signed char` `0xE5` `-27` 罠/`L5` `BPB` 未検証/`L6` `base[9]/ext[4]`・ADL・`<cstdio>` 推移依存）、`src/ch17/os_chapter17_ls_command.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch17` 5/5 パス）、300 DPI 図版3枚（`fig17_13`〜`fig17_15` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch17_ls_command.py` (5/5) & Ch17 `25/25` & 全体 `965/965` パス
-- [ ] **第17章 演習問題** (`17/17_Exercises.ipynb`)
+- [x] **第17章 演習問題** (`17/17_Exercises.ipynb`) (Issue #131)
+  - 第17章 17.1〜17.5 + コラム17.1（`osbook_day16f` → `day17a`〜`17b`、全5コミット・ユニーク7ファイル `+292/-22`・30監査項目 `F1–F6 / B1–B6 / D1–D6 / V1–V6 / L1–L6`）総合演習：スラック数理 (`100 B×1,000` @32 KiB=`32,768,000 B` / 効率 `0.305%`)・`fatgen103` `4,085/65,525`・FAT32 28bitマスク/EOC、90 B `BPB` vs 96 B 崩壊（6 B パディング）・`FAT1=0x4000`/`FAT2=0xCA800`/`FirstDataSector=3,208 (0x191000)`/`203,196` クラスタ、32 B `DirectoryEntry` (`align 1→4`)・LFN `0x0F` / チェックサム `0x1B`・DOS日時 `2026-12-31 14:25:45.500`、`day17a` `BlockIo` 16 MiB 上限 (`14,780/203,196 = 7.274%`・FAT32最小約 `32.0 MiB`)・`RCX` 第4引数・`IsAvailable(kEfiLoaderData)==false` 保護、`day17b` `fat.hpp/cpp`・`GetSectorByCluster<T>`・単一クラスタ32枠制限 (`L3`: 32 vs 36件)・`signed char 0xE5` 罠 (`L4`: `-27 != 229`)・`kVolumeID` 混入 (`L2`)、`src/ch17/os_chapter17_exercises.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` Ch17 `6/6` パス）、300 DPI 図版2枚（`fig17_ex1`/`fig17_ex2` 視覚検収済・警告ゼロ）、Notebook 全22セル（コード11セル）実行エラーゼロ、10問自己採点テスト(100%)・5軸レーダーチャート、`tests/test_ch17_exercises.py` (6/6) & Ch17 `31/31` パス
 
 ### 第18章 アプリケーション (`18/`)
 - [ ] **18.1 ファイルアロケーションテーブル (`osbook_day18a`)** (`18/18.1_Traversing_FAT_Cluster_Chains.ipynb`)
