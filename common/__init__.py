@@ -950,6 +950,11 @@ from common.os_sim import (
     generate_ch19_13_canonical_split_and_layout,
     generate_ch19_14_mcmodel_and_relocation_range,
     generate_ch19_15_higher_half_guards_and_audit_matrix,
+    Section19_6ElfLoadCatalog,
+    ElfLoadSimulator,
+    generate_ch19_16_elf_load_segment_mapping,
+    generate_ch19_17_page_count_math_and_gap_savings,
+    generate_ch19_18_elf_loader_guards_and_audit_matrix,
 )
 
 __all__ = [
@@ -1902,4 +1907,9 @@ __all__ = [
     "generate_ch19_13_canonical_split_and_layout",
     "generate_ch19_14_mcmodel_and_relocation_range",
     "generate_ch19_15_higher_half_guards_and_audit_matrix",
+    "Section19_6ElfLoadCatalog",
+    "ElfLoadSimulator",
+    "generate_ch19_16_elf_load_segment_mapping",
+    "generate_ch19_17_page_count_math_and_gap_savings",
+    "generate_ch19_18_elf_loader_guards_and_audit_matrix",
 ]

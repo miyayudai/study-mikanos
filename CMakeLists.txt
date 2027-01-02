@@ -444,6 +444,9 @@ add_test(NAME test_ch19_4level_paging COMMAND ch19_4level_paging)
 add_executable(ch19_higher_half src/ch19/os_chapter19_higher_half.cpp)
 add_test(NAME test_ch19_higher_half COMMAND ch19_higher_half)
 
+add_executable(ch19_elf_load src/ch19/os_chapter19_elf_load.cpp)
+add_test(NAME test_ch19_elf_load COMMAND ch19_elf_load)
+
 
 
 

@@ -80951,3 +80951,531 @@ def generate_ch19_15_higher_half_guards_and_audit_matrix(output_path: str | Path
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Section 19.6: Loading ELF with Dynamic Page Allocation (osbook_day19a)
+# =============================================================================
+
+class Section19_6ElfLoadCatalog:
+    """Reference constants, commit milestones, and L1-L6 audits for Section 19.6."""
+
+    CONSTANTS: ClassVar[dict[str, int]] = {
+        "kPageSize4K": 4096,
+        "kEhdrSize": 64,
+        "kPhdrSize": 56,
+        "kAppImageBase": 0xFFFF_8000_0000_0000,
+        "kLargeBssBytes": 3 * 1024 * 1024,
+        "kEtNone": 0,
+        "kEtRel": 1,
+        "kEtExec": 2,
+        "kEtDyn": 3,
+        "kEtCore": 4,
+        "kPtLoad": 1,
+    }
+
+    COMMITS: ClassVar[list[dict[str, str]]] = [
+        {"hash": "4702a59", "summary": "CalcLoadAddressRange + PT_LOAD 単位コピー初期実装、ET_* / kInvalidFormat / kFrameTooSmall / fat::LoadFile 追加"},
+        {"hash": "d8ad9fd", "summary": "SetupPageMap / SetupPageMaps 再帰化・GetFirstLoadAddress 導入"},
+        {"hash": "aecec2d", "summary": "LinearAddress4Level の Part/SetPart 導入によるアドレス計算整理"},
+        {"hash": "d496eb8", "summary": "fat::LoadFile から未使用の offset 引数を削除"},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "L1",
+                "title": "非整列 p_vaddr のページ数不足",
+                "severity": "高",
+                "detail": "day19a 式 (p_memsz+4095)/4096 は p_vaddr=0x...0800, p_memsz=4096 で 1 ページしか確保せず 2 ページ目で #PF",
+                "fix": "((p_vaddr & 0xFFF) + p_memsz + 4095) / 4096（2 ページ確保）",
+            },
+            {
+                "id": "L2",
+                "title": "p_memsz < p_filesz アンダーフロー",
+                "severity": "致命",
+                "detail": "memset 長 p_memsz - p_filesz が符号なし 64-bit で 2^64 近傍へ折り返しメモリ破壊",
+                "fix": "p_memsz >= p_filesz をロード前に必ず検査",
+            },
+            {
+                "id": "L3",
+                "title": "e_phoff / p_offset 境界外読込",
+                "severity": "致命",
+                "detail": "破損・細工 ELF で e_phoff + e_phnum*56 や p_offset + p_filesz が file_buf 末尾を超過",
+                "fix": "引き算形式でオーバーフロー回避しつつ file_size 境界検査",
+            },
+            {
+                "id": "L4",
+                "title": "ET_DYN・PT_LOAD欠落・2段目すり抜け",
+                "severity": "高",
+                "detail": "GetFirstLoadAddress()==0 のみ拒否では 2 番目以降の PT_LOAD が前半空間へ配置可能",
+                "fix": "全 PT_LOAD の [p_vaddr, p_vaddr+p_memsz-1] と PT_LOAD>=1 を検査",
+            },
+            {
+                "id": "L5",
+                "title": "途中失敗時の物理フレームリーク",
+                "severity": "中",
+                "detail": "2 つ目の PT_LOAD で kFrameTooSmall 発生時、1 つ目で確保済みのフレームが未解放",
+                "fix": "新規確保したページを記録しエラー時にロールバック解放",
+            },
+            {
+                "id": "L6",
+                "title": "file_buf 保持と p_flags W^X 未適用",
+                "severity": "中",
+                "detail": "ExecuteFile 終了まで file_buf を保持、全ページ RW=1/XD=0 のまま（次章で改善）",
+                "fix": "LoadELF 後に file_buf を早期解放し、p_flags (R/W/X) を PTE へ反映",
+            },
+        ]
+
+
+class ElfLoadSimulator:
+    """Pure-Python simulator for Section 19.6 ELF PT_LOAD mapping and guards."""
+
+    PAGE_SIZE = 4096
+    APP_BASE = 0xFFFF_8000_0000_0000
+    CANONICAL_HIGHER_END = 0xFFFF_FFFF_FFFF_FFFF
+
+    @classmethod
+    def num_pages_day19a(cls, p_memsz: int) -> int:
+        return (p_memsz + cls.PAGE_SIZE - 1) // cls.PAGE_SIZE
+
+    @classmethod
+    def num_pages_exact(cls, p_vaddr: int, p_memsz: int) -> int:
+        if p_memsz == 0:
+            return 0
+        page_off = p_vaddr & (cls.PAGE_SIZE - 1)
+        return (page_off + p_memsz + cls.PAGE_SIZE - 1) // cls.PAGE_SIZE
+
+    @classmethod
+    def compare_bulk_vs_per_segment(cls, segments: list[dict[str, int]]) -> dict[str, int]:
+        loads = [s for s in segments if s.get("p_type", 1) == 1 and s["p_memsz"] > 0]
+        if not loads:
+            return {"bulk_pages": 0, "per_seg_pages": 0, "saved_pages": 0}
+        first = min(s["p_vaddr"] for s in loads)
+        last = max(s["p_vaddr"] + s["p_memsz"] for s in loads)
+        bulk = cls.num_pages_exact(first, last - first)
+        unique_pages: set[int] = set()
+        for s in loads:
+            fp = s["p_vaddr"] & ~(cls.PAGE_SIZE - 1)
+            lp = (s["p_vaddr"] + s["p_memsz"] - 1) & ~(cls.PAGE_SIZE - 1)
+            for va in range(fp, lp + 1, cls.PAGE_SIZE):
+                unique_pages.add(va)
+        per_seg = len(unique_pages)
+        return {"bulk_pages": bulk, "per_seg_pages": per_seg, "saved_pages": bulk - per_seg}
+
+    @classmethod
+    def validate_elf_day19a(
+        cls,
+        e_type: int,
+        segments: list[dict[str, int]],
+        file_size: int,
+    ) -> str:
+        if e_type != 2:
+            return "reject_invalid_format"
+        loads = [s for s in segments if s.get("p_type", 1) == 1]
+        first_vaddr = loads[0]["p_vaddr"] if loads else 0
+        if first_vaddr < cls.APP_BASE:
+            return "reject_invalid_format"
+        for s in loads:
+            if cls.num_pages_day19a(s["p_memsz"]) < cls.num_pages_exact(s["p_vaddr"], s["p_memsz"]):
+                return "runtime_page_fault_unaligned"
+            if s["p_memsz"] < s["p_filesz"]:
+                return "runtime_underflow_memset"
+            if s["p_offset"] + s["p_filesz"] > file_size:
+                return "runtime_oob_read"
+        return "accepted"
+
+    @classmethod
+    def validate_elf_strict(
+        cls,
+        e_type: int,
+        segments: list[dict[str, int]],
+        file_size: int,
+        max_frames: int = 1024,
+    ) -> dict[str, object]:
+        if e_type != 2:
+            return {"status": "reject_invalid_format", "allocated": 0, "leaked": 0}
+        loads = [s for s in segments if s.get("p_type", 1) == 1]
+        if not loads:
+            return {"status": "reject_no_load", "allocated": 0, "leaked": 0}
+        for s in loads:
+            if s["p_memsz"] < s["p_filesz"]:
+                return {"status": "reject_invalid_memsz", "allocated": 0, "leaked": 0}
+            if s["p_offset"] > file_size or s["p_filesz"] > file_size - s["p_offset"]:
+                return {"status": "reject_bad_file_bounds", "allocated": 0, "leaked": 0}
+            if s["p_memsz"] > 0:
+                if s["p_vaddr"] > cls.CANONICAL_HIGHER_END - (s["p_memsz"] - 1):
+                    return {"status": "reject_overflow", "allocated": 0, "leaked": 0}
+                seg_end = s["p_vaddr"] + s["p_memsz"] - 1
+                if s["p_vaddr"] < cls.APP_BASE or seg_end < cls.APP_BASE:
+                    return {"status": "reject_lower_half_bypass", "allocated": 0, "leaked": 0}
+        needed: set[int] = set()
+        for s in loads:
+            if s["p_memsz"] == 0:
+                continue
+            fp = s["p_vaddr"] & ~(cls.PAGE_SIZE - 1)
+            lp = (s["p_vaddr"] + s["p_memsz"] - 1) & ~(cls.PAGE_SIZE - 1)
+            for va in range(fp, lp + 1, cls.PAGE_SIZE):
+                needed.add(va)
+        if len(needed) > max_frames:
+            return {"status": "reject_frame_too_small_rollback", "allocated": 0, "leaked": 0}
+        return {"status": "accepted", "allocated": len(needed), "leaked": 0}
+
+
+def generate_ch19_16_elf_load_segment_mapping(output_path: str | Path) -> Path:
+    """Figure 19.16: ELF file_buf to virtual PT_LOAD mapping and ExecuteFile pipeline."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.6), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.16: ELF64 PT_LOAD セグメントのロード配置と ExecuteFile() 連携フロー",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.32, 0.92], hspace=0.22)
+
+    # Top: File buffer -> Higher-Half Virtual Address Space
+    ax = fig.add_subplot(gs[0, 0])
+    ax.set_xlim(0, 14)
+    ax.set_ylim(0, 5.2)
+    ax.axis("off")
+    ax.set_title("A. file_buf (FAT 上の ELF ファイル) から後半仮想空間 (PML4[256]) へのセグメント展開",
+                 fontsize=10.4, fontweight="bold", color="#1A237E", pad=4)
+
+    # Left column: file_buf
+    ax.text(2.15, 4.78, "file_buf (ヒープ / FAT 読込済み)", ha="center", va="center",
+            fontsize=9.2, fontweight="bold", color="#37474F")
+    file_blocks = [
+        (3.85, 0.65, "#E3F2FD", "#1565C0", "Elf64_Ehdr (64 B)", "e_type=ET_EXEC, e_phoff=64"),
+        (3.05, 0.72, "#FFF3E0", "#EF6C00", "Elf64_Phdr[] (56 B × N)", "p_type, p_offset, p_vaddr, p_filesz, p_memsz"),
+        (2.05, 0.88, "#E8F5E9", "#2E7D32", "PT_LOAD[0] (.text/.rodata)", "p_offset=0x1000, p_filesz=0x0800"),
+        (1.05, 0.88, "#F3E5F5", "#6A1B9A", "PT_LOAD[1] (.data 初期値)", "p_offset=0x1800, p_filesz=0x0200"),
+        (0.38, 0.56, "#ECEFF1", "#607D8B", "PT_NOTE / セクション表など", "PT_LOAD 以外はスキップ"),
+    ]
+    for y, h, fc, ec, title, sub in file_blocks:
+        ax.add_patch(FancyBboxPatch((0.35, y), 3.60, h, boxstyle="round,pad=0.05",
+                                    facecolor=fc, edgecolor=ec, linewidth=1.6))
+        ax.text(2.15, y + h * 0.63, title, ha="center", va="center", fontsize=8.3,
+                fontweight="bold", color="#212121")
+        ax.text(2.15, y + h * 0.25, sub, ha="center", va="center", fontsize=7.0,
+                color="#455A64")
+
+    # Right column: Higher-half virtual memory
+    ax.text(11.15, 4.78, "アプリ仮想アドレス空間 (0xFFFF_8000_...)", ha="center", va="center",
+            fontsize=9.2, fontweight="bold", color="#0D47A1")
+    va_blocks = [
+        (3.30, 1.00, "#E8F5E9", "#2E7D32", "0xFFFF_8000_0000_0000 (PT_LOAD[0])", "SetupPageMaps(addr, 1) → memcpy (2 KiB)"),
+        (2.05, 1.02, "#F3E5F5", "#6A1B9A", "0xFFFF_8000_0000_1000 (.data)", "SetupPageMaps(addr, 768) → memcpy (512 B)"),
+        (0.85, 1.16, "#FFEBEE", "#C62828", ".bss (未初期化領域: p_memsz − p_filesz)", "memset(dst + p_filesz, 0, ...) 例: large = 3 MiB"),
+    ]
+    for y, h, fc, ec, title, sub in va_blocks:
+        ax.add_patch(FancyBboxPatch((8.65, y), 5.00, h, boxstyle="round,pad=0.05",
+                                    facecolor=fc, edgecolor=ec, linewidth=1.7))
+        ax.text(11.15, y + h * 0.65, title, ha="center", va="center", fontsize=8.2,
+                fontweight="bold", color="#1A237E" if fc != "#FFEBEE" else "#B71C1C")
+        ax.text(11.15, y + h * 0.27, sub, ha="center", va="center", fontsize=7.2,
+                color="#37474F")
+
+    # Zero-byte note
+    ax.text(11.15, 0.45, "※ file_buf 上には .bss の実バイト列は存在しない（メモリ上でゼロ拡張）",
+            ha="center", va="center", fontsize=7.3, fontweight="bold", color="#B71C1C")
+
+    # Mapping arrows with clear center labels
+    ax.annotate("", xy=(8.60, 3.80), xytext=(4.00, 2.50),
+                arrowprops={"arrowstyle": "->", "color": "#2E7D32", "lw": 2.2, "connectionstyle": "arc3,rad=-0.06"})
+    ax.text(6.30, 3.55, "memcpy (p_filesz)", ha="center", va="center", fontsize=8.0,
+            fontweight="bold", color="#1B5E20",
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFFFFF", "edgecolor": "#2E7D32", "lw": 1.1})
+
+    ax.annotate("", xy=(8.60, 2.58), xytext=(4.00, 1.50),
+                arrowprops={"arrowstyle": "->", "color": "#6A1B9A", "lw": 2.2, "connectionstyle": "arc3,rad=-0.05"})
+    ax.text(6.30, 2.25, "memcpy (p_filesz)", ha="center", va="center", fontsize=8.0,
+            fontweight="bold", color="#4A148C",
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFFFFF", "edgecolor": "#6A1B9A", "lw": 1.1})
+
+    ax.annotate("", xy=(8.60, 1.38), xytext=(6.65, 1.38),
+                arrowprops={"arrowstyle": "->", "color": "#C62828", "lw": 2.2, "linestyle": "--"})
+    ax.text(5.45, 1.38, "memset(..., 0, memsz−filesz)", ha="center", va="center", fontsize=7.4,
+            fontweight="bold", color="#B71C1C",
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFF8E1", "edgecolor": "#C62828", "lw": 1.1})
+
+    # Bottom: Pipeline showing 19.6 scope vs 19.7 / 19.8 boundaries
+    ax_p = fig.add_subplot(gs[1, 0])
+    ax_p.set_xlim(0, 14)
+    ax_p.set_ylim(0, 3.0)
+    ax_p.axis("off")
+    ax_p.set_title("B. osbook_day19a の関数分担と本節 (19.6) の対象範囲",
+                   fontsize=10.4, fontweight="bold", color="#1A237E", pad=4)
+
+    steps = [
+        (0.25, 2.05, "#E3F2FD", "#1565C0", "1. fat::LoadFile", "クラスタ連鎖を\nfile_buf へコピー", "19.6 対象"),
+        (2.55, 2.05, "#E8F5E9", "#2E7D32", "2. LoadELF", "ET_EXEC 検査 &\naddr_first >= 後半", "19.6 対象"),
+        (4.85, 2.35, "#E8F5E9", "#2E7D32", "3. CopyLoadSegments", "PT_LOAD 走査 &\nmemcpy / memset", "19.6 対象"),
+        (7.45, 2.05, "#FFF3E0", "#EF6C00", "4. SetupPageMaps", "4階層テーブル構築 &\nフレーム割当", "19.7 で詳解"),
+        (9.75, 1.75, "#ECEFF1", "#455A64", "5. e_entry()", "アプリ実行\n(argc, argv)", "実行"),
+        (11.75, 2.00, "#FCE4EC", "#C2185B", "6. CleanPageMaps", "終了後の全テーブル\n・フレーム解放", "19.8 で詳解"),
+    ]
+    for x, w, fc, ec, title, desc, badge in steps:
+        ax_p.add_patch(FancyBboxPatch((x, 0.58), w, 1.78, boxstyle="round,pad=0.06",
+                                      facecolor=fc, edgecolor=ec, linewidth=1.7))
+        ax_p.text(x + w / 2, 1.98, title, ha="center", va="center", fontsize=8.0,
+                  fontweight="bold", color="#1A237E")
+        ax_p.text(x + w / 2, 1.25, desc, ha="center", va="center", fontsize=7.2,
+                  color="#37474F")
+        ax_p.text(x + w / 2, 0.30, badge, ha="center", va="center", fontsize=6.9,
+                  fontweight="bold", color=ec,
+                  bbox={"boxstyle": "round,pad=0.16", "facecolor": "#FFFFFF", "edgecolor": ec, "lw": 0.9})
+
+    for x0, x1 in [(2.32, 2.53), (4.62, 4.83), (7.22, 7.43), (9.52, 9.73), (11.52, 11.73)]:
+        ax_p.annotate("", xy=(x1, 1.47), xytext=(x0, 1.47),
+                      arrowprops={"arrowstyle": "->", "color": "#455A64", "lw": 1.8})
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_17_page_count_math_and_gap_savings(output_path: str | Path) -> Path:
+    """Figure 19.17: Unaligned p_vaddr page-count bug, bulk vs per-segment bar chart, and shared-page reuse."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.4), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.17: ページ数計算の非整列バグ (L1)・セグメント間隔節約・同一ページ共有",
+        fontsize=13.3, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.05, 1.05], width_ratios=[1.15, 1.0], hspace=0.34, wspace=0.22)
+
+    # Panel A (top-left): Aligned vs Unaligned p_vaddr
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_xlim(0, 10)
+    ax_a.set_ylim(0, 4.2)
+    ax_a.axis("off")
+    ax_a.set_title("A. 非整列 p_vaddr によるページ数不足 (監査 L1)",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=4)
+
+    # Aligned row
+    ax_a.text(0.15, 3.65, "整列: p_vaddr = ...0000, p_memsz = 4096 B", fontsize=8.0, fontweight="bold", color="#2E7D32")
+    ax_a.add_patch(Rectangle((0.3, 2.55), 4.0, 0.85, facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.6))
+    ax_a.add_patch(Rectangle((4.3, 2.55), 4.0, 0.85, facecolor="#ECEFF1", edgecolor="#90A4AE", lw=1.1, ls="--"))
+    ax_a.text(2.3, 2.97, "Page 0 (4 KiB 全体使用)", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#1B5E20")
+    ax_a.text(6.3, 2.97, "Page 1 (不要)", ha="center", va="center", fontsize=7.4, color="#607D8B")
+    ax_a.text(8.45, 2.97, "day19a=1\n厳密式=1\n(一致 OK)", ha="left", va="center", fontsize=7.1, fontweight="bold", color="#2E7D32")
+
+    # Unaligned row
+    ax_a.text(0.15, 1.98, "非整列: p_vaddr = ...0800, p_memsz = 4096 B", fontsize=8.0, fontweight="bold", color="#C62828")
+    ax_a.add_patch(Rectangle((0.3, 0.88), 4.0, 0.85, facecolor="#ECEFF1", edgecolor="#546E7A", lw=1.3))
+    ax_a.add_patch(Rectangle((4.3, 0.88), 4.0, 0.85, facecolor="#ECEFF1", edgecolor="#546E7A", lw=1.3))
+    # Actual segment span: half of page 0 + half of page 1
+    ax_a.add_patch(Rectangle((2.3, 0.94), 2.0, 0.73, facecolor="#A5D6A7", edgecolor="#2E7D32", lw=1.5))
+    ax_a.add_patch(Rectangle((4.3, 0.94), 2.0, 0.73, facecolor="#EF9A9A", edgecolor="#C62828", lw=1.8, hatch="///"))
+    ax_a.text(3.3, 1.30, "確保済", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#1B5E20")
+    ax_a.text(5.3, 1.30, "未確保→#PF!", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#B71C1C",
+              bbox={"boxstyle": "round,pad=0.14", "facecolor": "#FFFFFF", "alpha": 0.92, "edgecolor": "none"})
+    ax_a.text(8.45, 1.30, "day19a=1\n厳密式=2\n(不足!)", ha="left", va="center", fontsize=7.1, fontweight="bold", color="#C62828")
+
+    ax_a.text(4.3, 0.42, "厳密式: ((p_vaddr & 0xFFF) + p_memsz + 4095) / 4096  =  (0x800 + 4096 + 4095) / 4096  =  2",
+              ha="center", va="center", fontsize=7.3, color="#0D47A1",
+              bbox={"boxstyle": "round,pad=0.22", "facecolor": "#E3F2FD", "edgecolor": "#1565C0", "lw": 1.0})
+
+    # Panel B (right, spanning both rows): Bulk vs Per-Segment page counts (log scale)
+    ax_b = fig.add_subplot(gs[:, 1])
+    labels = ["rpn\n(連続 8 KiB)", "2-seg\n(64 KiB ギャップ)", "2-seg\n(2 MiB ギャップ)", "large\n(3 MiB .bss)"]
+    bulk_vals = [2, 19, 513, 768]
+    per_vals = [2, 3, 3, 768]
+    x = np.arange(len(labels))
+    w = 0.36
+    b1 = ax_b.bar(x - w / 2, bulk_vals, width=w, color="#EF6C00", edgecolor="#BF360C",
+                  linewidth=0.9, label="CalcLoadAddressRange (4702a59 一括)")
+    b2 = ax_b.bar(x + w / 2, per_vals, width=w, color="#1E88E5", edgecolor="#0D47A1",
+                  linewidth=0.9, label="CopyLoadSegments (day19a セグメント単位)")
+    ax_b.set_yscale("log")
+    ax_b.set_ylim(1, 2200)
+    ax_b.set_xticks(x)
+    ax_b.set_xticklabels(labels, fontsize=8.1, fontweight="bold")
+    ax_b.set_ylabel("確保する 4 KiB ページ数 (対数軸)", fontsize=9.0, fontweight="bold")
+    ax_b.set_title("B. 一括範囲方式 vs セグメント単位方式",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+    ax_b.grid(True, axis="y", linestyle=":", alpha=0.65)
+    ax_b.legend(loc="upper left", fontsize=7.6)
+    for bar, v in zip(b1, bulk_vals):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v * 1.13, f"{v}",
+                  ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#BF360C")
+    for bar, v in zip(b2, per_vals):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v * 1.13, f"{v}",
+                  ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#0D47A1")
+    ax_b.annotate("171× 節約\n(−510 枠 = −2.0 MiB)", xy=(2 + w / 2, 5.2), xytext=(1.12, 135),
+                  ha="center", arrowprops={"arrowstyle": "->", "color": "#0D47A1", "lw": 1.3},
+                  fontsize=7.6, fontweight="bold", color="#0D47A1",
+                  bbox={"boxstyle": "round,pad=0.2", "facecolor": "#E3F2FD", "edgecolor": "#1565C0", "lw": 0.9})
+
+    # Panel C (bottom-left): Shared-page idempotency
+    ax_c = fig.add_subplot(gs[1, 0])
+    ax_c.set_xlim(0, 10)
+    ax_c.set_ylim(0, 3.8)
+    ax_c.axis("off")
+    ax_c.set_title("C. 同一 4 KiB ページを共有する複数 PT_LOAD と冪等性",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=4)
+
+    ax_c.add_patch(FancyBboxPatch((0.4, 2.35), 3.1, 0.9, boxstyle="round,pad=0.05",
+                                  facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4))
+    ax_c.text(1.95, 2.80, "PT_LOAD[0] (.text)\n...0000 〜 ...0100", ha="center", va="center",
+              fontsize=7.6, fontweight="bold", color="#1B5E20")
+
+    ax_c.add_patch(FancyBboxPatch((0.4, 1.00), 3.1, 0.9, boxstyle="round,pad=0.05",
+                                  facecolor="#F3E5F5", edgecolor="#6A1B9A", lw=1.4))
+    ax_c.text(1.95, 1.45, "PT_LOAD[1] (.data)\n...0200 〜 ...0300", ha="center", va="center",
+              fontsize=7.6, fontweight="bold", color="#4A148C")
+
+    ax_c.add_patch(FancyBboxPatch((5.3, 1.15), 4.2, 2.0, boxstyle="round,pad=0.06",
+                                  facecolor="#FFF8E1", edgecolor="#F57C00", lw=1.7))
+    ax_c.text(7.4, 2.75, "同一物理フレーム (Page 0)", ha="center", va="center",
+              fontsize=8.2, fontweight="bold", color="#E65100")
+    ax_c.add_patch(Rectangle((5.6, 1.40), 1.45, 0.95, facecolor="#A5D6A7", edgecolor="#2E7D32", lw=1.2))
+    ax_c.text(6.32, 1.87, ".text\n0x000..0x0FF", ha="center", va="center", fontsize=6.8, color="#1B5E20")
+    ax_c.add_patch(Rectangle((7.75, 1.40), 1.45, 0.95, facecolor="#CE93D8", edgecolor="#6A1B9A", lw=1.2))
+    ax_c.text(8.47, 1.87, ".data\n0x200..0x2FF", ha="center", va="center", fontsize=6.8, color="#4A148C")
+
+    ax_c.annotate("", xy=(5.25, 2.50), xytext=(3.55, 2.80),
+                  arrowprops={"arrowstyle": "->", "color": "#2E7D32", "lw": 1.6})
+    ax_c.text(4.42, 2.95, "1回目: 新規確保\n(present=0→1)", ha="center", va="center", fontsize=6.7, color="#1B5E20")
+    ax_c.annotate("", xy=(5.25, 1.75), xytext=(3.55, 1.45),
+                  arrowprops={"arrowstyle": "->", "color": "#6A1B9A", "lw": 1.6})
+    ax_c.text(4.42, 1.15, "2回目: 既存再利用\n(present=1 冪等)", ha="center", va="center", fontsize=6.7, color="#4A148C")
+
+    ax_c.text(5.0, 0.40, "※ SetNewPageMapIfNotPresent() が既存ページを再利用するため二重確保・上書きを防止",
+              ha="center", va="center", fontsize=7.2, color="#455A64")
+
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.08)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_18_elf_loader_guards_and_audit_matrix(output_path: str | Path) -> Path:
+    """Figure 19.18: ELF loader guard comparison table and Section 19.6 audit matrix (L1-L6)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.6), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.18: ELF ローダ検証ガード比較と監査マトリクス (L1〜L6)",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.06, 1.14], hspace=0.28)
+
+    # Top: Guard comparison matrix
+    ax_g = fig.add_subplot(gs[0, 0])
+    ax_g.axis("off")
+    ax_g.set_title("A. 異常・境界 ELF 入力に対する osbook_day19a vs 厳密ローダの挙動比較",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=4)
+
+    g_cols = ["入力ケース", "特徴 / 再現条件", "osbook_day19a の挙動", "厳密ローダ (推奨)", "判定"]
+    g_rows = [
+        ["正常 ET_EXEC (rpn/large)", "4 KiB 整列, 後半空間, memsz≥filesz", "正常ロード・実行", "正常ロード・実行", "一致"],
+        ["ET_DYN (PIE) / ET_REL", "e_type != ET_EXEC (3 または 1)", "kInvalidFormat で拒否", "kInvalidFormat で拒否", "一致"],
+        ["PT_LOAD が 0 個", "GetFirstLoadAddress() == 0", "kInvalidFormat で拒否", "kNoLoadSegment で拒否", "一致"],
+        ["非整列 p_vaddr (L1)", "...0800, p_memsz=4096 (2 ページ)", "1 ページ確保→2 ページ目で #PF!", "2 ページ確保し正常ロード", "要修正"],
+        ["p_memsz < p_filesz (L2)", "filesz=512, memsz=256", "memset 長 2^64−256 暴走!", "kInvalidMemSize で拒否", "要修正"],
+        ["ファイル境界超過 (L3)", "p_offset+p_filesz > file_size", "ヒープ境界外を読込 (UB)", "kBadFileBounds で拒否", "要修正"],
+        ["2段目前半/OOM (L4/L5)", "seg1=0x100000 / max_frames=3", "すり抜け / 3 枠リーク!", "拒否 / ロールバック 0 枠", "要修正"],
+    ]
+    tbl_g = ax_g.table(
+        cellText=g_rows,
+        colLabels=g_cols,
+        colWidths=[0.20, 0.25, 0.23, 0.22, 0.10],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl_g.auto_set_font_size(False)
+    tbl_g.set_fontsize(7.2)
+    tbl_g.scale(1.0, 1.56)
+    for (r, c), cell in tbl_g.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#283593")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(ha="left", fontweight="bold", color="#1A237E", fontsize=7.1)
+                cell.get_text().set_x(0.03)
+            elif c == 4:
+                status = g_rows[r - 1][4]
+                if status == "一致":
+                    cell.set_facecolor("#E8F5E9")
+                    cell.set_text_props(color="#1B5E20", fontweight="bold")
+                else:
+                    cell.set_facecolor("#FFEBEE")
+                    cell.set_text_props(color="#B71C1C", fontweight="bold")
+            elif c == 2 and g_rows[r - 1][4] == "要修正":
+                cell.set_text_props(color="#C62828", fontweight="bold")
+            elif c == 3 and g_rows[r - 1][4] == "要修正":
+                cell.set_text_props(color="#1B5E20", fontweight="bold")
+
+    # Bottom: Audit matrix L1-L6
+    ax_a = fig.add_subplot(gs[1, 0])
+    ax_a.axis("off")
+    ax_a.set_title("B. 第19.6節 監査マトリクス (L1〜L6)",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=4)
+
+    cols = ["ID", "監査項目", "重要度", "原因・リスク詳細", "対策 / 改善方針"]
+    wrapped_details = {
+        "L1": "day19a 式 (p_memsz+4095)/4096 は p_vaddr=...0800,\np_memsz=4096 で 1 ページしか確保せず 2 ページ目で #PF",
+        "L2": "memset 長 p_memsz − p_filesz が符号なし 64-bit で\n2^64 近傍へ折り返しメモリ破壊",
+        "L3": "破損・細工 ELF で e_phoff + e_phnum×56 や\np_offset + p_filesz が file_buf 末尾を超過",
+        "L4": "GetFirstLoadAddress()==0 のみ拒否では\n2 番目以降の PT_LOAD が前半空間へ配置可能",
+        "L5": "2 つ目の PT_LOAD で kFrameTooSmall 発生時、\n1 つ目で確保済みのフレームが未解放",
+        "L6": "ExecuteFile 終了まで file_buf を保持し、\n全ページ RW=1 / XD=0 のまま（次章で改善）",
+    }
+    wrapped_fixes = {
+        "L1": "((p_vaddr & 0xFFF) + p_memsz + 4095) / 4096\n（2 ページ確保）",
+        "L2": "p_memsz >= p_filesz を\nロード前に必ず検査",
+        "L3": "引き算形式でオーバーフロー回避しつつ\nfile_size 境界検査",
+        "L4": "全 PT_LOAD の [p_vaddr, end] と\nPT_LOAD >= 1 を検査",
+        "L5": "新規確保ページを記録し\nエラー時にロールバック解放",
+        "L6": "LoadELF 後に file_buf を早期解放し、\np_flags (R/W/X) を PTE へ反映",
+    }
+    rows = [[p["id"], p["title"], p["severity"], wrapped_details[p["id"]], wrapped_fixes[p["id"]]]
+            for p in Section19_6ElfLoadCatalog.audit_pitfalls()]
+    tbl = ax_a.table(
+        cellText=rows,
+        colLabels=cols,
+        colWidths=[0.05, 0.21, 0.08, 0.37, 0.29],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.9)
+    tbl.scale(1.0, 2.25)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=6.9)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = rows[r - 1][2]
+                col = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=col, fontweight="bold")
+            elif c in (3, 4):
+                cell.set_text_props(ha="left", fontsize=6.8)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
