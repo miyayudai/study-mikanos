@@ -920,6 +920,11 @@ from common.os_sim import (
     generate_ch18_10_day18d_diff_and_archive_resolution,
     generate_ch18_11_strcmp_atol_behavior_and_link_order,
     generate_ch18_12_stub_dependency_and_audit_matrix,
+    Chapter18QuizQuestion,
+    Chapter18Quiz,
+    Chapter18TheoryValidator,
+    plot_chapter18_exercises_summary,
+    plot_chapter18_mastery_radar,
 )
 
 __all__ = [
@@ -1842,4 +1847,9 @@ __all__ = [
     "generate_ch18_10_day18d_diff_and_archive_resolution",
     "generate_ch18_11_strcmp_atol_behavior_and_link_order",
     "generate_ch18_12_stub_dependency_and_audit_matrix",
+    "Chapter18QuizQuestion",
+    "Chapter18Quiz",
+    "Chapter18TheoryValidator",
+    "plot_chapter18_exercises_summary",
+    "plot_chapter18_mastery_radar",
 ]

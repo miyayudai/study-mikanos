@@ -76996,3 +76996,608 @@ def generate_ch18_12_stub_dependency_and_audit_matrix(output_path: Path | str) -
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 18 Comprehensive Exercises (18.1-18.4, osbook_day18a..day18d)
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class Chapter18QuizQuestion:
+    """Single multiple-choice question for Chapter 18 comprehensive review."""
+
+    question_id: str
+    section: str
+    question: str
+    options: tuple[str, ...]
+    correct_index: int
+    explanation: str
+
+
+class Chapter18Quiz:
+    """12-question self-assessment quiz covering Chapter 18.1-18.4 (3 per section)."""
+
+    def __init__(self) -> None:
+        self.questions: tuple[Chapter18QuizQuestion, ...] = (
+            Chapter18QuizQuestion(
+                question_id="Q18_01",
+                section="18.1",
+                question=(
+                    "FAT32 の FAT エントリ `0x1000000B` に対し、`NextCluster()` で"
+                    "上位 4 ビット予約領域のマスク `& 0x0FFFFFFF` を忘れた場合に起きる現象（C1）は？"
+                ),
+                options=(
+                    "0x1000000B >= 0x0FFFFFF8 が真となり誤って EOC と判定され、後続クラスタが欠落する",
+                    "クラスタ番号が負数になり無限ループに陥る",
+                    "上位 4 ビットがセクタサイズとして解釈され GP フォルトになる",
+                    "常にクラスタ #0（予約済み）を返してルートディレクトリを再走査する",
+                ),
+                correct_index=0,
+                explanation=(
+                    "FAT32 の実効エントリは下位 28 bit です。上位 4 bit が非ゼロの `0x1000000B` は"
+                    "マスクなしでは `>= 0x0FFFFFF8` を満たして偽 EOC になり、後続クラスタ #11 を読み落とします。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_02",
+                section="18.1",
+                question=(
+                    "`osbook_day18a` で `Terminal::Print(char)` と `Print(const char*)` を分離し、"
+                    "`DrawCursor(false)/(true)` を外側へくくり出したことで、`2,075 B` の `cat` 表示における"
+                    "カーソル描画呼び出し回数はどう変化したか？"
+                ),
+                options=(
+                    "4,150 回 → 1,024 回（約 4 倍削減）",
+                    "4,150 回 → 2 回（2,075 倍削減）",
+                    "2,075 回 → 2 回（1,037 倍削減）",
+                    "変化なし（常に文字数 × 2 回）",
+                ),
+                correct_index=1,
+                explanation=(
+                    "1 文字ごとに消去+再描画すると 2,075 × 2 = 4,150 回ですが、文字列全体の前後に"
+                    "1 回ずつまとめることで計 2 回（2,075 倍削減）になります。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_03",
+                section="18.1",
+                question=(
+                    "`day18a` の `fat::NameIsEqual()`（`'.'` で `i83 = 7` にリセット）に"
+                    "`\"A.B.C\"` を渡したとき生成される 8.3 表現 `name83`（C4）は？"
+                ),
+                options=(
+                    "`\"A  B   C   \"`（拡張子に B と C が連結）",
+                    "`\"A.B     C  \"`（最初のドットのみ文字扱い）",
+                    "`\"A       C  \"`（2 回目のドットで再び i83=7 に上書き）",
+                    "`\"AB      C  \"`（ドットをすべてスキップして詰める）",
+                ),
+                correct_index=2,
+                explanation=(
+                    "ループ内で `'.'` のたびに `i83 = 7; continue;` を実行するため、"
+                    "2 つ目のドットが `B` を上書きする位置に `C` を書き込み、`\"A       C  \"` となります。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_04",
+                section="18.2",
+                question=(
+                    "`osbook_day18b` で追加された最初の外部アプリ `onlyhlt` の実行ファイル形式とサイズは？"
+                ),
+                options=(
+                    "ELF64 実行ファイル（約 4 KiB、PT_LOAD 1 本）",
+                    "PE32+ UEFI アプリケーション（512 B）",
+                    "スタティックリンク済み C++ バイナリ（約 16 KiB）",
+                    "3 バイトの位置独立（PIC）生機械語バイナリ `F4 EB FD`",
+                ),
+                correct_index=3,
+                explanation=(
+                    "`onlyhlt` は `hlt`（`F4`）＋ `jmp short -3`（`EB FD`）の 3 B PIC 生バイナリです。"
+                    "ELF64 実行ファイルのロード対応は次節 18.3（`osbook_day18c`）で導入されます。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_05",
+                section="18.2",
+                question=(
+                    "`osbook_day18b` の `kernel/terminal.cpp` で `sti` を `ReceiveMessage()` 後に移動した"
+                    "`sti_after_getmsg` が修正しない場合に起きる致命的不具合（A1）は？"
+                ),
+                options=(
+                    "`IF=0` のまま `onlyhlt` の `hlt` に入り、タイマ割り込みが届かず永久デッドロックする",
+                    "Ring 3 へ誤降格し、特権命令 `hlt` が `#GP` 例外を起こす",
+                    "`file_buf` の先頭 3 バイトがスタックフレームで上書きされる",
+                    "FAT クラスタチェーンの読み込みが 1 セクタで打ち切られる",
+                ),
+                correct_index=0,
+                explanation=(
+                    "割り込み禁止（`IF=0`）のままアプリ内の `hlt; jmp loop` に入ると Local APIC タイマ割り込みが"
+                    "受け付けられず、メインタスクへ永久に切り替わらなくなります。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_06",
+                section="18.2",
+                question=(
+                    "`day18b` 時点の `kernel/paging.cpp` の 2 MiB 恒等マップ PDE フラグ `0x083` について、"
+                    "セキュリティ監査（A2）として正しい記述は？"
+                ),
+                options=(
+                    "NX ビットが立ち書き込み不可なので W^X は満たしている",
+                    "P=1, RW=1, US=0, PS=1, NX=0 であり、Ring 0 かつ W^X 違反（書き込み・実行が同時に可能）",
+                    "US=1 なのでアプリは Ring 3 で安全に隔離実行されている",
+                    "4 KiB ページ単位で .text と .data が分離配置されている",
+                ),
+                correct_index=1,
+                explanation=(
+                    "`0x083` はヒープ上の生バイナリをそのまま呼び出す前提で、書き込み可能かつ実行可能（NX=0）、"
+                    "しかも Ring 0（US=0）のままです。隔離は第19章（ページング）・第20章（特権分離）で導入します。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_07",
+                section="18.3",
+                question=(
+                    "`apps/rpn/Makefile` の `LDFLAGS` に `--image-base 0` を指定しないと、"
+                    "`day18c` の `ExecuteFile()` で何が起きるか？"
+                ),
+                options=(
+                    "バイナリが 64 bit ではなく 32 bit ELF として出力される",
+                    "`e_machine` が EM_AARCH64 に変更される",
+                    "`ld.lld` 既定ベース（`0x200000`）が `e_entry` に乗り、`&file_buf[0] + e_entry` がバッファ外へ飛ぶ",
+                    "`PT_LOAD` セグメントが生成されなくなる",
+                ),
+                correct_index=2,
+                explanation=(
+                    "`day18c` は `PT_LOAD` を再配置せず `&file_buf[0] + elf_header->e_entry` へ直接ジャンプします。"
+                    "既定の `0x200000` オフセットでは `file_buf` の範囲外を指してしまいます。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_08",
+                section="18.3",
+                question=(
+                    "`osbook_day18c` の `Terminal::ExecuteFile()` が `rpn` の `main(argc, argv)` を呼ぶとき、"
+                    "System V AMD64 ABI で引数と戻り値に使われるレジスタの組み合わせは？"
+                ),
+                options=(
+                    "RCX=argc, RDX=argv, RAX=ret（Microsoft x64 規約）",
+                    "RAX=argc, RBX=argv, RCX=ret",
+                    "すべてスタック渡し・戻り値のみ XMM0",
+                    "RDI=argc, RSI=argv, EAX=ret",
+                ),
+                correct_index=3,
+                explanation=(
+                    "MikanOS のカーネルおよび ELF アプリは System V AMD64 ABI を使用するため、"
+                    "第1引数 `argc` は `RDI`、第2引数 `argv` は `RSI`、32 bit `int` 戻り値は `EAX` です。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_09",
+                section="18.3",
+                question=(
+                    "`osbook_day18c` 時点の監査項目 `R1` / `R4` / `R6` の組み合わせとして正しいものは？"
+                ),
+                options=(
+                    "R1: 引数なし `rpn` で NULL 逆参照 / R4: 3 B `\\x7fEL` で `memcmp(...,4)` 範囲外 / R6: 自前 `atol(\"-5\") == -25`",
+                    "R1: `argc` の符号反転 / R4: 64 B ヘッダのゼロクリア忘れ / R6: `Pop()` が 0 を返す",
+                    "R1: スタック溢れのみ / R4: `e_ident` が大文字 / R6: `+` と `-` の逆転",
+                    "R1: `onlyhlt` の互換喪失 / R4: `.bss` 過大確保 / R6: `atol(\"-5\") == 5`",
+                ),
+                correct_index=0,
+                explanation=(
+                    "負符号 `'-'` (45) − `'0'` (48) = −3 が `(-3)*10 + 5 = -25` になるバグ（R6）、"
+                    "`first_arg == nullptr` の未チェック（R1）、ファイルサイズ未検証の `memcmp4`（R4）が代表的監査項目です。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_10",
+                section="18.4",
+                question=(
+                    "`apps/rpn/Makefile` に `-lc -lc++ -lc++abi` を追加しても、"
+                    "`rpn` が `sbrk` や `write` などの OS スタブ未定義エラーにならずリンク成功する理由は？"
+                ),
+                options=(
+                    "Newlib が UEFI Boot Services を直接呼び出すため",
+                    "静的アーカイブ (`.a`) は未定義シンボルを解決するオブジェクト（`rpn` では 5 個）だけをオンデマンド抽出するため",
+                    "カーネルの `newlib_support.c` がアプリに自動動的リンクされるため",
+                    "`--static` 指定時は未定義シンボルを 0 番地に自動解決するため",
+                ),
+                correct_index=1,
+                explanation=(
+                    "`rpn` が参照するのは `strcmp` と `atol`（連鎖で `strtol`/`impure`/`ctype_` の計 5 obj）のみであり、"
+                    "`malloc`（`sbrk` 必須）や `printf`（`write`/`fstat`/`isatty`/`sbrk` 必須）はアーカイブから抽出されません。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_11",
+                section="18.4",
+                question=(
+                    "`day18c` の自前 `strcmp` を `<cstring>` の標準 `strcmp` に置き換えた際、"
+                    "`0x80` と `0x7F` を比較した結果はどう変わるか？"
+                ),
+                options=(
+                    "`signed char` 比較のままなので両方とも `-255` を返す",
+                    "両方とも `0`（等しい）を返す",
+                    "自前版 `-255` → ISO C 準拠の標準版 `+1`（`unsigned char` として比較）",
+                    "自前版 `+1` → 標準版 `-1`",
+                ),
+                correct_index=2,
+                explanation=(
+                    "ISO C 規格の `strcmp` は各バイトを `unsigned char` として比較するため、"
+                    "`0x80 (128) - 0x7F (127) = +1` になります。`signed char` 実装では `-128 - 127 = -255` と符号反転します。"
+                ),
+            ),
+            Chapter18QuizQuestion(
+                question_id="Q18_12",
+                section="18.4",
+                question=(
+                    "`osbook_day18d` で `operator new`（`_Znwm`）を含むアプリをリンクするとき、"
+                    "`-lc -lc++ -lc++abi` の順序で GNU `ld`（単一パス）が失敗し `ld.lld` が成功する理由は？"
+                ),
+                options=(
+                    "GNU `ld` は C++ シンボル名（Itanium マングリング）を解読できないため",
+                    "GNU `ld` は `-lc++abi` ライブラリ形式をサポートしないため",
+                    "`ld.lld` は自動的に不足する OS スタブを生成するため",
+                    "単一パス走査は後続ライブラリから先行 `-lc` への逆方向参照を再スキャンしないため",
+                ),
+                correct_index=3,
+                explanation=(
+                    "`-lc++` の `new.o` が要求する `malloc`/`free` は先行する `-lc` に存在します。"
+                    "GNU `ld` では依存元を左・依存先を右（`-lc++abi -lc++ -lc`）に並べるか `--start-group` が必要です。"
+                ),
+            ),
+        )
+
+    def evaluate(self, user_answers: dict[str, int]) -> dict[str, Any]:
+        """Evaluate submitted answers and compute per-section mastery rates."""
+        correct_count = 0
+        section_totals: dict[str, int] = {}
+        section_correct: dict[str, int] = {}
+        details: list[dict[str, Any]] = []
+
+        for q in self.questions:
+            section_totals[q.section] = section_totals.get(q.section, 0) + 1
+            chosen = user_answers.get(q.question_id)
+            is_ok = chosen == q.correct_index
+            if is_ok:
+                correct_count += 1
+                section_correct[q.section] = section_correct.get(q.section, 0) + 1
+            details.append(
+                {
+                    "question_id": q.question_id,
+                    "section": q.section,
+                    "chosen": chosen,
+                    "correct_index": q.correct_index,
+                    "is_correct": is_ok,
+                    "explanation": q.explanation,
+                }
+            )
+
+        mastery_rates = {
+            sec: round(100.0 * section_correct.get(sec, 0) / total, 1)
+            for sec, total in sorted(section_totals.items())
+        }
+        total_q = len(self.questions)
+        pct = round(100.0 * correct_count / total_q, 1)
+        return {
+            "total_questions": total_q,
+            "correct_count": correct_count,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter18TheoryValidator:
+    """Automatic answer validators for Chapter 18 hands-on exercises."""
+
+    @staticmethod
+    def validate_fat_chain(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day18a_commits": 3,
+            "day18a_add": 131,
+            "day18a_del": 23,
+            "raw_next_c10": 0x0FFF_FFFF,
+            "masked_next_c10": 11,
+            "readme_clusters_visited": 2,
+            "readme_bytes": 2075,
+            "batched_cursor_calls": 2,
+            "unbatched_cursor_calls": 4150,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"18.1 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！18.1 (osbook_day18a) の FAT32 28-bit マスク (C1)・複数クラスタ探索・カーソル 2,075× 削減を確認しました。"
+
+    @staticmethod
+    def validate_first_app(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day18b_commits": 5,
+            "day18b_add": 69,
+            "day18b_del": 22,
+            "onlyhlt_size": 3,
+            "onlyhlt_hex": "F4 EB FD",
+            "rel8": -3,
+            "if0_deadlocked": True,
+            "if1_main_runs": 5,
+            "wx_violated": True,
+            "ring_level": 0,
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"18.2 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！18.2 (osbook_day18b) の 3 B PIC 生バイナリ `onlyhlt`・`sti_after_getmsg` (A1)・W^X 違反 (A2) を確認しました。"
+
+    @staticmethod
+    def validate_rpn_app(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day18c_commits": 3,
+            "day18c_add": 132,
+            "day18c_del": 12,
+            "elf_ehdr_size": 64,
+            "rpn_sample_ret": 6,
+            "raw_atol_neg5": -25,
+            "safe_neg5_plus_8": 3,
+            "bad_base_status": "entry_out_of_bounds",
+            "raw_r1_status": "null_deref_first_arg",
+            "raw_r4_status": "oob_read_in_memcmp4",
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"18.3 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！18.3 (osbook_day18c) の ELF64 判定・`--image-base 0`・`MakeArgVector` (R1/R2)・RPN 監査 (R4/R6) を確認しました。"
+
+    @staticmethod
+    def validate_stdlib_link(answers: dict[str, Any]) -> tuple[bool, str]:
+        expected = {
+            "day18d_commits": 3,
+            "day18d_add": 10,
+            "day18d_del": 24,
+            "strcmp_signed": -255,
+            "strcmp_unsigned": 1,
+            "std_atol_neg5": -5,
+            "rpn_pulled_objs": 5,
+            "gnu_bad_undef": ["free", "malloc"],
+            "gnu_good_passes": 1,
+            "lld_min_passes": 2,
+            "kernel_stub_count": 12,
+            "safe_no_arg_argv": ["rpn"],
+            "pitfall_count": 6,
+        }
+        for key, exp in expected.items():
+            got = answers.get(key)
+            if got != exp:
+                return False, f"18.4 検証不一致: {key} (期待={exp}, 入力={got})"
+        return True, "正解！18.4 (osbook_day18d) のアーカイブ抽出・`strcmp`/`atol` 改善・GNU `ld` vs `ld.lld`・`eeac256` R1 解消を確認しました。"
+
+
+def plot_chapter18_exercises_summary(
+    output_path: Path | str = "18/result/fig18_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 18 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 11.2), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第18章 アプリケーション — 総合演習サマリ (osbook_day17b → day18a〜18d, 全14コミット・24監査項目)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1: Chapter 18 roadmap cards
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第18章 18.1〜18.4 ロードマップ (12 ファイル net +289/-28)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    topics = [
+        ("18.1 ファイルアロケーションテーブル (day18a, 3 commits)", "FAT32 28-bit マスク・複数クラスタ FindFile・cat・C1〜C6", "#FCE4EC", "#AD1457"),
+        ("18.2 初アプリ onlyhlt (day18b, 5 commits)", "3 B PIC 生バイナリ F4 EB FD・sti_after_getmsg・W^X 違反・A1〜A6", "#FFF3E0", "#E65100"),
+        ("18.3 C++ で計算機 rpn (day18c, 3 commits)", "Elf64_Ehdr 64 B・--image-base 0・MakeArgVector・R1〜R6", "#E3F2FD", "#1565C0"),
+        ("18.4 標準ライブラリ (day18d, 3 commits)", "-lc -lc++ -lc++abi・アーカイブ抽出・eeac256 R1 解消・S1〜S6", "#E8F5E9", "#2E7D32"),
+    ]
+    y_pos = 0.855
+    for title, desc, bg, border in topics:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.08), 0.95, 0.175,
+            boxstyle="round,pad=0.008", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.032, title, fontsize=8.4, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.032, desc, fontsize=7.4, color="#263238")
+        y_pos -= 0.228
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2: Scope & verification donut chart
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・自動検証スコープ配分 (全12問 + 24監査項目)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    pie_vals = [3, 3, 3, 3]
+    pie_labels = [
+        "18.1 FATチェーン & cat\n(3問 / C1〜C6)",
+        "18.2 初アプリ onlyhlt\n(3問 / A1〜A6)",
+        "18.3 ELF64 RPN計算機\n(3問 / R1〜R6)",
+        "18.4 標準ライブラリ\n(3問 / S1〜S6)",
+    ]
+    pie_colors = ["#EC407A", "#FB8C00", "#1E88E5", "#43A047"]
+    wedges, texts, autotexts = ax2.pie(
+        pie_vals,
+        labels=pie_labels,
+        colors=pie_colors,
+        autopct="%1.0f%%",
+        pctdistance=0.72,
+        startangle=90,
+        wedgeprops={"width": 0.42, "edgecolor": "#FFFFFF", "linewidth": 2},
+        textprops={"fontsize": 8.0, "color": "#263238"},
+    )
+    for t in autotexts:
+        t.set_color("#FFFFFF")
+        t.set_fontweight("bold")
+        t.set_fontsize(8.4)
+    ax2.text(0, 0.06, "12問", ha="center", va="center", fontsize=15, fontweight="bold", color="#1A237E")
+    ax2.text(0, -0.14, "24監査項目", ha="center", va="center", fontsize=9.0, color="#455A64")
+
+    # Panel 3: Per-section vendor/mikanos diff lines (+add / -del)
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. vendor/mikanos 節別コード差分 (+追加 / -削除 行数・重複ファイル含)", fontsize=9.8, fontweight="bold", color="#0D47A1", pad=8)
+    sec_labels = ["18.1\nday18a", "18.2\nday18b", "18.3\nday18c", "18.4\nday18d"]
+    adds = [
+        sum(int(f["add"]) for f in Day18aFatChainCatalog.DIFF_FILES),
+        sum(int(f["add"]) for f in Day18bFirstAppCatalog.DIFF_FILES),
+        sum(int(f["add"]) for f in Day18cRpnAppCatalog.DIFF_FILES),
+        sum(int(f["add"]) for f in Day18dStdlibLinkCatalog.DIFF_FILES),
+    ]
+    dels = [
+        -sum(int(f["del"]) for f in Day18aFatChainCatalog.DIFF_FILES),
+        -sum(int(f["del"]) for f in Day18bFirstAppCatalog.DIFF_FILES),
+        -sum(int(f["del"]) for f in Day18cRpnAppCatalog.DIFF_FILES),
+        -sum(int(f["del"]) for f in Day18dStdlibLinkCatalog.DIFF_FILES),
+    ]
+    xs = list(range(len(sec_labels)))
+    b_add = ax3.bar(xs, adds, width=0.52, color="#2E7D32", edgecolor="#1B5E20", label="追加 (+lines)")
+    b_del = ax3.bar(xs, dels, width=0.52, color="#C62828", edgecolor="#8E0000", label="削除 (-lines)")
+    for rect, v in zip(b_add, adds):
+        ax3.text(rect.get_x() + rect.get_width() / 2, v + 4, f"+{v}", ha="center", va="bottom", fontsize=8.2, fontweight="bold", color="#1B5E20")
+    for rect, v in zip(b_del, dels):
+        ax3.text(rect.get_x() + rect.get_width() / 2, v - 4, f"{v}", ha="center", va="top", fontsize=8.2, fontweight="bold", color="#8E0000")
+    ax3.axhline(0, color="#37474F", lw=1.0)
+    ax3.set_xticks(xs)
+    ax3.set_xticklabels(sec_labels, fontsize=8.6)
+    ax3.set_ylim(-50, 165)
+    ax3.set_ylabel("変更行数", fontsize=8.8)
+    ax3.grid(axis="y", linestyle="--", alpha=0.45)
+    ax3.legend(loc="upper right", fontsize=8.0)
+
+    # Panel 4: Key quantitative milestones table
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 第18章 主要定量マイルストーン & 次章接続", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    rows = [
+        ["18.1", "cat カーソル描画", "4,150 → 2 回", "2,075× 削減"],
+        ["18.1", "C1 偽 EOC (0x1000000B)", "1,024 → 1,030 B", "28-bit マスク必須"],
+        ["18.2", "onlyhlt 実行形式", "3 B PIC 生バイナリ", "F4 EB FD (rel8=-3)"],
+        ["18.2", "A1/A2 実行安全性", "IF=0 停止 / 0x083", "W^X 違反・Ring 0"],
+        ["18.3", "ELF64 ヘッダ検証", "64 B / base 0", "0x201000 範囲外防止"],
+        ["18.3", "R6 自前 atol(\"-5\")", "-25 → +3 (-5+8)", "符号処理の罠"],
+        ["18.4", "rpn アーカイブ抽出", "5 obj / 0 OS スタブ", "malloc/printf と境界"],
+        ["18.4", "strcmp(0x80, 0x7F)", "-255 → +1", "ISO C unsigned 比較"],
+    ]
+    tbl = ax4.table(
+        cellText=rows,
+        colLabels=["節", "検証指標", "実測 / 比較値", "意味・教訓"],
+        colWidths=[0.09, 0.30, 0.28, 0.33],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.04, 0.98, 0.90],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.6)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=8.0)
+        elif c == 0:
+            cell.set_facecolor("#E3F2FD")
+            cell.set_text_props(color="#0D47A1", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+    ax4.axis("off")
+
+    fig.subplots_adjust(left=0.04, right=0.98, top=0.90, bottom=0.05, hspace=0.28, wspace=0.18)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter18_mastery_radar(
+    output_path: Path | str = "18/result/fig18_ex2_ch18_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 18 4-axis mastery radar & audit coverage chart (DPI 300)."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if mastery_rates is None:
+        mastery_rates = {"18.1": 100.0, "18.2": 100.0, "18.3": 100.0, "18.4": 100.0}
+
+    sections = ["18.1", "18.2", "18.3", "18.4"]
+    labels = [
+        "18.1\nFATチェーン & cat",
+        "18.2\n初アプリ onlyhlt",
+        "18.3\nELF64 RPN計算機",
+        "18.4\n標準ライブラリ",
+    ]
+    values = [float(mastery_rates.get(s, 0.0)) for s in sections]
+    overall = sum(values) / len(values)
+
+    fig = plt.figure(figsize=(14.8, 7.6), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        f"第18章 アプリケーション — 習熟度レーダー & 監査項目カバレッジ (総合達成率: {overall:.1f}%)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left: 4-axis polar radar chart
+    ax_r = fig.add_subplot(1, 2, 1, projection="polar")
+    ax_r.set_facecolor("#FFFFFF")
+    angles = np.linspace(0, 2 * np.pi, len(sections), endpoint=False).tolist()
+    vals_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+    ax_r.plot(angles_closed, vals_closed, color="#1565C0", linewidth=2.6, marker="o", markersize=8)
+    ax_r.fill(angles_closed, vals_closed, color="#1E88E5", alpha=0.22)
+    ax_r.set_theta_offset(np.pi / 2)
+    ax_r.set_theta_direction(-1)
+    ax_r.set_xticks(angles)
+    ax_r.set_xticklabels(labels, fontsize=8.8, fontweight="bold", color="#263238")
+    ax_r.tick_params(axis="x", pad=22)
+    ax_r.set_ylim(0, 112)
+    ax_r.set_yticks([25, 50, 75, 100])
+    ax_r.set_yticklabels(["25%", "50%", "75%", "100%"], fontsize=7.6, color="#546E7A")
+    ax_r.set_rlabel_position(45)
+    fig.text(0.28, 0.875, "節別理解度レーダー (各3問・全12問)", ha="center", va="center", fontsize=10.2, fontweight="bold", color="#0D47A1")
+
+    # Right: Horizontal mastery & audit coverage bar chart
+    ax_b = fig.add_subplot(1, 2, 2)
+    ax_b.set_facecolor("#FFFFFF")
+    bar_labels = [
+        "18.1 (C1〜C6)",
+        "18.2 (A1〜A6)",
+        "18.3 (R1〜R6)",
+        "18.4 (S1〜S6)",
+    ]
+    bar_colors = ["#EC407A", "#FB8C00", "#1E88E5", "#43A047"]
+    ys = list(range(len(bar_labels)))[::-1]
+    bars = ax_b.barh(ys, values, height=0.52, color=bar_colors, edgecolor="#263238", linewidth=0.8)
+    for rect, v in zip(bars, values):
+        ax_b.text(min(v + 2.0, 103.5), rect.get_y() + rect.get_height() / 2, f"{v:.1f}%  (6/6 監査)", va="center", ha="left", fontsize=8.5, fontweight="bold", color="#263238")
+    ax_b.axvline(80, color="#D84315", linestyle="--", linewidth=1.4, label="合格ライン (80%)")
+    ax_b.set_yticks(ys)
+    ax_b.set_yticklabels(bar_labels, fontsize=9.2, fontweight="bold", color="#263238")
+    ax_b.set_xlim(0, 128)
+    ax_b.set_xlabel("正答率 (%)", fontsize=9.2)
+    fig.text(0.755, 0.875, "節別スコア & 6大監査項目検証状況 (計24項目)", ha="center", va="center", fontsize=10.2, fontweight="bold", color="#0D47A1")
+    ax_b.grid(axis="x", linestyle="--", alpha=0.45)
+    ax_b.legend(loc="lower right", fontsize=8.2)
+
+    fig.subplots_adjust(left=0.08, right=0.96, top=0.73, bottom=0.14, wspace=0.36)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path

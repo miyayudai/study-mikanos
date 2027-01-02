@@ -425,6 +425,9 @@ add_test(NAME test_ch18_rpn_app COMMAND ch18_rpn_app)
 add_executable(ch18_stdlib_link src/ch18/os_chapter18_stdlib_link.cpp)
 add_test(NAME test_ch18_stdlib_link COMMAND ch18_stdlib_link)
 
+add_executable(ch18_os_chapter18_exercises src/ch18/os_chapter18_exercises.cpp)
+add_test(NAME test_ch18_os_chapter18_exercises COMMAND ch18_os_chapter18_exercises)
+
 
 
 

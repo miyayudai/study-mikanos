@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 18.4 標準ライブラリ (`osbook_day18d`) (`18/18.4_Linking_Standard_Library_to_Apps.ipynb`) (Issue #135)
+- **直前完了タスク**: 第18章 演習問題 (`18/18_Exercises.ipynb`) (Issue #136)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -38,7 +38,7 @@
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
-| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法）、標準ライブラリリンク | あり | 進行中 (4/5) |
+| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法）、標準ライブラリリンク | あり | 完了 (5/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST（割り込みスタック表）、`LogString`/`PutString`、アプリ終了（`SyscallExit`）、GUI API | あり | 未着手 (0/10) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **134 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **135 / 228 ユニット完了** |
 
 ---
 
@@ -361,7 +361,8 @@
   - `osbook_day18b` → `osbook_day18c` 全3コミット（`3a83b01`, `44746cd`, `85ddd34`）・5ファイル net `+132/-12`（正味 `+120`）、`apps/rpn/`（`.gitignore` +2, `Makefile` +16 `--entry main -z norelro --image-base 0 --static`, `rpn.cpp` +54 freestanding C++17 RPN 計算機）、`MakeArgVector()`（`linebuf_` インプレース分割・System V AMD64 ABI `RDI=argc, RSI=argv, EAX=ret`）、`Terminal::ExecuteFile()`（`Elf64_Ehdr` 64 B マジック判定＋`onlyhlt` 後方互換＋`&file_buf[0] + e_entry` 直実行＋`sprintf(s, "app exited. ret = %d\n", ret)` 最大 31 B < 64 B）、6大監査項目 `R1`〜`R6`（`R1` 引数なし `rpn` NULL 逆参照 / `R2` `isspace` UB & `argv[argc]=nullptr` 欠落 / `R3` `.bss` 未確保・未ゼロ初期化 / `R4` 3 B `\x7fEL` `memcmp(..,4)` 範囲外読込・`e_entry>=size` 未検証 / `R5` `PT_LOAD` 無視 & W^X/Ring0 / `R6` `atol("-5")=-25`・`Pop`/`Push` 境界外・64→32bit 切捨て）、`src/ch18/os_chapter18_rpn_app.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 3/3 パス）、300 DPI 図版3枚（`fig18_7`〜`fig18_9` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch18_rpn_app.py` (5/5) & Ch18 `15/15` & 全体 `986/986` パス
 - [x] **18.4 標準ライブラリ (`osbook_day18d`)** (`18/18.4_Linking_Standard_Library_to_Apps.ipynb`) (Issue #135)
   - `osbook_day18c` → `osbook_day18d` 全3コミット（`eeac256`, `88322d2`, `1e9c636`）・3ファイル net `+10/-24`（正味 `-14`）、`apps/rpn/Makefile`（`-lc -lc++ -lc++abi` 追加）、`apps/rpn/rpn.cpp`（自前 `strcmp`/`atol` 削除→`<cstring>`/`<cstdlib>`）、`kernel/terminal.cpp`（`eeac256` `if (!first_arg) return argv;` で 18.3 R1 解消＋レビュータグ削除）、静的アーカイブ (`.a`) オンデマンド抽出モデル（`rpn` は 5 obj / 2,040 B で OS スタブ不要 vs `malloc`/`printf`/`exit`/`std::cout`/`__cxa_pure_virtual`）、`strcmp` 符号反転（`0x80 vs 0x7F`: `-255` vs `+1`）と `atol("-5")` (`-25`→`-5`)、GNU `ld` 単一パス vs `ld.lld` 再スキャン、6大監査項目 `S1`〜`S6`、`src/ch18/os_chapter18_stdlib_link.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 4/4 パス）、300 DPI 図版3枚（`fig18_10`〜`fig18_12` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch18_stdlib_link.py` (5/5) & Ch18 `20/20` & 全体 `991/991` パス
-- [ ] **第18章 演習問題** (`18/18_Exercises.ipynb`)
+- [x] **第18章 演習問題** (`18/18_Exercises.ipynb`) (Issue #136)
+  - 第18章 18.1〜18.4（`osbook_day17b` → `day18a`〜`18d`、全14コミット・12ファイル `+289/-28`・24監査項目 `C1`〜`C6`/`A1`〜`A6`/`R1`〜`R6`/`S1`〜`S6`）総合演習：FAT32 28-bit マスク (`C1` `0x1000000B`)・複数クラスタ `FindFile`・`Print(char)` カーソル `4,150→2` 回 (`2,075×` 削減)・`NameIsEqual` `C4`、`onlyhlt` 3 B PIC 生バイナリ (`F4 EB FD`, `rel8=-3`)・`sti_after_getmsg` (`A1` `IF=0` 永久停止防止)・`paging.cpp` `0x083` W^X 違反/Ring 0 (`A2`)、`Elf64_Ehdr` 64 B・`--image-base 0`・`MakeArgVector` (System V ABI `RDI`/`RSI`/`EAX`, `R1`/`R2`)・RPN (`R4` `\x7fEL` / `R6` `atol("-5")=-25`・64→32bit 切捨て)、`-lc -lc++ -lc++abi` オンデマンド抽出 (`rpn` 5 obj/0 OS スタブ)・`strcmp` (`-255→+1`)・`atol` (`-25→-5`)・GNU `ld` vs `ld.lld`・`eeac256` `if (!first_arg) return argv;` (`R1` 解消)、`src/ch18/os_chapter18_exercises.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 5/5 パス）、300 DPI 図版2枚（`fig18_ex1`/`fig18_ex2` 視覚検収済・警告ゼロ）、Notebook 全20セル実行エラーゼロ、12問自己採点テスト (100%)・4軸レーダーチャート、`tests/test_ch18_exercises.py` (6/6) & Ch18 `26/26` & 全体 `997/997` パス
 
 ### 第19章 ページング (`19/`)
 - [ ] **19.1 実行ファイルとメモリアドレス** (`19/19.1_Address_Collision_Problem_without_Paging.ipynb`)
