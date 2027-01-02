@@ -403,6 +403,9 @@ add_test(NAME test_ch17_fat_bpb COMMAND ch17_fat_bpb)
 add_executable(ch17_fat_dirent src/ch17/os_chapter17_fat_dirent.cpp)
 add_test(NAME test_ch17_fat_dirent COMMAND ch17_fat_dirent)
 
+add_executable(ch17_volume_load src/ch17/os_chapter17_volume_load.cpp)
+add_test(NAME test_ch17_volume_load COMMAND ch17_volume_load)
+
 
 
 

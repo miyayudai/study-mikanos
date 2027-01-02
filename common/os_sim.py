@@ -72567,3 +72567,652 @@ def generate_ch17_09_root_dir_cluster2_walk_and_pitfalls(output_path: Path) -> P
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 17.4: Loading FAT Volume into Memory (osbook_day17a + Column 17.1)
+# ==============================================================================
+
+
+class Day17aVolumeCatalog:
+    """Reference diff metadata, ABI assignment, and pitfalls for Chapter 17.4."""
+
+    CAP_BYTES: int = 16 * 1024 * 1024  # Main.c:398 (16 MiB)
+    BLOCK_SIZE_DEFAULT: int = 512
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "85f34e7",
+            "date": "2019-10-11",
+            "message": "read volume image",
+            "files": 3,
+            "add": 129,
+            "del": 22,
+            "summary": "Loader.inf に BlockIo GUID 追加、Main.c に ReadFile/OpenBlockIo/ReadBlocks/16MiB上限/第4引数追加、main.cpp に volume_image 引数追加",
+        },
+        {
+            "sha": "5b6c38c",
+            "date": "2019-10-12",
+            "message": "dump volume image",
+            "files": 1,
+            "add": 18,
+            "del": 0,
+            "summary": "kernel/main.cpp で volume_image 先頭 256 B (16 行 × 16 B) を 8+8 区切りで printk ダンプ (tag: osbook_day17a)",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "MikanLoaderPkg/Loader.inf", "add": 3, "del": 0, "role": "gEfiBlockIoProtocolGuid 宣言追加"},
+        {"path": "MikanLoaderPkg/Main.c", "add": 122, "del": 21, "role": "ReadFile 抽出・Block I/O 2段オープン・16 MiB 読出・第4引数"},
+        {"path": "kernel/main.cpp", "add": 22, "del": 1, "role": "KernelMainNewStack 第4引数・256 B hex ダンプ"},
+    ]
+
+    SYSV_ARGS_4: list[dict[str, str]] = [
+        {"pos": "1", "reg": "RDI", "name": "config", "type": "const FrameBufferConfig* / &"},
+        {"pos": "2", "reg": "RSI", "name": "memmap", "type": "const MemoryMap* / &"},
+        {"pos": "3", "reg": "RDX", "name": "acpi_table", "type": "const VOID* / const acpi::RSDP&"},
+        {"pos": "4", "reg": "RCX", "name": "volume_image", "type": "VOID* / void*"},
+    ]
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        """Six critical pitfalls V1-V6 in osbook_day17a volume loading."""
+        return [
+            {
+                "id": "V1",
+                "title": "16 MiB 上限での後半切捨 (コラム17.1)",
+                "cause": "200 MiB FAT32 イメージの先頭 16 MiB のみ読込 (クラスタ 7.27%)",
+                "fix": "小容量 \\fat_disk 使用、将来は AHCI/USB MSC で直接読込",
+            },
+            {
+                "id": "V2",
+                "title": "LastBlock の 0 起点 & 32bit 乗算溢れ",
+                "cause": "BlockSize * LastBlock は 1 枠欠落、uint32_t 積は 4 GiB でラップ",
+                "fix": "(UINTN)media->BlockSize * (media->LastBlock + 1)",
+            },
+            {
+                "id": "V3",
+                "title": "EFI_FILE_INFO 12 文字制限 & 未 Close",
+                "cause": "sizeof(EFI_FILE_INFO)+12×2 B では 13 文字超が TOO_SMALL、file 未 Close",
+                "fix": "必要サイズ再取得ループまたは十分なバッファ & Close()",
+            },
+            {
+                "id": "V4",
+                "title": "ReadBlocks の BlockSize 倍数・%u 表示罠",
+                "cause": "非整列サイズは EFI_BAD_BUFFER_SIZE、LastBlock(UINT64) を %u で表示",
+                "fix": "BlockSize 倍数に切り上げ & Print 書式は %lu を使用",
+            },
+            {
+                "id": "V5",
+                "title": "第4引数 RCX 透過転送への暗黙依存",
+                "cause": "asmfunc.asm の KernelMain が RCX を破壊すると volume_image 破損",
+                "fix": "System V ABI 引数レジスタ RDI/RSI/RDX/RCX を厳密保護",
+            },
+            {
+                "id": "V6",
+                "title": "ExitBootServices 再試行 & EfiLoaderData 保護",
+                "cause": "AllocatePool 後に map_key が失効、メモリ管理が誤回収すると破壊",
+                "fix": "GetMemoryMap 再取得でリトライ・IsAvailable() は EfiLoaderData 除外",
+            },
+        ]
+
+
+class VolumeLoaderSimulator:
+    """Host-side simulator for MikanOS day17a volume loading and Column 17.1 math."""
+
+    CAP_BYTES: int = 16 * 1024 * 1024
+    FAT32_MIN_CLUSTERS: int = 65_525
+
+    @staticmethod
+    def compute_media_bytes_safe(block_size: int, last_block: int) -> int:
+        return int(block_size) * (int(last_block) + 1)
+
+    @staticmethod
+    def compute_media_bytes_buggy32(block_size: int, last_block: int) -> int:
+        return (int(block_size) * ((int(last_block) + 1) & 0xFFFFFFFF)) & 0xFFFFFFFF
+
+    @staticmethod
+    def check_file_info_buffer(filename: str, extra_chars: int = 12) -> bool:
+        """UEFI EFI_FILE_INFO contains CHAR16 FileName[1] + extra_chars CHAR16s."""
+        return (len(filename) + 1) <= (extra_chars + 1)
+
+    @staticmethod
+    def simulate_load(
+        has_fat_disk: bool,
+        fat_disk_size: int,
+        block_size: int,
+        last_block: int,
+        available_pool_bytes: int = 256 * 1024 * 1024,
+    ) -> dict[str, object]:
+        if has_fat_disk:
+            if fat_disk_size > available_pool_bytes:
+                return {
+                    "status": "EFI_OUT_OF_RESOURCES",
+                    "path": "fat_disk",
+                    "raw_bytes": fat_disk_size,
+                    "loaded_bytes": 0,
+                    "truncated": False,
+                    "alloc_type": "EfiLoaderData",
+                }
+            return {
+                "status": "EFI_SUCCESS",
+                "path": "fat_disk",
+                "raw_bytes": fat_disk_size,
+                "loaded_bytes": fat_disk_size,
+                "truncated": False,
+                "alloc_type": "EfiLoaderData",
+            }
+
+        raw_bytes = VolumeLoaderSimulator.compute_media_bytes_safe(block_size, last_block)
+        volume_bytes = raw_bytes
+        truncated = False
+        if volume_bytes > VolumeLoaderSimulator.CAP_BYTES:
+            volume_bytes = VolumeLoaderSimulator.CAP_BYTES
+            truncated = True
+
+        if block_size <= 0 or (volume_bytes % block_size) != 0:
+            return {
+                "status": "EFI_BAD_BUFFER_SIZE",
+                "path": "block_io",
+                "raw_bytes": raw_bytes,
+                "loaded_bytes": 0,
+                "truncated": truncated,
+                "alloc_type": "EfiLoaderData",
+            }
+        if volume_bytes > available_pool_bytes:
+            return {
+                "status": "EFI_OUT_OF_RESOURCES",
+                "path": "block_io",
+                "raw_bytes": raw_bytes,
+                "loaded_bytes": 0,
+                "truncated": truncated,
+                "alloc_type": "EfiLoaderData",
+            }
+        return {
+            "status": "EFI_SUCCESS",
+            "path": "block_io",
+            "raw_bytes": raw_bytes,
+            "loaded_bytes": volume_bytes,
+            "truncated": truncated,
+            "alloc_type": "EfiLoaderData",
+        }
+
+    @staticmethod
+    def compute_fat32_coverage(
+        total_sectors: int,
+        reserved_sectors: int,
+        num_fats: int,
+        fat_size_32: int,
+        sectors_per_cluster: int,
+        bytes_per_sector: int = 512,
+        cap_bytes: int = 16 * 1024 * 1024,
+    ) -> dict[str, float | int]:
+        first_data_sector = reserved_sectors + num_fats * fat_size_32
+        data_sectors = max(0, total_sectors - first_data_sector)
+        total_clusters = data_sectors // sectors_per_cluster
+        cap_sectors = cap_bytes // bytes_per_sector
+        effective_sectors = min(total_sectors, cap_sectors)
+        loaded_data_sectors = max(0, effective_sectors - first_data_sector)
+        loaded_clusters = loaded_data_sectors // sectors_per_cluster
+        coverage_pct = (100.0 * loaded_clusters / total_clusters) if total_clusters > 0 else 0.0
+        return {
+            "total_sectors": total_sectors,
+            "first_data_sector": first_data_sector,
+            "total_clusters": total_clusters,
+            "cap_sectors": cap_sectors,
+            "loaded_data_sectors": loaded_data_sectors,
+            "loaded_clusters": loaded_clusters,
+            "loaded_data_mib": loaded_data_sectors * bytes_per_sector / (1024 * 1024),
+            "coverage_pct": coverage_pct,
+        }
+
+    @staticmethod
+    def fat32_min_data_bytes(bytes_per_sector: int = 512, sectors_per_cluster: int = 1) -> int:
+        return VolumeLoaderSimulator.FAT32_MIN_CLUSTERS * sectors_per_cluster * bytes_per_sector
+
+    @staticmethod
+    def column17_1_scenarios() -> list[dict[str, object]]:
+        """Column 17.1 comparison across realistic media sizes under the 16 MiB cap."""
+        cap = VolumeLoaderSimulator.CAP_BYTES
+        specs = [
+            ("4 MiB fat_disk (FAT12/16)", 4, 4, "100% 収容 (専用小容量イメージ)", "FAT16"),
+            ("16 MiB fat_disk (FAT16上限付近)", 16, 16, "100% 収容 (上限ピッタリ)", "FAT16"),
+            ("200 MiB MikanOS disk.img (s=2)", 200, 16, "7.27% のみ (14,780/203,196 clus)", "FAT32"),
+            ("8 GiB USB メモリ実機", 8192, 16, "0.195% のみ (大部分切捨)", "FAT32"),
+            ("32 GiB USB メモリ実機", 32768, 16, "0.049% のみ (直接読込が必須)", "FAT32"),
+        ]
+        out: list[dict[str, object]] = []
+        for label, raw_mib, loaded_mib, note, fs_type in specs:
+            if raw_mib == 200:
+                cov = VolumeLoaderSimulator.compute_fat32_coverage(409_600, 32, 2, 1_588, 2, 512, cap)
+                pct = float(cov["coverage_pct"])
+            else:
+                pct = min(100.0, 100.0 * loaded_mib / raw_mib)
+            out.append({
+                "label": label,
+                "raw_mib": raw_mib,
+                "loaded_mib": min(raw_mib, loaded_mib),
+                "coverage_pct": pct,
+                "fs_type": fs_type,
+                "note": note,
+            })
+        return out
+
+    @staticmethod
+    def is_memory_available(memory_type: str) -> bool:
+        return memory_type in {
+            "kEfiBootServicesCode",
+            "kEfiBootServicesData",
+            "kEfiConventionalMemory",
+        }
+
+    @staticmethod
+    def build_demo_boot_sector_prefix() -> bytes:
+        buf = bytearray(256)
+        buf[0:3] = b"\xEB\x58\x90"
+        buf[3:11] = b"mkfs.fat"
+        buf[0x0B:0x0D] = (512).to_bytes(2, "little")
+        buf[0x0D] = 2
+        buf[0x0E:0x10] = (32).to_bytes(2, "little")
+        buf[0x10] = 2
+        buf[0x15] = 0xF8
+        buf[0x18:0x1A] = (32).to_bytes(2, "little")
+        buf[0x1A:0x1C] = (64).to_bytes(2, "little")
+        buf[0x20:0x24] = (409_600).to_bytes(4, "little")
+        buf[0x24:0x28] = (1_588).to_bytes(4, "little")
+        buf[0x2C:0x30] = (2).to_bytes(4, "little")
+        buf[0x30:0x32] = (1).to_bytes(2, "little")
+        buf[0x32:0x34] = (6).to_bytes(2, "little")
+        buf[0x40] = 0x80
+        buf[0x42] = 0x29
+        buf[0x43:0x47] = (0x2323EDB3).to_bytes(4, "little")
+        buf[0x47:0x52] = b"MIKAN OS   "
+        buf[0x52:0x5A] = b"FAT32   "
+        buf[0x5A:0x5F] = b"\x0E\x1F\xBE\x77\x7C"
+        return bytes(buf)
+
+    @staticmethod
+    def format_day17a_hexdump(data: bytes) -> list[str]:
+        if len(data) < 256:
+            raise ValueError("need at least 256 bytes for day17a dump")
+        lines: list[str] = []
+        for i in range(16):
+            row = data[i * 16 : (i + 1) * 16]
+            left = " ".join(f"{b:02x}" for b in row[:8])
+            right = " ".join(f"{b:02x}" for b in row[8:])
+            lines.append(f"{i * 16:04x}: {left}  {right}")
+        return lines
+
+
+def generate_ch17_10_day17a_protocol_chain_and_dual_load(output_path: Path) -> Path:
+    """Fig 17.10: UEFI Protocol 2-hop chain and day17a dual-path volume loader flow."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.18, 0.92], hspace=0.22)
+
+    # ---- Panel A: Dual-path architecture (Path A vs Path B) ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_xlim(0, 100)
+    ax_a.set_ylim(0, 44)
+    ax_a.set_title(
+        "A. osbook_day17a (Main.c) の 2 経路ボリューム読込 & EFI プロトコル 2 段解決",
+        fontsize=11.0, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    def _box(ax: object, x: float, y: float, w: float, h: float, title: str, body: str, fc: str, ec: str, tc: str = "#1A237E") -> None:
+        rect = patches.FancyBboxPatch(
+            (x, y), w, h, boxstyle="round,pad=0.35,rounding_size=1.0",
+            facecolor=fc, edgecolor=ec, linewidth=1.6,
+        )
+        ax.add_patch(rect)
+        ax.text(x + w / 2, y + h * 0.67, title, ha="center", va="center", fontsize=8.3, fontweight="bold", color=tc)
+        ax.text(x + w / 2, y + h * 0.30, body, ha="center", va="center", fontsize=7.0, color="#263238")
+
+    # Root entry
+    _box(ax_a, 2, 17, 17, 11, "UefiMain()", "image_handle\nroot_dir->Open\nL\"\\\\fat_disk\"", "#E3F2FD", "#1565C0", "#0D47A1")
+
+    # Decision diamond-like box
+    _box(ax_a, 23, 18, 13, 9, "\\fat_disk\n存在?", "status ==\nEFI_SUCCESS", "#FFF8E1", "#EF6C00", "#E65100")
+    ax_a.annotate("", xy=(22.7, 22.5), xytext=(19.3, 22.5), arrowprops=dict(arrowstyle="-|>", color="#37474F", lw=1.6))
+
+    # Path A (Top)
+    _box(ax_a, 41, 28.5, 36, 11.5,
+         "経路 A: ReadFile(volume_file, &volume_image)",
+         "GetInfo(sizeof(EFI_FILE_INFO) + 12*2 B) → file_size 取得\nAllocatePool(EfiLoaderData, file_size) → file->Read()  ※16 MiB 上限なし",
+         "#E8F5E9", "#2E7D32", "#1B5E20")
+    ax_a.annotate("", xy=(40.7, 34.2), xytext=(36.3, 24.5), arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.8))
+    ax_a.text(37.2, 31.3, "Yes", fontsize=7.6, fontweight="bold", color="#2E7D32")
+
+    # Path B (Bottom): 2-hop UEFI protocol resolution
+    _box(ax_a, 41, 13.5, 16.5, 11,
+         "1段目 OpenProtocol",
+         "image_handle\n→ LoadedImage\n→ DeviceHandle",
+         "#F3E5F5", "#7B1FA2", "#4A148C")
+    _box(ax_a, 60.5, 13.5, 16.5, 11,
+         "2段目 OpenProtocol",
+         "DeviceHandle\n→ BlockIoProtocol\n→ BlockIo->Media",
+         "#F3E5F5", "#7B1FA2", "#4A148C")
+    _box(ax_a, 41, 1.5, 36, 9.2,
+         "経路 B: ReadBlocks(block_io, media_id, volume_bytes, &volume_image)",
+         "volume_bytes = (UINTN)BlockSize × (LastBlock + 1)  →  > 16 MiB なら 16 MiB に切詰\nAllocatePool(EfiLoaderData, volume_bytes) → ReadBlocks(LBA=0)",
+         "#FFEBEE", "#C62828", "#B71C1C")
+    ax_a.annotate("", xy=(40.7, 19.0), xytext=(36.3, 20.5), arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.8))
+    ax_a.text(37.1, 17.0, "No", fontsize=7.6, fontweight="bold", color="#C62828")
+    ax_a.annotate("", xy=(60.2, 19.0), xytext=(57.8, 19.0), arrowprops=dict(arrowstyle="-|>", color="#7B1FA2", lw=1.6))
+    ax_a.annotate("", xy=(59.0, 11.0), xytext=(68.5, 13.2), arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.5))
+
+    # Merge box
+    _box(ax_a, 82, 15, 16, 15,
+         "ExitBootServices\n→ Kernel 起動",
+         "map_key 失効時\nGetMemoryMap\n再試行 → 第4引数\nvolume_image",
+         "#E0F2F1", "#00695C", "#004D40")
+    ax_a.annotate("", xy=(81.7, 25.5), xytext=(77.3, 34.0), arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.6))
+    ax_a.annotate("", xy=(81.7, 19.5), xytext=(77.3, 6.2), arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.6))
+
+    # ---- Panel B: Commit & File Diff Table ----
+    gs_b = gs[1, 0].subgridspec(1, 2, width_ratios=[1.12, 1.00], wspace=0.14)
+    ax_bl = fig.add_subplot(gs_b[0, 0])
+    ax_bl.axis("off")
+    ax_bl.set_title("B. vendor/mikanos 差分内訳 (osbook_day16f → day17a)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    diff_rows = [
+        ["85f34e7", "Loader.inf", "+3 / -0", "gEfiBlockIoProtocolGuid 追加"],
+        ["85f34e7", "Main.c", "+122 / -21", "ReadFile / BlockIo / 16 MiB / 第4引数"],
+        ["85f34e7", "main.cpp", "+4 / -1", "KernelMainNewStack(…, void* volume_image)"],
+        ["5b6c38c", "main.cpp", "+18 / -0", "先頭 256 B (16×16) printk ダンプ"],
+        ["合計 (3ファイル)", "2 コミット", "+147 / -22", "純増 +125 行 (main.cpp 累計 +22 / -1)"],
+    ]
+    tbl_d = ax_bl.table(
+        cellText=diff_rows,
+        colLabels=["Commit", "File", "+ / -", "主な変更内容"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.17, 0.17, 0.14, 0.52],
+        bbox=[0.0, 0.05, 1.0, 0.88],
+    )
+    tbl_d.auto_set_font_size(False)
+    tbl_d.set_fontsize(7.3)
+    for (r, c), cell in tbl_d.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 5:
+            cell.set_facecolor("#E8EAF6")
+            cell.set_text_props(fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    ax_br = fig.add_subplot(gs_b[0, 1])
+    ax_br.axis("off")
+    ax_br.set_title("C. EFI_BLOCK_IO_MEDIA 主要フィールドと 0 起点計算", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    media_rows = [
+        ["MediaId", "UINT32", "ReadBlocks() へ渡す世代識別子"],
+        ["MediaPresent", "BOOLEAN", "メディア挿入有無 (USB 挿抜検知)"],
+        ["BlockSize", "UINT32", "論理ブロック長 (通常 512 B)"],
+        ["LastBlock", "EFI_LBA (u64)", "最終 LBA (0 起点! 枠数は +1)"],
+        ["総バイト数", "UINTN (u64)", "(UINTN)BlockSize × (LastBlock + 1)"],
+    ]
+    tbl_m = ax_br.table(
+        cellText=media_rows,
+        colLabels=["フィールド", "型", "役割 / 注意点"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.24, 0.22, 0.54],
+        bbox=[0.0, 0.05, 1.0, 0.88],
+    )
+    tbl_m.auto_set_font_size(False)
+    tbl_m.set_fontsize(7.4)
+    for (r, c), cell in tbl_m.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#4A148C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 5:
+            cell.set_facecolor("#FFF8E1")
+            cell.set_text_props(fontweight="bold")
+        else:
+            cell.set_facecolor("#FAF5FF" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.10: osbook_day17a UEFI Block I/O プロトコル解決と 2 経路ボリューム読み込み",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_11_column17_1_16mib_cap_and_fat32_coverage(output_path: Path) -> Path:
+    """Fig 17.11: Column 17.1 — Is 16 MiB enough? Coverage bar chart and 200 MiB slice map."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.12, 0.96], width_ratios=[1.08, 1.0], hspace=0.34, wspace=0.22)
+
+    # ---- Panel A: Coverage % across media sizes ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    scenarios = VolumeLoaderSimulator.column17_1_scenarios()
+    labels = [str(s["label"]).replace(" (", "\n(") for s in scenarios][::-1]
+    pcts = [float(s["coverage_pct"]) for s in scenarios][::-1]
+    colors = ["#C62828" if p < 20 else "#2E7D32" for p in pcts]
+
+    y = np.arange(len(labels))
+    bars = ax_a.barh(y, pcts, color=colors, edgecolor="#263238", linewidth=0.8, height=0.62)
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=7.6)
+    ax_a.set_xlim(0, 122)
+    ax_a.set_xlabel("メモリに収容できるデータ割合 (%)", fontsize=9.0, fontweight="bold")
+    ax_a.set_title("A. 16 MiB 上限時のメディア別カバー率 (コラム17.1)", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.45)
+    for bar, p in zip(bars, pcts):
+        txt = f"{p:.2f}%" if p >= 1.0 else f"{p:.3f}%"
+        ax_a.text(p + 1.8, bar.get_y() + bar.get_height() / 2, txt, va="center", fontsize=8.0, fontweight="bold", color="#263238")
+
+    # ---- Panel B: FAT32 minimum size vs 16 MiB cap ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    xs = np.array([0, 1, 2, 3])
+    names = ["16 MiB\n読込上限", "FAT32 最小\n(Sc=1, 512B)", "FAT32 最小\n(Sc=2, 512B)", "MikanOS\ndisk.img"]
+    vals_mib = [16.0, 65_525 * 512 / (1024**2), 65_525 * 1024 / (1024**2), 200.0]
+    bcolors = ["#EF6C00", "#7B1FA2", "#5E35B1", "#1565C0"]
+    bars_b = ax_b.bar(xs, vals_mib, color=bcolors, edgecolor="#263238", linewidth=0.8, width=0.58)
+    ax_b.axhline(16.0, color="#C62828", linestyle="--", linewidth=1.4, label="16 MiB 上限 (Main.c:398)")
+    ax_b.set_xticks(xs)
+    ax_b.set_xticklabels(names, fontsize=8.0)
+    ax_b.set_ylabel("容量 (MiB)", fontsize=9.0, fontweight="bold")
+    ax_b.set_ylim(0, 232)
+    ax_b.set_title("B. fatgen103 FAT32 最小要件と 16 MiB 上限の衝突", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.grid(axis="y", linestyle="--", alpha=0.45)
+    ax_b.legend(loc="upper left", fontsize=8.0)
+    for bar, v in zip(bars_b, vals_mib):
+        ax_b.text(bar.get_x() + bar.get_width() / 2, v + 5, f"{v:.1f} MiB", ha="center", fontsize=8.0, fontweight="bold", color="#263238")
+
+    # ---- Panel C (bottom spanning): 200 MiB disk.img sliced at 16 MiB ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_xlim(0, 100)
+    ax_c.set_ylim(0, 32)
+    ax_c.set_title(
+        "C. 200 MiB FAT32 (-s 2 -f 2 -R 32) を 16 MiB 上限で切り出した空間マップ (17.2 BPB と完全整合)",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=6,
+    )
+
+    # Full 200 MiB bar (top)
+    ax_c.text(2, 27.5, "全ボリューム (200 MiB = 409,600 sectors / 203,196 clusters)", fontsize=8.4, fontweight="bold", color="#263238")
+    ax_c.add_patch(patches.Rectangle((2, 20.5), 7.68, 5.4, facecolor="#43A047", edgecolor="#1B5E20", lw=1.2))
+    ax_c.add_patch(patches.Rectangle((9.68, 20.5), 88.32, 5.4, facecolor="#FFCDD2", edgecolor="#B71C1C", lw=1.2, hatch="//"))
+    ax_c.plot([9.68, 9.68], [19.2, 27.2], color="#B71C1C", lw=2.0, linestyle="--")
+    ax_c.text(5.84, 23.2, "16 MiB\n読込済", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#FFFFFF")
+    ax_c.text(
+        53.8, 23.2,
+        "未読込領域 184 MiB (92.73% のクラスタが RAM 外! ファイルがここにあると破損/読出不能)",
+        ha="center", va="center", fontsize=8.1, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#FFFFFF", alpha=0.94, edgecolor="#E57373", lw=0.8),
+    )
+
+    # Zoomed 0..16 MiB bar (bottom)
+    ax_c.text(2, 13.8, "先頭 16 MiB (0x0000000〜0x1000000 = 32,768 sectors) の拡大内訳", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    u = 96.0 / 32_768.0
+    segs = [
+        (0, 32, "#FB8C00", "Rsv"),
+        (32, 1588, "#1E88E5", "FAT1"),
+        (1620, 1588, "#1565C0", "FAT2"),
+        (3208, 29_560, "#43A047", "Data 領域の先頭 14.434 MiB (Cluster #2 〜 #14,781 / 計 14,780 clus)"),
+    ]
+    x_cur = 2.0
+    for idx_s, (start, count, col, txt) in enumerate(segs):
+        w = max(count * u, 1.2)
+        ax_c.add_patch(patches.Rectangle((x_cur, 6.2), w, 6.2, facecolor=col, edgecolor="#FFFFFF", lw=1.0))
+        if w > 12:
+            ax_c.text(x_cur + w / 2, 9.3, txt, ha="center", va="center", fontsize=7.8, fontweight="bold", color="#FFFFFF")
+        elif w > 3.5:
+            ax_c.text(x_cur + w / 2, 9.3, txt, ha="center", va="center", fontsize=6.5, fontweight="bold", color="#FFFFFF")
+        elif idx_s == 0:
+            ax_c.annotate("Rsv\n(32s)", xy=(x_cur + w / 2, 6.2), xytext=(x_cur - 0.8, 3.8),
+                          ha="center", va="center", fontsize=6.1, fontweight="bold", color="#E65100",
+                          arrowprops=dict(arrowstyle="-|>", color="#E65100", lw=0.9))
+        x_cur += w
+
+    # Bottom takeaway note
+    ax_c.text(
+        50, 2.2,
+        "結論 (コラム17.1): 学習初期のカーネル/小アプリ配置には 16 MiB で足りるが、16 MiB 単体ボリュームは FAT32 最小要件 (65,525 clus ≈ 32.0 MiB) 未満。"
+        " 大容量実機対応には AHCI / NVMe / USB MSC ドライバが必要。",
+        ha="center", va="center", fontsize=7.8, fontweight="bold", color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.0),
+    )
+
+    fig.suptitle(
+        "図 17.11: コラム17.1「ボリュームの読み込みは 16 MiB で足りるか」数理と空間解剖",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.14, right=0.96, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls(output_path: Path) -> Path:
+    """Fig 17.12: System V RCX forwarding, EfiLoaderData safety, 5b6c38c hex dump, and V1-V6."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.95, 1.15], width_ratios=[1.0, 1.18], hspace=0.28, wspace=0.15)
+
+    # ---- Panel A: System V AMD64 ABI 4-arg forwarding ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. 第 4 引数 RCX 透過転送と EfiLoaderData 生存保証", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    abi_rows = [[a["pos"], a["reg"], a["name"], a["type"]] for a in Day17aVolumeCatalog.SYSV_ARGS_4]
+    tbl_abi = ax_a.table(
+        cellText=abi_rows,
+        colLabels=["引数#", "レジスタ", "変数名", "型 (Loader → Kernel)"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.11, 0.16, 0.24, 0.49],
+        bbox=[0.0, 0.42, 1.0, 0.52],
+    )
+    tbl_abi.auto_set_font_size(False)
+    tbl_abi.set_fontsize(7.4)
+    for (r, c), cell in tbl_abi.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 4:
+            cell.set_facecolor("#E8F5E9")
+            cell.set_text_props(fontweight="bold", color="#1B5E20")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    note_txt = (
+        "asmfunc.asm KernelMain (無修正!):\n"
+        "  mov rsp, kernel_main_stack + 1024*1024\n"
+        "  call KernelMainNewStack  ; RDI/RSI/RDX/RCX 無傷\n\n"
+        "IsAvailable(MemoryType) (kernel/memory_map.hpp):\n"
+        "  BootServicesCode/Data, Conventional → 回収可\n"
+        "  EfiLoaderData (volume_image) → 保護 (false!)"
+    )
+    ax_a.text(
+        0.5, 0.19, note_txt,
+        ha="center", va="center", transform=ax_a.transAxes,
+        fontsize=7.2, color="#1A237E",
+        bbox=dict(boxstyle="round,pad=0.45", facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.1),
+    )
+
+    # ---- Panel B: Exact 5b6c38c 256-byte hex dump (monospace ASCII only) ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. commit 5b6c38c: volume_image 先頭 256 B ダンプ再現 (16×16)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    prefix = VolumeLoaderSimulator.build_demo_boot_sector_prefix()
+    dump_lines = VolumeLoaderSimulator.format_day17a_hexdump(prefix)
+    # Append ASCII annotation tags purely in ASCII for monospace safety
+    tags = {
+        0: "  ; jmp_boot + mkfs.fat + bps=512",
+        2: "  ; total_sectors=409600, fat_sz=1588",
+        4: "  ; vol_id=0x2323edb3 + 'MIKAN OS'",
+        5: "  ; 'FAT32   ' + boot code",
+    }
+    rendered = "\n".join(f"{ln}{tags.get(i, '')}" for i, ln in enumerate(dump_lines[:10]))
+    rendered += "\n... (lines 00a0..00f0 omitted: zero-filled boot stub)"
+    ax_b.text(
+        0.50, 0.54, rendered,
+        ha="center", va="center", multialignment="left", transform=ax_b.transAxes,
+        fontsize=6.9, family="DejaVu Sans Mono", color="#E8F5E9",
+        bbox=dict(boxstyle="round,pad=0.60", facecolor="#102027", edgecolor="#37474F", lw=1.3),
+    )
+    ax_b.text(
+        0.50, 0.14,
+        "16 行 × 16 B = 先頭 256 B を 8+8 区切りで出力 (17.2 BPB 90 B を全包含)",
+        ha="center", va="center", transform=ax_b.transAxes,
+        fontsize=7.3, color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#F1F8E9", edgecolor="#7CB342", lw=0.9),
+    )
+
+    # ---- Panel C (bottom spanning): V1-V6 pitfalls table ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day17a ボリューム読込・引き渡しの 6 大落とし穴 (V1〜V6)", fontsize=10.6, fontweight="bold", color="#B71C1C", pad=6)
+
+    p_rows = [[p["id"], p["title"], p["cause"], p["fix"]] for p in Day17aVolumeCatalog.audit_pitfalls()]
+    tbl_p = ax_c.table(
+        cellText=p_rows,
+        colLabels=["ID", "落とし穴", "発生原因 / リスク", "安全な対策"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.05, 0.25, 0.37, 0.33],
+        bbox=[0.01, 0.05, 0.98, 0.89],
+    )
+    tbl_p.auto_set_font_size(False)
+    tbl_p.set_fontsize(7.3)
+    for (r, c), cell in tbl_p.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#B71C1C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.12: 第 4 引数 RCX 転送・EfiLoaderData 保護・256 B hex ダンプ・6 大落とし穴 (V1〜V6)",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

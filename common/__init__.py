@@ -885,6 +885,11 @@ from common.os_sim import (
     generate_ch17_07_directory_entry_32b_and_attr_bits,
     generate_ch17_08_sfn_readname_lfn_and_datetime_bits,
     generate_ch17_09_root_dir_cluster2_walk_and_pitfalls,
+    Day17aVolumeCatalog,
+    VolumeLoaderSimulator,
+    generate_ch17_10_day17a_protocol_chain_and_dual_load,
+    generate_ch17_11_column17_1_16mib_cap_and_fat32_coverage,
+    generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls,
 )
 
 __all__ = [
@@ -1772,4 +1777,9 @@ __all__ = [
     "generate_ch17_07_directory_entry_32b_and_attr_bits",
     "generate_ch17_08_sfn_readname_lfn_and_datetime_bits",
     "generate_ch17_09_root_dir_cluster2_walk_and_pitfalls",
+    "Day17aVolumeCatalog",
+    "VolumeLoaderSimulator",
+    "generate_ch17_10_day17a_protocol_chain_and_dual_load",
+    "generate_ch17_11_column17_1_16mib_cap_and_fat32_coverage",
+    "generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls",
 ]
