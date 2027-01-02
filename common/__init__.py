@@ -960,6 +960,11 @@ from common.os_sim import (
     generate_ch19_19_setup_pagemaps_recursion,
     generate_ch19_20_boundary_crossing_and_frame_overhead,
     generate_ch19_21_evolution_guards_and_audit_matrix,
+    Section19_8CleanPageMapsCatalog,
+    CleanPageMapsSimulator,
+    generate_ch19_22_clean_pagemaps_postorder,
+    generate_ch19_23_structured_bindings_and_evolution,
+    generate_ch19_24_cleanup_guards_and_audit_matrix,
 )
 
 __all__ = [
@@ -1922,4 +1927,9 @@ __all__ = [
     "generate_ch19_19_setup_pagemaps_recursion",
     "generate_ch19_20_boundary_crossing_and_frame_overhead",
     "generate_ch19_21_evolution_guards_and_audit_matrix",
+    "Section19_8CleanPageMapsCatalog",
+    "CleanPageMapsSimulator",
+    "generate_ch19_22_clean_pagemaps_postorder",
+    "generate_ch19_23_structured_bindings_and_evolution",
+    "generate_ch19_24_cleanup_guards_and_audit_matrix",
 ]

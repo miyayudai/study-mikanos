@@ -82033,3 +82033,644 @@ def generate_ch19_21_evolution_guards_and_audit_matrix(output_path: str | Path) 
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19.8: Cleaning Up Page Tables & Column 19.2 Structured Bindings
+# ==============================================================================
+
+
+class Section19_8CleanPageMapsCatalog:
+    """Reference constants, commit evolution, Column 19.2 rules, and C1-C6 audits."""
+
+    CONSTANTS: Dict[str, int] = {
+        "kPageSize4K": 4096,
+        "kEntriesPerTable": 512,
+        "kAppImageBase": 0xFFFF_8000_0000_0000,
+        "kPml4AppIndex": 256,
+        "kTopCleanLevel": 3,  # CleanPageMap(pdp_table, 3)
+    }
+
+    EVOLUTION_COMMITS: List[Dict[str, str]] = [
+        {
+            "commit": "4c78f4c",
+            "title": "make page table for application",
+            "summary": "Allocate(3) 固定3枠を一括解放 (PML4[256] クリア漏れ・複数セグメント不可)",
+            "loc": "5行",
+            "regression": "PML4[256] が 0 に戻らず残留",
+        },
+        {
+            "commit": "4702a59",
+            "title": "load ELF according to LOAD segments",
+            "summary": "CleanPageTable / Directory / PDPTable / Tables の4関数に分離 (present 確認あり)",
+            "loc": "64行",
+            "regression": "entry / 4096 は NX=1 (bit63) で巨大 FrameID 化・data=0 クリア欠落",
+        },
+        {
+            "commit": "d8ad9fd",
+            "title": "refactor page table construction",
+            "summary": "一時的な pml4_entry & ~1 とデバッグ Log を除去し = 0 に統一",
+            "loc": "62行",
+            "regression": "階層別4関数の重複が残存",
+        },
+        {
+            "commit": "89b6e0c",
+            "title": "refactor pagetable cleaner",
+            "summary": "再帰 CleanPageMap(entry*, level) + CleanPageMaps に統合し entry.Pointer() と data=0 を導入",
+            "loc": "36行",
+            "regression": "pml4_table[pml4].bits.present チェックが消失 (C1)・TLB 未フラッシュ (C2)",
+        },
+    ]
+
+    STRUCTURED_BINDINGS_TARGETS: List[Dict[str, str]] = [
+        {
+            "kind": "C配列",
+            "example": "int a[2] = {19, 8}; auto [x, y] = a;",
+            "notes": "要素数と識別子数が完全一致する必要あり",
+        },
+        {
+            "kind": "タプル風型",
+            "example": "std::pair / std::tuple / std::array",
+            "notes": "std::tuple_size / std::tuple_element / get<I> に対応",
+        },
+        {
+            "kind": "公開メンバー集約型",
+            "example": "auto [child_map, err] = NewPageMap();",
+            "notes": "WithError<T> の全非静的メンバが public かつ単一クラス",
+        },
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        return [
+            {
+                "id": "C1",
+                "title": "PML4 present 確認の消失",
+                "severity": "致命",
+                "detail": "89b6e0c で CleanPageTables の if ((pml4_entry & 1) == 0) が削除。二重解放や未割当スロット呼び出しで NULL 参照。",
+                "fix": "if (!pml4_entry.bits.present) return kSuccess; を先頭で検査。",
+            },
+            {
+                "id": "C2",
+                "title": "TLB フラッシュ未実施",
+                "severity": "致命",
+                "detail": "解放後に INVLPG / SetCR3(GetCR3()) を実行せず、古い V→P 変換が TLB に残留 (rpn でも 2 件)。",
+                "fix": "CleanPageMaps 末尾で SetCR3(GetCR3())（または invlpg）を実行。",
+            },
+            {
+                "id": "C3",
+                "title": "解放順序 (Pre-order 罠)",
+                "severity": "高",
+                "detail": "親テーブルを子より先に Free() すると、子走査が Use-After-Free となり下位フレームが永久リーク (rpn で 3 枠)。",
+                "fix": "必ず後順 DFS (level=1 データ → PT → PD → PDPT) の順序を厳守。",
+            },
+            {
+                "id": "C4",
+                "title": "LoadELF 失敗時リーク / 部分解放",
+                "severity": "高",
+                "detail": "ExecuteFile は LoadELF 失敗時に CleanPageMaps を呼ばない (OOM 時 4 枠リーク)。Free 失敗時は data=0 が二重解放を防ぐ。",
+                "fix": "エラー経路でも CleanPageMaps を呼び、page_map[i].data = 0 を維持。",
+            },
+            {
+                "id": "C5",
+                "title": "NX 除算罠 / PS=1 Huge Page 非対応",
+                "severity": "高",
+                "detail": "4702a59 の entry/4096 は bit63=1 で 0x8000000000100 に誤変換。PS=1 (2MiB/1GiB) を再帰するとデータ破壊。",
+                "fix": "entry.Pointer() で抽出し、level>1 かつ huge_page==1 は再帰せず解放。",
+            },
+            {
+                "id": "C6",
+                "title": "CR3 下位 12 bit / 共有サブツリー前提",
+                "severity": "中",
+                "detail": "GetCR3() を無マスクで参照 (PCID/PWT/PCD 混入で非整列)。また PML4[256] 全体を破棄するため複数アプリ共有不可。",
+                "fix": "GetCR3() & ~0xFFFULL で整列し、将来 (24章) はタスク別 PML4 へ分離。",
+            },
+        ]
+
+
+class CleanPageMapsSimulator:
+    """Pure-Python simulator of osbook_day19a CleanPageMaps and strict teardown guards."""
+
+    PAGE_SIZE = 4096
+    ENTRIES = 512
+    APP_BASE = 0xFFFF_8000_0000_0000
+
+    @classmethod
+    def new_arena(cls, max_frames: int = 8192) -> Dict[str, Any]:
+        arena: Dict[str, Any] = {
+            "max_frames": max_frames,
+            "next_id": 1,
+            "tables": {0: {}},  # frame_id 0 is PML4
+            "used": {0},
+            "tlb": {},  # vaddr -> frame_id
+            "free_events": [],
+            "double_free_count": 0,
+            "uaf_reads": 0,
+            "huge_page_misrec": 0,
+            "free_calls": 0,
+            "fail_free_after": -1,
+        }
+        return arena
+
+    @classmethod
+    def _alloc(cls, arena: Dict[str, Any], level: int) -> Optional[int]:
+        if len(arena["used"]) >= arena["max_frames"]:
+            return None
+        fid = arena["next_id"]
+        arena["next_id"] += 1
+        arena["used"].add(fid)
+        if level >= 2:
+            arena["tables"][fid] = {}
+        return fid
+
+    @classmethod
+    def _free(cls, arena: Dict[str, Any], fid: int, level: int, index: int) -> str:
+        if arena["fail_free_after"] >= 0 and arena["free_calls"] == arena["fail_free_after"]:
+            arena["free_calls"] += 1
+            return "kSimulatedFreeFailure"
+        arena["free_calls"] += 1
+        if fid not in arena["used"]:
+            arena["double_free_count"] += 1
+            return "kDoubleFree"
+        arena["used"].remove(fid)
+        arena["tables"].pop(fid, None)
+        arena["free_events"].append({"level": level, "index": index, "frame_id": fid})
+        return "kSuccess"
+
+    @classmethod
+    def setup_pagemaps(cls, vaddr: int, num_pages: int, arena: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if arena is None:
+            arena = cls.new_arena()
+
+        def split(a: int) -> List[int]:
+            return [a & 0xFFF, (a >> 12) & 0x1FF, (a >> 21) & 0x1FF, (a >> 30) & 0x1FF, (a >> 39) & 0x1FF]
+
+        def set_part(a: int, lv: int, val: int) -> int:
+            shift = (lv - 1) * 9 + 12
+            return (a & ~(0x1FF << shift)) | ((val & 0x1FF) << shift)
+
+        def rec(table_id: int, level: int, addr: int, rem: int) -> Tuple[int, str]:
+            while rem > 0:
+                idx = split(addr)[level]
+                tbl = arena["tables"][table_id]
+                if idx not in tbl:
+                    child = cls._alloc(arena, level)
+                    if child is None:
+                        return rem, "kNoEnoughMemory"
+                    tbl[idx] = {"fid": child, "present": 1, "writable": 1, "huge_page": 0}
+                else:
+                    child = tbl[idx]["fid"]
+                if level == 1:
+                    arena["tlb"][addr & ~0xFFF] = child
+                    rem -= 1
+                else:
+                    rem, err = rec(child, level - 1, addr, rem)
+                    if err != "kSuccess":
+                        return rem, err
+                if idx == 511:
+                    break
+                addr = set_part(addr, level, idx + 1)
+                for lv in range(level - 1, 0, -1):
+                    addr = set_part(addr, lv, 0)
+            return rem, "kSuccess"
+
+        rem, err = rec(0, 4, vaddr, num_pages)
+        return {"arena": arena, "remain_pages": rem, "error": err, "app_frames": len(arena["used"]) - 1}
+
+    @classmethod
+    def clean_pagemaps(
+        cls,
+        vaddr: int,
+        arena: Dict[str, Any],
+        *,
+        check_pml4_present: bool = True,
+        clear_entry_data: bool = True,
+        flush_tlb: bool = True,
+        post_order: bool = True,
+        handle_huge_page: bool = True,
+        mask_cr3_low12: bool = True,
+        defer_pml4_clear: bool = False,
+        cr3_flags: int = 0,
+    ) -> Dict[str, Any]:
+        if not mask_cr3_low12 and (cr3_flags & 0xFFF) != 0:
+            return {"error": "kUnalignedCR3", "app_frames_after": len(arena["used"]) - 1, "stale_tlb": len(arena["tlb"])}
+
+        pml4_idx = (vaddr >> 39) & 0x1FF
+        pml4_tbl = arena["tables"][0]
+        entry = pml4_tbl.get(pml4_idx)
+        if not entry or not entry["present"]:
+            if check_pml4_present:
+                return {"error": "kSuccess", "app_frames_after": len(arena["used"]) - 1, "stale_tlb": len(arena["tlb"])}
+            return {"error": "kNullPdpDeref", "app_frames_after": len(arena["used"]) - 1, "stale_tlb": len(arena["tlb"])}
+
+        pdp_id = entry["fid"]
+        if not defer_pml4_clear:
+            pml4_tbl.pop(pml4_idx, None)
+
+        def rec_clean(table_id: int, level: int) -> str:
+            tbl = arena["tables"].get(table_id, {})
+            for i in sorted(list(tbl.keys())):
+                e = tbl.get(i)
+                if not e or not e["present"]:
+                    continue
+                child_id = e["fid"]
+                is_huge = (level > 1) and (e.get("huge_page", 0) == 1)
+                if is_huge and not handle_huge_page:
+                    arena["huge_page_misrec"] += 1
+                    return "kHugePageUnexpected"
+                if not post_order:
+                    err = cls._free(arena, child_id, level, i)
+                    if err != "kSuccess":
+                        return err
+                    if level > 1 and not is_huge:
+                        arena["uaf_reads"] += 1
+                    if clear_entry_data:
+                        tbl.pop(i, None)
+                    continue
+                if level > 1 and not is_huge:
+                    err = rec_clean(child_id, level - 1)
+                    if err != "kSuccess":
+                        return err
+                err = cls._free(arena, child_id, level, i)
+                if err != "kSuccess":
+                    return err
+                if clear_entry_data:
+                    tbl.pop(i, None)
+            return "kSuccess"
+
+        err = rec_clean(pdp_id, 3)
+        if err != "kSuccess":
+            return {"error": err, "app_frames_after": len(arena["used"]) - 1, "stale_tlb": len(arena["tlb"])}
+        err = cls._free(arena, pdp_id, 4, pml4_idx)
+        if err != "kSuccess":
+            return {"error": err, "app_frames_after": len(arena["used"]) - 1, "stale_tlb": len(arena["tlb"])}
+        if defer_pml4_clear:
+            pml4_tbl.pop(pml4_idx, None)
+        if flush_tlb:
+            arena["tlb"].clear()
+        return {
+            "error": "kSuccess",
+            "app_frames_after": len(arena["used"]) - 1,
+            "stale_tlb": len(arena["tlb"]),
+            "freed_count": len(arena["free_events"]),
+            "last_level": arena["free_events"][-1]["level"] if arena["free_events"] else None,
+        }
+
+    @staticmethod
+    def nx_div_trap(phys_addr: int) -> Dict[str, int]:
+        """Compare 4702a59 entry/4096 with NX bit 63 set vs 89b6e0c entry.Pointer()."""
+        raw = phys_addr | 0x003 | (1 << 63)
+        return {
+            "buggy_frame_id": raw // 4096,
+            "safe_frame_id": ((raw >> 12) & ((1 << 40) - 1)),
+        }
+
+
+def generate_ch19_22_clean_pagemaps_postorder(output_path: Path) -> Path:
+    """fig19_22: CleanPageMaps post-order DFS teardown tree & pre-order vs post-order."""
+    setup_plot_style()
+    fig, (ax_tree, ax_cmp) = plt.subplots(
+        1, 2, figsize=(13.6, 6.2), gridspec_kw={"width_ratios": [1.35, 1.0]}
+    )
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "19.8 CleanPageMaps 後順 DFS (Post-Order) 解放順序と Pre-order 破綻比較",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.965,
+    )
+
+    # Left panel: 4-level page tree with post-order teardown badges
+    ax_tree.set_xlim(0, 10)
+    ax_tree.set_ylim(0, 7.6)
+    ax_tree.axis("off")
+    ax_tree.set_title("A. apps/rpn (2 ページ・5 枠) の後順 DFS 解放シーケンス", fontsize=10.5, fontweight="bold", pad=8)
+
+    def draw_node(x: float, y: float, w: float, h: float, title: str, sub: str, fc: str, ec: str, badge: Optional[str] = None, badge_col: str = "#D32F2F") -> None:
+        box = FancyBboxPatch(
+            (x, y), w, h, boxstyle="round,pad=0.08,rounding_size=0.14",
+            facecolor=fc, edgecolor=ec, linewidth=1.8, zorder=3
+        )
+        ax_tree.add_patch(box)
+        ax_tree.text(x + w / 2, y + h * 0.63, title, ha="center", va="center", fontsize=8.8, fontweight="bold", color="#111827", zorder=4)
+        ax_tree.text(x + w / 2, y + h * 0.27, sub, ha="center", va="center", fontsize=7.5, color="#374151", zorder=4)
+        if badge:
+            circ = patches.Circle((x + w - 0.08, y + h - 0.04), 0.30, facecolor=badge_col, edgecolor="#FFFFFF", linewidth=1.3, zorder=5)
+            ax_tree.add_patch(circ)
+            ax_tree.text(x + w - 0.08, y + h - 0.04, badge, ha="center", va="center", fontsize=8.0, fontweight="bold", color="#FFFFFF", zorder=6)
+
+    # Nodes
+    draw_node(0.4, 5.9, 2.6, 1.05, "PML4 (CR3)", "entry[256] → 0 (先行切断)", "#E8EAF6", "#283593", "0", "#283593")
+    draw_node(3.7, 5.9, 2.4, 1.05, "PDPT (lv=3)", "apps/rpn 用 4 KiB 枠", "#E3F2FD", "#1565C0", "5", "#1565C0")
+    draw_node(3.7, 4.15, 2.4, 1.05, "PD (lv=2)", "entry[0] 保持枠", "#E0F7FA", "#00838F", "4", "#00838F")
+    draw_node(3.7, 2.4, 2.4, 1.05, "PT (lv=1)", "entry[0], entry[1]", "#E8F5E9", "#2E7D32", "3", "#2E7D32")
+    draw_node(1.4, 0.55, 2.6, 1.05, "Data0 (4 KiB)", "仮想 0xFFFF8000...", "#FFF8E1", "#F57F17", "1", "#E65100")
+    draw_node(5.8, 0.55, 2.6, 1.05, "Data1 (4 KiB)", "仮想 +0x1000", "#FFF8E1", "#F57F17", "2", "#E65100")
+
+    # TLB box
+    tlb_box = FancyBboxPatch(
+        (6.9, 5.85), 2.75, 1.15, boxstyle="round,pad=0.08,rounding_size=0.14",
+        facecolor="#FCE4EC", edgecolor="#AD1457", linewidth=1.6, linestyle="--", zorder=3
+    )
+    ax_tree.add_patch(tlb_box)
+    ax_tree.text(8.275, 6.60, "CPU TLB フラッシュ", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#880E4F", zorder=4)
+    ax_tree.text(8.275, 6.18, "SetCR3(GetCR3())\n(day19a は未実施)", ha="center", va="center", fontsize=7.0, color="#AD1457", zorder=4)
+    circ_t = patches.Circle((9.55, 6.95), 0.30, facecolor="#AD1457", edgecolor="#FFFFFF", linewidth=1.3, zorder=5)
+    ax_tree.add_patch(circ_t)
+    ax_tree.text(9.55, 6.95, "6", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#FFFFFF", zorder=6)
+
+    # Arrows (descent solid, unwind dashed)
+    arrow_kw = dict(arrowstyle="-|>", mutation_scale=13, lw=1.6, color="#455A64", zorder=2)
+    ax_tree.annotate("", xy=(3.7, 6.42), xytext=(3.05, 6.42), arrowprops=arrow_kw)
+    ax_tree.annotate("", xy=(4.9, 5.25), xytext=(4.9, 5.88), arrowprops=arrow_kw)
+    ax_tree.annotate("", xy=(4.9, 3.50), xytext=(4.9, 4.13), arrowprops=arrow_kw)
+    ax_tree.annotate("", xy=(2.7, 1.65), xytext=(4.3, 2.38), arrowprops=arrow_kw)
+    ax_tree.annotate("", xy=(7.1, 1.65), xytext=(5.5, 2.38), arrowprops=arrow_kw)
+    ax_tree.annotate("", xy=(6.88, 6.42), xytext=(6.15, 6.42), arrowprops=dict(arrowstyle="-|>", mutation_scale=13, lw=1.5, ls="--", color="#AD1457"))
+
+    # Legend note
+    ax_tree.text(
+        0.4, 2.9, "再帰の降下:\nlevel 3 → 2 → 1", fontsize=7.6, color="#374151",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFFFFF", edgecolor="#CBD5E1"),
+    )
+    ax_tree.text(
+        6.7, 2.9, "解放の順序:\n1 → 2 → 3 → 4 → 5\n(最後に各 entry=0)", fontsize=7.6, color="#1565C0",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#EFF6FF", edgecolor="#93C5FD"),
+    )
+    ax_tree.text(
+        5.0, 0.10, "※ 親フレームを先に Free せず、必ず子フレーム解放後に親フレームを Free する (後順 DFS)",
+        ha="center", va="center", fontsize=7.6, color="#475569", fontweight="bold"
+    )
+
+    # Right panel: Pre-order vs Post-order comparison
+    ax_cmp.set_title("B. 解放順序の誤り比較 (apps/rpn: 計 5 枠)", fontsize=10.5, fontweight="bold", pad=8)
+    labels = ["Post-order\n(day19a/strict)", "Pre-order 誤実装\n(親→子へ先解放)", "OOM 経路未呼出\n(day19a LoadELF)"]
+    freed = [5, 2, 0]
+    leaked = [0, 3, 4]
+    y_pos = np.arange(len(labels))
+    bar_h = 0.44
+
+    b1 = ax_cmp.barh(y_pos, freed, height=bar_h, color="#2E7D32", label="解放済みフレーム")
+    b2 = ax_cmp.barh(y_pos, leaked, left=freed, height=bar_h, color="#C62828", label="リーク残留フレーム")
+    ax_cmp.set_yticks(y_pos)
+    ax_cmp.set_yticklabels(labels, fontsize=8.8, fontweight="bold")
+    ax_cmp.invert_yaxis()
+    ax_cmp.set_xlabel("フレーム数 (4 KiB 枠)", fontsize=9.0)
+    ax_cmp.set_xlim(0, 7.6)
+    ax_cmp.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_cmp.legend(loc="lower right", fontsize=8.0, frameon=True)
+
+    notes = [
+        "0 UAF / 0 リーク",
+        "UAF=1 / 3 枠リーク",
+        "OOM 停止 / 4 枠リーク",
+    ]
+    for i, (f_v, l_v, nt) in enumerate(zip(freed, leaked, notes)):
+        total = f_v + l_v
+        ax_cmp.text(total + 0.14, i, nt, va="center", fontsize=8.0, fontweight="bold", color="#1B5E20" if l_v == 0 else "#B71C1C")
+        if f_v > 0:
+            ax_cmp.text(f_v / 2, i, f"{f_v}", va="center", ha="center", color="#FFFFFF", fontweight="bold", fontsize=8.5)
+        if l_v > 0:
+            ax_cmp.text(f_v + l_v / 2, i, f"{l_v}", va="center", ha="center", color="#FFFFFF", fontweight="bold", fontsize=8.5)
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.87, bottom=0.10, wspace=0.28)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_23_structured_bindings_and_evolution(output_path: Path) -> Path:
+    """fig19_23: Column 19.2 structured bindings & 4-commit CleanPageMaps evolution."""
+    setup_plot_style()
+    fig = plt.figure(figsize=(13.6, 6.8))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 1, height_ratios=[1.18, 1.0], hspace=0.34)
+    fig.suptitle(
+        "19.8 コラム 19.2「構造化束縛 (C++17)」と CleanPageMaps コミット進化史",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.968,
+    )
+
+    # Top panel: Structured bindings mechanism
+    ax_sb = fig.add_subplot(gs[0])
+    ax_sb.set_xlim(0, 12)
+    ax_sb.set_ylim(0, 4.0)
+    ax_sb.axis("off")
+    ax_sb.set_title("A. WithError<PageMapEntry*> の構造化束縛とコピー / 参照セマンティクス (C++17)", fontsize=10.5, fontweight="bold", pad=4)
+
+    # Expression box
+    e_box = FancyBboxPatch((0.25, 2.35), 3.65, 1.25, boxstyle="round,pad=0.08,rounding_size=0.12", facecolor="#E8EAF6", edgecolor="#283593", lw=1.7)
+    ax_sb.add_patch(e_box)
+    ax_sb.text(2.075, 3.22, "WithError<T> (集約型・2メンバ)", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#1A237E")
+    ax_sb.text(2.075, 2.72, "auto [child_map, err] = NewPageMap();", ha="center", va="center", fontsize=7.6, color="#0F172A", fontfamily="DejaVu Sans Mono")
+
+    # Hidden variable box
+    h_box = FancyBboxPatch((4.65, 2.35), 3.15, 1.25, boxstyle="round,pad=0.08,rounding_size=0.12", facecolor="#FFF3E0", edgecolor="#EF6C00", lw=1.7)
+    ax_sb.add_patch(h_box)
+    ax_sb.text(6.225, 3.25, "コンパイラ生成の隠し変数 e", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#E65100")
+    ax_sb.text(6.225, 2.73, "auto e = NewPageMap();\nchild_map = e.value | err = e.error", ha="center", va="center", fontsize=7.3, color="#4E342E")
+
+    # Qualifiers comparison box
+    q_box = FancyBboxPatch((8.5, 2.05), 3.25, 1.65, boxstyle="round,pad=0.08,rounding_size=0.12", facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7)
+    ax_sb.add_patch(q_box)
+    ax_sb.text(10.125, 3.40, "修飾子による挙動差", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    ax_sb.text(
+        8.68, 2.68,
+        "• auto [a, b] = w;      値コピー (非破壊)\n"
+        "• auto& [a, b] = w;     参照束縛 (元を変更)\n"
+        "• const auto& [a, b]    読取専用ゼロコピー\n"
+        "• C++17: ラムダ捕捉不可 (C++20 で解禁)",
+        va="center", ha="left", fontsize=7.25, color="#1F2937"
+    )
+
+    ax_sb.annotate("", xy=(4.62, 2.98), xytext=(3.95, 2.98), arrowprops=dict(arrowstyle="-|>", mutation_scale=13, lw=1.7, color="#283593"))
+    ax_sb.annotate("", xy=(8.47, 2.98), xytext=(7.84, 2.98), arrowprops=dict(arrowstyle="-|>", mutation_scale=13, lw=1.7, color="#2E7D32"))
+
+    # 3 legal binding targets row
+    targets = Section19_8CleanPageMapsCatalog.STRUCTURED_BINDINGS_TARGETS
+    xs = [0.25, 4.18, 8.11]
+    colors = [("#F1F5F9", "#475569"), ("#EFF6FF", "#1D4ED8"), ("#FEFCE8", "#A16207")]
+    for x, t, (fc, ec) in zip(xs, targets, colors):
+        tb = FancyBboxPatch((x, 0.25), 3.64, 1.38, boxstyle="round,pad=0.06,rounding_size=0.10", facecolor=fc, edgecolor=ec, lw=1.4)
+        ax_sb.add_patch(tb)
+        ax_sb.text(x + 1.82, 1.32, f"対象: {t['kind']}", ha="center", va="center", fontsize=8.3, fontweight="bold", color=ec)
+        ax_sb.text(x + 1.82, 0.90, t["example"], ha="center", va="center", fontsize=6.9, color="#111827", fontfamily="DejaVu Sans Mono")
+        ax_sb.text(x + 1.82, 0.49, t["notes"], ha="center", va="center", fontsize=6.9, color="#374151")
+
+    # Bottom panel: 4-commit evolution timeline
+    ax_ev = fig.add_subplot(gs[1])
+    ax_ev.set_xlim(0, 12)
+    ax_ev.set_ylim(0, 3.2)
+    ax_ev.axis("off")
+    ax_ev.set_title("B. osbook_day19a における片付け処理の 4 コミット進化 (kernel/terminal.cpp)", fontsize=10.5, fontweight="bold", pad=4)
+
+    # Helper to wrap Japanese/mixed strings cleanly into fixed-width lines
+    def wrap_lines(s: str, width: float = 29.0) -> str:
+        tokens = re.findall(r"[A-Za-z0-9_./()=+\-:<>]+|\s+|.", s)
+        out: List[str] = []
+        buf = ""
+        cur_w = 0.0
+        for tok in tokens:
+            tw = sum(1.0 if ord(ch) < 128 else 1.85 for ch in tok)
+            if tok.strip() == "":
+                if cur_w + tw <= width:
+                    buf += tok
+                    cur_w += tw
+                continue
+            if cur_w + tw > width and buf.strip():
+                out.append(buf.rstrip())
+                buf = tok
+                cur_w = tw
+            else:
+                buf += tok
+                cur_w += tw
+        if buf.strip():
+            out.append(buf.rstrip())
+        return "\n".join(out)
+
+    commits = Section19_8CleanPageMapsCatalog.EVOLUTION_COMMITS
+    ev_colors = [("#ECEFF1", "#455A64"), ("#FFF8E1", "#F57F17"), ("#E3F2FD", "#1565C0"), ("#E8F5E9", "#2E7D32")]
+    cw = 2.66
+    gap = 0.28
+    start_x = 0.26
+    for i, (cm, (fc, ec)) in enumerate(zip(commits, ev_colors)):
+        x = start_x + i * (cw + gap)
+        box = FancyBboxPatch((x, 0.25), cw, 2.55, boxstyle="round,pad=0.06,rounding_size=0.12", facecolor=fc, edgecolor=ec, lw=1.7)
+        ax_ev.add_patch(box)
+        ax_ev.text(x + cw / 2, 2.50, f"{cm['commit']}  ({cm['loc']})", ha="center", va="center", fontsize=8.4, fontweight="bold", color=ec)
+        ax_ev.text(x + cw / 2, 2.13, cm["title"], ha="center", va="center", fontsize=6.1, color="#374151", fontfamily="DejaVu Sans Mono")
+        wrapped_sum = wrap_lines(cm["summary"], width=30.0)
+        ax_ev.text(x + cw / 2, 1.54, wrapped_sum, ha="center", va="center", fontsize=6.55, color="#111827", linespacing=1.35)
+        # Warning badge at bottom
+        wb = FancyBboxPatch((x + 0.08, 0.36), cw - 0.16, 0.68, boxstyle="round,pad=0.03,rounding_size=0.06", facecolor="#FFEBEE", edgecolor="#C62828", lw=0.9)
+        ax_ev.add_patch(wb)
+        wrapped_reg = wrap_lines(f"注意: {cm['regression']}", width=30.0)
+        ax_ev.text(x + cw / 2, 0.70, wrapped_reg, ha="center", va="center", fontsize=5.85, color="#B71C1C", linespacing=1.3)
+        if i < len(commits) - 1:
+            ax_ev.annotate("", xy=(x + cw + gap - 0.02, 1.52), xytext=(x + cw + 0.02, 1.52), arrowprops=dict(arrowstyle="-|>", mutation_scale=13, lw=1.8, color="#374151"))
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_24_cleanup_guards_and_audit_matrix(output_path: Path) -> Path:
+    """fig19_24: Audit C1-C6 quantitative comparisons and full audit matrix table."""
+    setup_plot_style()
+    fig = plt.figure(figsize=(13.6, 8.2))
+    fig.patch.set_facecolor("#FAFAFA")
+    gs = GridSpec(2, 2, height_ratios=[1.0, 1.25], hspace=0.35, wspace=0.25)
+    fig.suptitle(
+        "19.8 CleanPageMaps 監査項目 (C1〜C6): day19a vs 厳密ガード定量比較",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.968,
+    )
+
+    # Top-left: Fault metric comparison
+    ax_f = fig.add_subplot(gs[0, 0])
+    cats = ["C2 残留TLB\n(rpn)", "C3 Pre-order\nリーク枠", "C4 OOM\nリーク枠", "C4 再試行\n二重解放", "C5 HugePage\n誤再帰"]
+    day19a_vals = [2, 3, 4, 1, 1]
+    strict_vals = [0, 0, 0, 0, 0]
+    x = np.arange(len(cats))
+    w = 0.36
+    b_d = ax_f.bar(x - w / 2, day19a_vals, width=w, color="#C62828", label="day19a / 誤実装")
+    b_s = ax_f.bar(x + w / 2, strict_vals, width=w, color="#2E7D32", label="厳密ガード適用後")
+    ax_f.set_xticks(x)
+    ax_f.set_xticklabels(cats, fontsize=7.6, fontweight="bold")
+    ax_f.set_ylabel("異常・リーク件数", fontsize=8.8)
+    ax_f.set_ylim(0, 5.1)
+    ax_f.set_title("A. 各監査シナリオの異常件数 (低いほど安全)", fontsize=10.0, fontweight="bold", pad=6)
+    ax_f.legend(fontsize=7.8, loc="upper right")
+    ax_f.grid(axis="y", linestyle="--", alpha=0.35)
+    for rect in b_d:
+        h = rect.get_height()
+        ax_f.text(rect.get_x() + rect.get_width() / 2, h + 0.10, f"{int(h)}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#B71C1C")
+    for rect in b_s:
+        ax_f.text(rect.get_x() + rect.get_width() / 2, 0.10, "0", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#1B5E20")
+
+    # Top-right: Workload freed frame totals (log scale)
+    ax_w = fig.add_subplot(gs[0, 1])
+    wl_names = ["rpn\n(2p)", "2MiB gap\n(3p)", "cross-PD\n(4p)", "cross-PDPT\n(3p)", "large\n(768p)", "16 MiB\n(4096p)"]
+    freed_vals = [5, 7, 8, 8, 772, 4106]
+    bars = ax_w.bar(wl_names, freed_vals, color=["#1565C0", "#0277BD", "#00838F", "#00695C", "#2E7D32", "#1B5E20"], width=0.58)
+    ax_w.set_yscale("log")
+    ax_w.set_ylim(1, 16000)
+    ax_w.set_ylabel("解放フレーム数 (対数軸)", fontsize=8.8)
+    ax_w.set_title("B. ワークロード別全解放フレーム数 (終了後 active=0)", fontsize=10.0, fontweight="bold", pad=6)
+    ax_w.grid(axis="y", which="both", linestyle="--", alpha=0.3)
+    for rect, v in zip(bars, freed_vals):
+        ax_w.text(rect.get_x() + rect.get_width() / 2, v * 1.18, f"{v:,}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#0F172A")
+
+    # Bottom: Full audit matrix table C1-C6
+    ax_t = fig.add_subplot(gs[1, :])
+    ax_t.axis("off")
+    ax_t.set_title("C. CleanPageMaps 監査マトリクス (C1〜C6)", fontsize=10.3, fontweight="bold", pad=2)
+
+    def wrap_cell(s: str, width: float = 52.0) -> str:
+        tokens = re.findall(r"[A-Za-z0-9_./()=+\-:<>~&!]+|\s+|.", s)
+        out: List[str] = []
+        buf = ""
+        cur_w = 0.0
+        for tok in tokens:
+            tw = sum(1.0 if ord(ch) < 128 else 1.85 for ch in tok)
+            if tok.strip() == "":
+                if cur_w + tw <= width:
+                    buf += tok
+                    cur_w += tw
+                continue
+            if cur_w + tw > width and buf.strip():
+                out.append(buf.rstrip())
+                buf = tok
+                cur_w = tw
+            else:
+                buf += tok
+                cur_w += tw
+        if buf.strip():
+            out.append(buf.rstrip())
+        return "\n".join(out)
+
+    headers = ["ID", "監査観点", "重大度", "osbook_day19a の挙動 / 落とし穴", "厳密ガード・推奨対策"]
+    rows = [
+        [p["id"], p["title"], p["severity"], wrap_cell(p["detail"], 56.0), wrap_cell(p["fix"], 46.0)]
+        for p in Section19_8CleanPageMapsCatalog.audit_pitfalls()
+    ]
+    tbl = ax_t.table(
+        cellText=rows,
+        colLabels=headers,
+        colWidths=[0.045, 0.195, 0.06, 0.39, 0.31],
+        bbox=[0.0, 0.0, 1.0, 0.90],
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.85)
+    tbl.scale(1.0, 2.35)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=6.9)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = rows[r - 1][2]
+                col = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=col, fontweight="bold")
+            elif c in (3, 4):
+                cell.set_text_props(ha="left", fontsize=6.7)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.05, right=0.97, top=0.90, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
