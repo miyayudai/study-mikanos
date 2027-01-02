@@ -419,6 +419,9 @@ add_test(NAME test_ch18_fat_chain COMMAND ch18_fat_chain)
 add_executable(ch18_first_app src/ch18/os_chapter18_first_app.cpp)
 add_test(NAME test_ch18_first_app COMMAND ch18_first_app)
 
+add_executable(ch18_rpn_app src/ch18/os_chapter18_rpn_app.cpp)
+add_test(NAME test_ch18_rpn_app COMMAND ch18_rpn_app)
+
 
 
 

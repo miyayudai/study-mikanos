@@ -910,6 +910,11 @@ from common.os_sim import (
     generate_ch18_04_day18b_diff_and_onlyhlt_encoding,
     generate_ch18_05_execute_file_and_sti_deadlock,
     generate_ch18_06_wx_violation_and_audit_matrix,
+    Day18cRpnAppCatalog,
+    RpnAppSimulator,
+    generate_ch18_07_day18c_diff_and_elf64_ehdr,
+    generate_ch18_08_make_arg_vector_and_rpn_stack,
+    generate_ch18_09_raw_vs_ptload_and_audit_matrix,
 )
 
 __all__ = [
@@ -1822,4 +1827,9 @@ __all__ = [
     "generate_ch18_04_day18b_diff_and_onlyhlt_encoding",
     "generate_ch18_05_execute_file_and_sti_deadlock",
     "generate_ch18_06_wx_violation_and_audit_matrix",
+    "Day18cRpnAppCatalog",
+    "RpnAppSimulator",
+    "generate_ch18_07_day18c_diff_and_elf64_ehdr",
+    "generate_ch18_08_make_arg_vector_and_rpn_stack",
+    "generate_ch18_09_raw_vs_ptload_and_audit_matrix",
 ]

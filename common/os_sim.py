@@ -75809,3 +75809,613 @@ def generate_ch18_06_wx_violation_and_audit_matrix(output_path: Path | str) -> P
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+class Day18cRpnAppCatalog:
+    """Exact metadata for vendor/mikanos osbook_day18b..osbook_day18c (Section 18.3)."""
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "3a83b01",
+            "title": "remove review tags",
+            "files": 1,
+            "add": 0,
+            "del": 6,
+            "note": "kernel/terminal.cpp から 18.2 の #@@range_* コメント 6 行を削除",
+        },
+        {
+            "sha": "44746cd",
+            "title": "add rpn command",
+            "files": 3,
+            "add": 72,
+            "del": 0,
+            "note": "apps/rpn/{.gitignore,Makefile,rpn.cpp} を新設 (freestanding C++17 RPN 計算機)",
+        },
+        {
+            "sha": "85ddd34",
+            "title": "call ELF application",
+            "files": 2,
+            "add": 60,
+            "del": 6,
+            "note": "MakeArgVector() 追加・ExecuteFile() で ELF64 判定と f(argc, argv) 呼び出し実装",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "kernel/terminal.cpp", "add": 59, "del": 11},
+        {"path": "apps/rpn/rpn.cpp", "add": 54, "del": 0},
+        {"path": "apps/rpn/Makefile", "add": 16, "del": 0},
+        {"path": "apps/rpn/.gitignore", "add": 2, "del": 0},
+        {"path": "kernel/terminal.hpp", "add": 1, "del": 1},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "R1",
+                "title": "引数なし rpn で NULL 参照",
+                "where": "MakeArgVector()",
+                "symptom": "strchr(' ') が nullptr を返すと isspace(p[0]) が即クラッシュ (0x0 読込)",
+                "mitigation": "if (first_arg) でガードし、引数なし時も {command} を返す",
+            },
+            {
+                "id": "R2",
+                "title": "isspace UB & argv 終端欠落",
+                "where": "MakeArgVector()",
+                "symptom": "符号付き char >=0x80 は UB。POSIX 必須の argv[argc]=nullptr も未付与",
+                "mitigation": "static_cast<unsigned char>(p[0]) と末尾 nullptr を付与・<cctype> 明示",
+            },
+            {
+                "id": "R3",
+                "title": ".bss 未確保・未ゼロ初期化",
+                "where": "rpn.cpp / ExecuteFile()",
+                "symptom": "stack[100] 等は file_buf 外/未初期化の恐れ。--image-base 0 依存も危険",
+                "mitigation": "19章 LoadELF() で PT_LOAD の p_memsz 分を確保し p_memsz-p_filesz を 0 クリア",
+            },
+            {
+                "id": "R4",
+                "title": "ELF サイズ・e_entry 未検証",
+                "where": "ExecuteFile()",
+                "symptom": "3 B 'ELF'断片で memcmp(..,4) 範囲外読込。e_entry>=size でヒープ外ジャンプ",
+                "mitigation": "size<64 / e_entry>=size / EI_CLASS / e_machine=62 を事前検査",
+            },
+            {
+                "id": "R5",
+                "title": "PT_LOAD 無視 & W^X/Ring0",
+                "where": "ExecuteFile()",
+                "symptom": "p_offset≠p_vaddr の再配置不可。file_buf は R/W=1, XD=0, U/S=0 のまま",
+                "mitigation": "19章で 4 階層ページング・20章で Ring 3 分離と SYSCALL へ移行",
+            },
+            {
+                "id": "R6",
+                "title": "rpn 入力・スタック無防御",
+                "where": "apps/rpn/rpn.cpp",
+                "symptom": "atol(\"-5\")=-25・Pop/Push 境界外・64→32bit 切捨て・非数値誤受理",
+                "mitigation": "符号付き検証・0<=sp<100 チェック・演算オーバーフロー検査",
+            },
+        ]
+
+
+class RpnAppSimulator:
+    """Host-side simulator for osbook_day18c MakeArgVector, RPN eval, and ELF64 dispatch."""
+
+    STACK_CAP = 100
+    ELF64_EHDR_SIZE = 64
+    ELF64_PHDR_SIZE = 56
+    EM_X86_64 = 62
+
+    @classmethod
+    def make_arg_vector(cls, line: str, safe_mode: bool = True) -> dict[str, object]:
+        buf = list(line) + ["\0"]
+        nul_writes: list[int] = []
+        try:
+            sp_idx = buf.index(" ")
+        except ValueError:
+            sp_idx = -1
+
+        if sp_idx < 0:
+            if not safe_mode:
+                return {
+                    "ok": False,
+                    "status": "null_deref_first_arg",
+                    "argv": [],
+                    "null_terminated": False,
+                    "nul_writes": nul_writes,
+                    "buffer": buf,
+                }
+            return {
+                "ok": True,
+                "status": "ok_no_args",
+                "argv": [line],
+                "null_terminated": True,
+                "nul_writes": nul_writes,
+                "buffer": buf,
+            }
+
+        buf[sp_idx] = "\0"
+        nul_writes.append(sp_idx)
+        command = "".join(buf[:sp_idx])
+        argv_spans: list[tuple[int, int]] = [(0, sp_idx)]
+        p = sp_idx + 1
+        while True:
+            while p < len(buf) and buf[p] != "\0" and buf[p].isspace():
+                p += 1
+            if p >= len(buf) or buf[p] == "\0":
+                break
+            start = p
+            while p < len(buf) and buf[p] != "\0" and not buf[p].isspace():
+                p += 1
+            argv_spans.append((start, p))
+            if p >= len(buf) or buf[p] == "\0":
+                break
+            buf[p] = "\0"
+            nul_writes.append(p)
+            p += 1
+
+        argv = ["".join(buf[s:e]) for s, e in argv_spans]
+        argv[0] = command
+        return {
+            "ok": True,
+            "status": "ok_safe" if safe_mode else "ok_raw_no_sentinel",
+            "argv": argv,
+            "spans": argv_spans,
+            "null_terminated": safe_mode,
+            "nul_writes": nul_writes,
+            "buffer": buf,
+        }
+
+    @classmethod
+    def atol_raw(cls, s: str) -> int:
+        v = 0
+        for ch in s:
+            v = v * 10 + (ord(ch) - ord("0"))
+        return v
+
+    @classmethod
+    def eval_rpn(cls, argv: list[str], safe_mode: bool = True) -> dict[str, object]:
+        stack: list[int] = []
+        steps: list[dict[str, object]] = []
+        for tok in argv[1:]:
+            if tok in ("+", "-"):
+                if len(stack) < 2:
+                    return {"ok": False, "status": "stack_underflow", "steps": steps, "ret": 0}
+                b = stack.pop()
+                a = stack.pop()
+                val = a + b if tok == "+" else a - b
+                stack.append(val)
+                steps.append({"token": tok, "op": f"{a} {tok} {b} = {val}", "stack": list(stack)})
+            else:
+                if len(stack) >= cls.STACK_CAP:
+                    return {"ok": False, "status": "stack_overflow", "steps": steps, "ret": 0}
+                if safe_mode:
+                    try:
+                        val = int(tok, 10)
+                    except ValueError:
+                        return {"ok": False, "status": "invalid_token", "steps": steps, "ret": 0}
+                else:
+                    val = cls.atol_raw(tok)
+                stack.append(val)
+                steps.append({"token": tok, "op": f"push {val}", "stack": list(stack)})
+
+        if not stack:
+            return {"ok": True, "status": "ok", "ret": 0, "raw_long": 0, "steps": steps, "printed": "app exited. ret = 0\n"}
+        raw_long = stack[-1]
+        ret_i32 = ((raw_long + (1 << 31)) % (1 << 32)) - (1 << 31)
+        return {
+            "ok": True,
+            "status": "ok",
+            "ret": ret_i32,
+            "raw_long": raw_long,
+            "steps": steps,
+            "printed": f"app exited. ret = {ret_i32}\n",
+        }
+
+    @classmethod
+    def build_synthetic_elf64(
+        cls,
+        e_entry: int = 0x1000,
+        e_machine: int = 62,
+        total_size: int = 0x1200,
+    ) -> bytes:
+        import struct
+
+        buf = bytearray(total_size)
+        e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+        ehdr = struct.pack(
+            "<16sHHIQQQIHHHHHH",
+            e_ident,
+            2,  # ET_EXEC
+            e_machine,
+            1,  # EV_CURRENT
+            e_entry,
+            64,  # e_phoff
+            0,  # e_shoff
+            0,  # e_flags
+            64,  # e_ehsize
+            56,  # e_phentsize
+            1,  # e_phnum
+            64,  # e_shentsize
+            0,  # e_shnum
+            0,  # e_shstrndx
+        )
+        buf[:64] = ehdr
+        if total_size >= 120:
+            phdr = struct.pack(
+                "<IIQQQQQQ",
+                1,  # PT_LOAD
+                5,  # PF_R | PF_X
+                0x1000,
+                0,
+                0,
+                0x200,
+                0x528,
+                0x1000,
+            )
+            buf[64:120] = phdr
+        return bytes(buf)
+
+    @classmethod
+    def simulate_execute_file(
+        cls,
+        file_buf: bytes,
+        cmdline: str,
+        buf_base: int = 0x0100_0000,
+        safe_mode: bool = True,
+    ) -> dict[str, object]:
+        import struct
+
+        if len(file_buf) < 4:
+            if safe_mode:
+                if file_buf == b"\xf4\xeb\xfd":
+                    return {"ok": True, "kind": "raw_binary", "status": "dispatched_onlyhlt_safe", "addr": buf_base}
+                return {"ok": False, "kind": "invalid", "status": "short_file_buffer", "addr": 0}
+            if file_buf == b"\x7fEL":
+                return {"ok": False, "kind": "invalid", "status": "oob_read_in_memcmp4", "addr": 0}
+            return {"ok": True, "kind": "raw_binary", "status": "dispatched_raw_legacy", "addr": buf_base}
+
+        if file_buf[:4] != b"\x7fELF":
+            return {"ok": True, "kind": "raw_binary", "status": "dispatched_raw", "addr": buf_base}
+
+        if safe_mode and len(file_buf) < cls.ELF64_EHDR_SIZE:
+            return {"ok": False, "kind": "elf64", "status": "truncated_elf_header", "addr": 0}
+
+        e_ident, _e_type, e_machine, _e_ver, e_entry = struct.unpack_from("<16sHHIQ", file_buf, 0)
+        addr = buf_base + e_entry
+        if safe_mode:
+            if e_ident[4] != 2 or e_ident[5] != 1:
+                return {"ok": False, "kind": "elf64", "status": "unsupported_elf_class_or_endian", "addr": addr}
+            if e_machine != cls.EM_X86_64:
+                return {"ok": False, "kind": "elf64", "status": "unsupported_elf_machine", "addr": addr}
+            if e_entry >= len(file_buf):
+                return {"ok": False, "kind": "elf64", "status": "entry_out_of_bounds", "addr": addr}
+
+        arg_res = cls.make_arg_vector(cmdline, safe_mode=safe_mode)
+        if not arg_res["ok"]:
+            return {"ok": False, "kind": "elf64", "status": arg_res["status"], "addr": addr}
+
+        eval_res = cls.eval_rpn(list(arg_res["argv"]), safe_mode=safe_mode)  # type: ignore[arg-type]
+        return {
+            "ok": bool(eval_res["ok"]),
+            "kind": "elf64",
+            "status": "executed" if eval_res["ok"] else str(eval_res["status"]),
+            "entry": e_entry,
+            "addr": addr,
+            "ret": eval_res["ret"],
+            "printed": eval_res.get("printed", ""),
+        }
+
+
+def generate_ch18_07_day18c_diff_and_elf64_ehdr(output_path: Path | str) -> Path:
+    """Fig 18.7: osbook_day18b..day18c diff (5 files / 3 commits) and Elf64_Ehdr layout."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.4), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.05, 1.05], width_ratios=[1.05, 1.15], hspace=0.35, wspace=0.18)
+
+    # Panel A: 5-file diff
+    ax_a = fig.add_subplot(gs[0, 0])
+    files = list(reversed(Day18cRpnAppCatalog.DIFF_FILES))
+    labels = [str(f["path"]) for f in files]
+    adds = [int(f["add"]) for f in files]
+    dels = [-int(f["del"]) for f in files]
+    y = list(range(len(files)))
+    ax_a.barh(y, adds, color="#2E7D32", alpha=0.88, height=0.56, label="追加 (+132 行)")
+    ax_a.barh(y, dels, color="#C62828", alpha=0.88, height=0.56, label="削除 (-12 行)")
+    ax_a.axvline(0, color="#37474F", linewidth=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_a.text(a + 1.2, i, f"+{a}", va="center", ha="left", fontsize=7.8, color="#1B5E20", fontweight="bold")
+        if d < 0:
+            ax_a.text(d - 1.2, i, f"{d}", va="center", ha="right", fontsize=7.8, color="#B71C1C", fontweight="bold")
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=7.8, fontfamily="DejaVu Sans Mono")
+    ax_a.set_xlim(-22, 74)
+    ax_a.set_xlabel("差分行数 (net +120 行)", fontsize=8.5)
+    ax_a.set_title("A. osbook_day18b -> day18c ファイル別差分 (5 ファイル)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="lower right", fontsize=7.5, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 3-commit timeline
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. 3 コミット進化タイムライン (3a83b01 -> 85ddd34)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    c_colors = ["#546E7A", "#1565C0", "#2E7D32"]
+    for idx, (commit, col) in enumerate(zip(Day18cRpnAppCatalog.COMMITS, c_colors)):
+        y0 = 0.67 - idx * 0.29
+        rect = patches.FancyBboxPatch(
+            (0.02, y0), 0.96, 0.22,
+            boxstyle="round,pad=0.01,rounding_size=0.02",
+            linewidth=1.6, edgecolor=col, facecolor="#F8FAFC",
+        )
+        ax_b.add_patch(rect)
+        badge = patches.FancyBboxPatch(
+            (0.04, y0 + 0.055), 0.155, 0.11,
+            boxstyle="round,pad=0.006,rounding_size=0.014",
+            linewidth=0, facecolor=col,
+        )
+        ax_b.add_patch(badge)
+        ax_b.text(0.1175, y0 + 0.11, str(commit["sha"]), ha="center", va="center", color="#FFFFFF", fontsize=8.0, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_b.text(0.22, y0 + 0.145, f"{commit['title']}  ({commit['files']} files, +{commit['add']}/-{commit['del']})", ha="left", va="center", color="#1A237E", fontsize=8.2, fontweight="bold")
+        ax_b.text(0.22, y0 + 0.068, str(commit["note"]), ha="left", va="center", color="#37474F", fontsize=7.3)
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: Elf64_Ehdr 64-byte layout + --image-base 0 comparison
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. Elf64_Ehdr (64 バイト) の主要フィールド配置と --image-base 0 の必然性", fontsize=10.4, fontweight="bold", color="#1A237E", pad=6)
+
+    fields = [
+        (0.015, 0.175, "0x00..0x0F (16B)", "e_ident[16]", "7F 45 4C 46\nCLASS=2 / LSB=1", "#E3F2FD", "#1565C0"),
+        (0.200, 0.095, "0x10 (2B)", "e_type", "2 = ET_EXEC", "#ECEFF1", "#455A64"),
+        (0.305, 0.105, "0x12 (2B)", "e_machine", "62 = x86-64", "#ECEFF1", "#455A64"),
+        (0.420, 0.075, "0x14 (4B)", "e_ver", "1", "#ECEFF1", "#455A64"),
+        (0.505, 0.155, "0x18 (8B)", "e_entry", "main() の相対\nオフセット!", "#FFF3E0", "#EF6C00"),
+        (0.670, 0.105, "0x20 (8B)", "e_phoff", "64 (Phdr 先頭)", "#F3E5F5", "#6A1B9A"),
+        (0.785, 0.200, "0x28..0x3F (24B)", "shoff / flags / sizes", "ehsize=64, phentsize=56\nphnum=1..", "#E8F5E9", "#2E7D32"),
+    ]
+    for x0, w, off_lbl, name_lbl, desc, fc, ec in fields:
+        box = patches.FancyBboxPatch(
+            (x0, 0.44), w, 0.37,
+            boxstyle="round,pad=0.004,rounding_size=0.015",
+            linewidth=1.8, edgecolor=ec, facecolor=fc,
+        )
+        ax_c.add_patch(box)
+        ax_c.text(x0 + w / 2, 0.84, off_lbl, ha="center", va="bottom", fontsize=6.9, fontfamily="DejaVu Sans Mono", color="#37474F", fontweight="bold")
+        ax_c.text(x0 + w / 2, 0.695, name_lbl, ha="center", va="center", fontsize=8.0, fontfamily="DejaVu Sans Mono", fontweight="bold", color=ec)
+        ax_c.text(x0 + w / 2, 0.535, desc, ha="center", va="center", fontsize=6.9, color="#263238")
+
+    # Bottom comparison cards
+    ok_card = patches.FancyBboxPatch(
+        (0.015, 0.08), 0.47, 0.27,
+        boxstyle="round,pad=0.008,rounding_size=0.018",
+        linewidth=1.6, edgecolor="#2E7D32", facecolor="#E8F5E9",
+    )
+    ax_c.add_patch(ok_card)
+    ax_c.text(0.25, 0.27, "○ --image-base 0 指定時 (apps/rpn/Makefile)", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1B5E20")
+    ax_c.text(0.25, 0.155, "entry_addr = &file_buf[0] + e_entry (例: 0x01000000 + 0x1000 = 0x01001000)", ha="center", va="center", fontsize=7.4, color="#263238")
+
+    ng_card = patches.FancyBboxPatch(
+        (0.515, 0.08), 0.47, 0.27,
+        boxstyle="round,pad=0.008,rounding_size=0.018",
+        linewidth=1.6, edgecolor="#C62828", facecolor="#FFEBEE",
+    )
+    ax_c.add_patch(ng_card)
+    ax_c.text(0.75, 0.27, "× --image-base 省略時 (ld.lld 既定 0x200000)", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#B71C1C")
+    ax_c.text(0.75, 0.155, "entry_addr = 0x01000000 + 0x201000 -> file_buf 境界外へ暴走ジャンプ!", ha="center", va="center", fontsize=7.4, color="#263238")
+
+    ax_c.set_xlim(0, 1)
+    ax_c.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.7: osbook_day18b → day18c 差分 (3 コミット / 5 ファイル) と Elf64_Ehdr ヘッダ構造",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.14, right=0.97, top=0.89, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_08_make_arg_vector_and_rpn_stack(output_path: Path | str) -> Path:
+    """Fig 18.8: In-place MakeArgVector memory layout and RPN evaluation stack trace."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.4), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.95, 1.15], hspace=0.34)
+
+    # Panel A: MakeArgVector in-place mutation of linebuf_
+    ax_a = fig.add_subplot(gs[0])
+    ax_a.axis("off")
+    ax_a.set_title("A. MakeArgVector() による linebuf_ インプレース分割と System V AMD64 ABI 引数渡し", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    sample = "rpn 3 4 + 2 -"
+    chars = list(sample) + ["\\0"]
+    nul_positions = {3, 5, 7, 9, 11}
+    cell_w = 0.058
+    x_start = 0.09
+    for idx, ch in enumerate(chars):
+        x0 = x_start + idx * cell_w
+        is_nul = idx in nul_positions or idx == len(chars) - 1
+        disp = "\\0" if idx in nul_positions else ch
+        fc = "#FFCDD2" if idx in nul_positions else ("#ECEFF1" if idx == len(chars) - 1 else "#E3F2FD")
+        ec = "#C62828" if idx in nul_positions else ("#607D8B" if idx == len(chars) - 1 else "#1565C0")
+        box = patches.Rectangle((x0, 0.56), cell_w - 0.004, 0.22, facecolor=fc, edgecolor=ec, linewidth=1.4)
+        ax_a.add_patch(box)
+        ax_a.text(x0 + (cell_w - 0.004) / 2, 0.67, disp, ha="center", va="center", fontsize=9.2, fontfamily="DejaVu Sans Mono", fontweight="bold", color=ec)
+        ax_a.text(x0 + (cell_w - 0.004) / 2, 0.81, f"[{idx}]", ha="center", va="bottom", fontsize=6.6, fontfamily="DejaVu Sans Mono", color="#546E7A")
+
+    ax_a.text(0.015, 0.67, "linebuf_", ha="left", va="center", fontsize=8.4, fontfamily="DejaVu Sans Mono", fontweight="bold", color="#1A237E")
+
+    # argv pointer boxes
+    argv_items = [("argv[0]", 0, '"rpn"'), ("argv[1]", 4, '"3"'), ("argv[2]", 6, '"4"'), ("argv[3]", 8, '"+"'), ("argv[4]", 10, '"2"'), ("argv[5]", 12, '"-"')]
+    for i, (label, target_idx, lit) in enumerate(argv_items):
+        px = 0.08 + i * 0.13
+        pbox = patches.FancyBboxPatch((px, 0.20), 0.105, 0.20, boxstyle="round,pad=0.005,rounding_size=0.014", facecolor="#E8F5E9", edgecolor="#2E7D32", linewidth=1.3)
+        ax_a.add_patch(pbox)
+        ax_a.text(px + 0.0525, 0.33, label, ha="center", va="center", fontsize=7.6, fontfamily="DejaVu Sans Mono", fontweight="bold", color="#1B5E20")
+        ax_a.text(px + 0.0525, 0.25, lit, ha="center", va="center", fontsize=7.3, fontfamily="DejaVu Sans Mono", color="#263238")
+        tx = x_start + target_idx * cell_w + (cell_w - 0.004) / 2
+        ax_a.annotate("", xy=(tx, 0.555), xytext=(px + 0.0525, 0.405), arrowprops=dict(arrowstyle="-|>", color="#2E7D32", lw=1.2, alpha=0.8))
+
+    # Missing sentinel box
+    sbox = patches.FancyBboxPatch((0.86, 0.20), 0.125, 0.20, boxstyle="round,pad=0.005,rounding_size=0.014", facecolor="#FFF3E0", edgecolor="#EF6C00", linewidth=1.3, linestyle="--")
+    ax_a.add_patch(sbox)
+    ax_a.text(0.9225, 0.33, "argv[6] ?", ha="center", va="center", fontsize=7.4, fontfamily="DejaVu Sans Mono", fontweight="bold", color="#E65100")
+    ax_a.text(0.9225, 0.25, "未付与 (R2)", ha="center", va="center", fontsize=6.9, color="#E65100")
+
+    ax_a.text(
+        0.50, 0.06,
+        "ABI: RDI = argc (6), RSI = &argv[0] -> main() 呼出後、戻り値 EAX = 5  |  警告 R1: 引数なし 'rpn' は first_arg=nullptr で isspace(p[0]) 即クラッシュ ×",
+        ha="center", va="center", fontsize=7.9, color="#B71C1C", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.1),
+    )
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: Step-by-step RPN stack trace
+    ax_b = fig.add_subplot(gs[1])
+    ax_b.axis("off")
+    ax_b.set_title("B. RPN 計算機 stack[100] の状態遷移: rpn 3 4 + 2 - 1 +  ->  ret = 6", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    sim = RpnAppSimulator.eval_rpn(["rpn", "3", "4", "+", "2", "-", "1", "+"])
+    steps = list(sim["steps"])  # type: ignore[arg-type]
+    n_steps = len(steps)
+    col_w = 0.94 / n_steps
+    for i, st in enumerate(steps):
+        cx = 0.03 + i * col_w + col_w / 2
+        tok = str(st["token"])
+        op = str(st["op"])
+        stk = list(st["stack"])  # type: ignore[arg-type]
+        is_op = tok in ("+", "-")
+        t_col = "#EF6C00" if is_op else "#1565C0"
+        t_fc = "#FFF3E0" if is_op else "#E3F2FD"
+
+        badge = patches.FancyBboxPatch((cx - col_w * 0.36, 0.78), col_w * 0.72, 0.14, boxstyle="round,pad=0.005,rounding_size=0.015", facecolor=t_fc, edgecolor=t_col, linewidth=1.6)
+        ax_b.add_patch(badge)
+        ax_b.text(cx, 0.85, f"argv[{i+1}]='{tok}'", ha="center", va="center", fontsize=7.6, fontfamily="DejaVu Sans Mono", fontweight="bold", color=t_col)
+
+        # Draw stack container
+        frame = patches.Rectangle((cx - col_w * 0.35, 0.24), col_w * 0.70, 0.46, facecolor="#F8FAFC", edgecolor="#90A4AE", linewidth=1.1)
+        ax_b.add_patch(frame)
+        for j, v in enumerate(stk):
+            sy = 0.255 + j * 0.14
+            s_rect = patches.FancyBboxPatch((cx - col_w * 0.28, sy), col_w * 0.56, 0.115, boxstyle="round,pad=0.003,rounding_size=0.01", facecolor="#1565C0" if j == len(stk) - 1 else "#90CAF9", edgecolor="#0D47A1", linewidth=1.0)
+            ax_b.add_patch(s_rect)
+            ax_b.text(cx, sy + 0.057, str(v), ha="center", va="center", fontsize=9.0, fontfamily="DejaVu Sans Mono", fontweight="bold", color="#FFFFFF" if j == len(stk) - 1 else "#0D47A1")
+        ax_b.text(cx, 0.725, f"sp = {len(stk) - 1}", ha="center", va="bottom", fontsize=7.0, fontfamily="DejaVu Sans Mono", color="#37474F")
+        ax_b.text(cx, 0.16, op, ha="center", va="center", fontsize=6.9, color="#263238", fontweight="bold")
+        if i < n_steps - 1:
+            ax_b.annotate("", xy=(cx + col_w * 0.54, 0.47), xytext=(cx + col_w * 0.38, 0.47), arrowprops=dict(arrowstyle="-|>", color="#546E7A", lw=1.4))
+
+    ax_b.text(
+        0.50, 0.05,
+        "引算順序に注意: b = Pop(); a = Pop(); Push(a - b)  例: '10 3 -' は b=3, a=10 -> 10 - 3 = 7  |  末尾で 'app exited. ret = 6\\n' を出力",
+        ha="center", va="center", fontsize=7.9, color="#0D47A1", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#E8F0FE", edgecolor="#1565C0", lw=1.0),
+    )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.8: MakeArgVector() によるコマンドライン分解と RPN 計算機スタック遷移",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_09_raw_vs_ptload_and_audit_matrix(output_path: Path | str) -> Path:
+    """Fig 18.9: Naive &file_buf[0]+e_entry vs PT_LOAD mapping and R1-R6 audit matrix."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.92, 1.22], hspace=0.28)
+
+    # Panel A: Naive buffer jump vs proper PT_LOAD loader
+    ax_a = fig.add_subplot(gs[0])
+    ax_a.axis("off")
+    ax_a.set_title("A. day18c の簡易 ELF 呼び出し (&file_buf[0] + e_entry) vs 第19章 PT_LOAD ロード", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    # Left: Naive day18c
+    left_box = patches.FancyBboxPatch((0.015, 0.10), 0.465, 0.80, boxstyle="round,pad=0.01,rounding_size=0.02", facecolor="#FFF8F8", edgecolor="#C62828", linewidth=1.6)
+    ax_a.add_patch(left_box)
+    ax_a.text(0.2475, 0.82, "day18c: ヒープ file_buf 直実行 (簡易版)", ha="center", va="center", fontsize=8.9, fontweight="bold", color="#B71C1C")
+    segs_l = [
+        (0.04, 0.11, "Ehdr\n64B", "#ECEFF1", "#455A64"),
+        (0.155, 0.11, ".text\n(p_offset)", "#FFCDD2", "#C62828"),
+        (0.27, 0.085, ".data", "#FFF3E0", "#EF6C00"),
+        (0.36, 0.095, ".bss\n未確保!", "#FFEBEE", "#B71C1C"),
+    ]
+    for x0, w, lbl, fc, ec in segs_l:
+        r = patches.Rectangle((x0, 0.42), w, 0.25, facecolor=fc, edgecolor=ec, linewidth=1.4, linestyle="--" if ".bss" in lbl else "-")
+        ax_a.add_patch(r)
+        ax_a.text(x0 + w / 2, 0.545, lbl, ha="center", va="center", fontsize=7.0, fontweight="bold", color=ec)
+    ax_a.text(0.2475, 0.24, "× p_offset と p_vaddr の差を無視\n× .bss 領域の確保・ゼロ初期化なし\n× ページ権限は R/W=1, XD=0, U/S=0 のまま", ha="center", va="center", fontsize=7.2, color="#B71C1C")
+
+    # Right: Proper Ch19 PT_LOAD
+    right_box = patches.FancyBboxPatch((0.52, 0.10), 0.465, 0.80, boxstyle="round,pad=0.01,rounding_size=0.02", facecolor="#F4FAF5", edgecolor="#2E7D32", linewidth=1.6)
+    ax_a.add_patch(right_box)
+    ax_a.text(0.7525, 0.82, "第19章〜: PT_LOAD 仮想メモリ配置 (正規版)", ha="center", va="center", fontsize=8.9, fontweight="bold", color="#1B5E20")
+    segs_r = [
+        (0.55, 0.13, ".text\nR-X (XD=0)", "#E3F2FD", "#1565C0"),
+        (0.695, 0.12, ".data\nRW- (XD=1)", "#E8F5E9", "#2E7D32"),
+        (0.83, 0.125, ".bss\n0 クリア済", "#E8F5E9", "#1B5E20"),
+    ]
+    for x0, w, lbl, fc, ec in segs_r:
+        r = patches.Rectangle((x0, 0.42), w, 0.25, facecolor=fc, edgecolor=ec, linewidth=1.5)
+        ax_a.add_patch(r)
+        ax_a.text(x0 + w / 2, 0.545, lbl, ha="center", va="center", fontsize=7.0, fontweight="bold", color=ec)
+    ax_a.text(0.7525, 0.24, "○ p_vaddr へ p_filesz バイトを正確に配置\n○ p_memsz - p_filesz を 0 クリアして .bss 保証\n○ 仮想アドレス分離 + 20章で Ring 3 特権隔離", ha="center", va="center", fontsize=7.2, color="#1B5E20")
+
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: R1-R6 audit matrix
+    ax_b = fig.add_subplot(gs[1])
+    ax_b.axis("off")
+    ax_b.set_title("B. osbook_day18c 6 大監査項目・落とし穴マトリクス (R1〜R6)", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    audits = Day18cRpnAppCatalog.audit_pitfalls()
+    col_labels = ["ID", "監査項目", "該当箇所", "現象・リスク", "対策・次章への接続"]
+    cell_text = [[a["id"], a["title"], a["where"], a["symptom"], a["mitigation"]] for a in audits]
+    tbl = ax_b.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        colWidths=[0.04, 0.21, 0.17, 0.29, 0.29],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.02, 0.98, 0.92],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.8)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.8)
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 18.9: ELF64 直実行の限界 (vs PT_LOAD) と 6 大監査項目 (R1〜R6)",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
