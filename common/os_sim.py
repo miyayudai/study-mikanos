@@ -71680,3 +71680,890 @@ def generate_ch17_06_fat32_region_offsets_and_cluster_calc(output_path: Path) ->
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+class FatDirEntryCatalog:
+    """Reference specifications, Attribute flags, and pitfalls for Chapter 17.3."""
+
+    FIELDS: list[dict[str, object]] = [
+        {"offset": 0x00, "size": 11, "name": "name[11]", "type": "unsigned char[11]", "group": "sfn", "demo": "KERNEL  ELF", "desc": "8.3短名(0x20埋)"},
+        {"offset": 0x0B, "size": 1, "name": "attr", "type": "Attribute (u8)", "group": "attr", "demo": "0x20 (Arch)", "desc": "属性ビットマスク"},
+        {"offset": 0x0C, "size": 1, "name": "ntres", "type": "uint8_t", "group": "attr", "demo": "0x00", "desc": "NT小文字フラグ"},
+        {"offset": 0x0D, "size": 1, "name": "create_time_tenth", "type": "uint8_t", "group": "time", "demo": "150 (1.50s)", "desc": "作成10ms(0..199)"},
+        {"offset": 0x0E, "size": 2, "name": "create_time", "type": "uint16_t", "group": "time", "demo": "0x7336", "desc": "作成時刻(2秒刻み)"},
+        {"offset": 0x10, "size": 2, "name": "create_date", "type": "uint16_t", "group": "time", "demo": "0x5D9F", "desc": "作成日(1980起点)"},
+        {"offset": 0x12, "size": 2, "name": "last_access_date", "type": "uint16_t", "group": "time", "demo": "0x5D9F", "desc": "最終アクセス日"},
+        {"offset": 0x14, "size": 2, "name": "first_cluster_high", "type": "uint16_t", "group": "cluster", "demo": "0x0000", "desc": "開始クラスタ上位16b"},
+        {"offset": 0x16, "size": 2, "name": "write_time", "type": "uint16_t", "group": "time", "demo": "0x7336", "desc": "更新時刻(2秒刻み)"},
+        {"offset": 0x18, "size": 2, "name": "write_date", "type": "uint16_t", "group": "time", "demo": "0x5D9F", "desc": "更新日(1980起点)"},
+        {"offset": 0x1A, "size": 2, "name": "first_cluster_low", "type": "uint16_t", "group": "cluster", "demo": "0x0005", "desc": "開始クラスタ下位16b"},
+        {"offset": 0x1C, "size": 4, "name": "file_size", "type": "uint32_t", "group": "size", "demo": "294,912 B", "desc": "ファイル長(上限4GiB-1)"},
+    ]
+
+    ATTR_BITS: list[dict[str, object]] = [
+        {"bit": 0, "mask": 0x01, "cpp": "kReadOnly", "short": "RO", "desc": "読取専用"},
+        {"bit": 1, "mask": 0x02, "cpp": "kHidden", "short": "HID", "desc": "隠しファイル"},
+        {"bit": 2, "mask": 0x04, "cpp": "kSystem", "short": "SYS", "desc": "システム"},
+        {"bit": 3, "mask": 0x08, "cpp": "kVolumeID", "short": "VOL", "desc": "ボリュームラベル"},
+        {"bit": 4, "mask": 0x10, "cpp": "kDirectory", "short": "DIR", "desc": "ディレクトリ"},
+        {"bit": 5, "mask": 0x20, "cpp": "kArchive", "short": "ARC", "desc": "アーカイブ"},
+        {"bit": 6, "mask": 0x40, "cpp": "(reserved)", "short": "RSV", "desc": "予約(0)"},
+        {"bit": 7, "mask": 0x80, "cpp": "(reserved)", "short": "RSV", "desc": "予約(0)"},
+    ]
+
+    @staticmethod
+    def compute_unpacked_layout() -> dict[str, object]:
+        """Contrast packed vs unpacked DirectoryEntry (zero padding, align 1->4)."""
+        return {
+            "packed_size": 32,
+            "unpacked_size": 32,
+            "padding_bytes": 0,
+            "packed_align": 1,
+            "unpacked_align": 4,
+            "bpb_packed_size": 90,
+            "bpb_unpacked_size": 96,
+            "bpb_padding_bytes": 6,
+        }
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        """Six critical pitfalls D1-D6 when parsing FAT32 DirectoryEntry."""
+        return [
+            {
+                "id": "D1",
+                "title": "char 符号拡張トラップ (0xE5)",
+                "cause": "signed char の 0xE5 は -27 になり == 0xE5 (229) が偽になる",
+                "fix": "static_cast<uint8_t>(base[0]) == 0xE5",
+            },
+            {
+                "id": "D2",
+                "title": "first_cluster_high << 16 UB/切捨",
+                "cause": "uint16_t が signed int に昇格し bit31 越えで UB、下位のみだと 65,535 上限",
+                "fix": "static_cast<uint32_t>(high) << 16 | low",
+            },
+            {
+                "id": "D3",
+                "title": "attr & kLongName 誤判定",
+                "cause": "kLongName=0x0F のため ReadOnly(0x01) 等もスキップされる",
+                "fix": "entry.attr == Attribute::kLongName",
+            },
+            {
+                "id": "D4",
+                "title": "0x00 と 0xE5 の制御フロー混同",
+                "cause": "0xE5 で break すると後続消失、0x00 で continue するとゴミ読出",
+                "fix": "0x00 は break、0xE5 は continue",
+            },
+            {
+                "id": "D5",
+                "title": "ReadName バッファ不足と 0x05",
+                "cause": "base[9]/ext[4] 未満で OOB、先頭 0x05 は本来 0xE5 のエスケープ",
+                "fix": "base>=9B / ext>=4B 確保、必要時 0x05→0xE5",
+            },
+            {
+                "id": "D6",
+                "title": "kVolumeID 非スキップ・単一クラスタ",
+                "cause": "day17b ls は VOL を表示。33件目以降は 18.1 クラスタチェーン必須",
+                "fix": "VOL 除外判定と NextCluster() 連結",
+            },
+        ]
+
+
+class FatDirEntryParser:
+    """Binary codec, VFAT LFN helper, DOS Date/Time math, and ls simulator."""
+
+    DIRENT_STRUCT_FMT = "<11sBBBHHHHHHHI"
+    ATTR_READ_ONLY = 0x01
+    ATTR_HIDDEN = 0x02
+    ATTR_SYSTEM = 0x04
+    ATTR_VOLUME_ID = 0x08
+    ATTR_DIRECTORY = 0x10
+    ATTR_ARCHIVE = 0x20
+    ATTR_LONG_NAME = 0x0F
+
+    @staticmethod
+    def encode_dos_time(hour: int, minute: int, second: int) -> int:
+        """Encode hour/minute/second (2-second resolution) into 16-bit DOS time."""
+        return ((hour & 0x1F) << 11) | ((minute & 0x3F) << 5) | ((second // 2) & 0x1F)
+
+    @staticmethod
+    def encode_dos_date(year: int, month: int, day: int) -> int:
+        """Encode year(>=1980)/month/day into 16-bit DOS date."""
+        return (((year - 1980) & 0x7F) << 9) | ((month & 0x0F) << 5) | (day & 0x1F)
+
+    @staticmethod
+    def decode_dos_datetime(date_val: int, time_val: int, tenth: int = 0) -> tuple[int, int, int, int, int, int, int]:
+        """Decode DOS date/time + create_time_tenth into (Y, M, D, h, m, s, ms)."""
+        year = 1980 + ((date_val >> 9) & 0x7F)
+        month = (date_val >> 5) & 0x0F
+        day = date_val & 0x1F
+        hour = (time_val >> 11) & 0x1F
+        minute = (time_val >> 5) & 0x3F
+        base_sec = (time_val & 0x1F) * 2
+        extra_sec = tenth // 100
+        ms = (tenth % 100) * 10
+        return (year, month, day, hour, minute, base_sec + extra_sec, ms)
+
+    @staticmethod
+    def make_raw_sfn(
+        name11: bytes,
+        attr: int,
+        first_cluster: int,
+        file_size: int,
+        cdate: int = 0,
+        ctime: int = 0,
+        ctenth: int = 0,
+    ) -> bytes:
+        """Construct a 32-byte little-endian FAT DirectoryEntry."""
+        if len(name11) != 11:
+            raise ValueError(f"SFN must be exactly 11 bytes, got {len(name11)}")
+        high = (first_cluster >> 16) & 0xFFFF
+        low = first_cluster & 0xFFFF
+        return struct.pack(
+            FatDirEntryParser.DIRENT_STRUCT_FMT,
+            name11,
+            attr & 0xFF,
+            0,
+            ctenth & 0xFF,
+            ctime & 0xFFFF,
+            cdate & 0xFFFF,
+            cdate & 0xFFFF,
+            high,
+            ctime & 0xFFFF,
+            cdate & 0xFFFF,
+            low,
+            file_size & 0xFFFFFFFF,
+        )
+
+    @staticmethod
+    def parse_entry(raw: bytes) -> dict[str, object]:
+        """Unpack a 32-byte FAT DirectoryEntry."""
+        if len(raw) != 32:
+            raise ValueError(f"DirectoryEntry must be 32 bytes, got {len(raw)}")
+        vals = struct.unpack(FatDirEntryParser.DIRENT_STRUCT_FMT, raw)
+        first_cluster = vals[10] | (vals[7] << 16)
+        return {
+            "name_raw": vals[0],
+            "attr": vals[1],
+            "ntres": vals[2],
+            "create_time_tenth": vals[3],
+            "create_time": vals[4],
+            "create_date": vals[5],
+            "last_access_date": vals[6],
+            "first_cluster_high": vals[7],
+            "write_time": vals[8],
+            "write_date": vals[9],
+            "first_cluster_low": vals[10],
+            "first_cluster": first_cluster,
+            "first_cluster_28bit": first_cluster & 0x0FFFFFFF,
+            "file_size": vals[11],
+        }
+
+    @staticmethod
+    def read_name(raw: bytes, decode_0x05: bool = False) -> tuple[str, str]:
+        """Mirror of MikanOS fat::ReadName(entry, base, ext)."""
+        base = bytearray(raw[0:8]).rstrip(b"\x20")
+        ext = bytearray(raw[8:11]).rstrip(b"\x20")
+        if decode_0x05 and base and base[0] == 0x05:
+            base[0] = 0xE5
+        return (base.decode("latin-1"), ext.decode("latin-1"))
+
+    @staticmethod
+    def format_name(base: str, ext: str) -> str:
+        """Format 8.3 base/ext pair matching MikanOS terminal.cpp ls."""
+        return f"{base}.{ext}" if ext else base
+
+    @staticmethod
+    def lfn_checksum(sfn11: bytes) -> int:
+        """Compute FAT32 VFAT rolling right-rotate checksum of an 11-byte SFN."""
+        if len(sfn11) != 11:
+            raise ValueError("SFN must be 11 bytes")
+        s = 0
+        for b in sfn11:
+            s = (((s & 1) and 0x80 or 0) + (s >> 1) + b) & 0xFF
+        return s
+
+    @staticmethod
+    def make_raw_lfn(ord_byte: int, text13: str, checksum: int) -> bytes:
+        """Build one 32-byte VFAT Long File Name overlay entry."""
+        buf = bytearray([0xFF] * 32)
+        buf[0x00] = ord_byte & 0xFF
+        buf[0x0B] = FatDirEntryParser.ATTR_LONG_NAME
+        buf[0x0C] = 0x00
+        buf[0x0D] = checksum & 0xFF
+        buf[0x1A] = 0x00
+        buf[0x1B] = 0x00
+
+        def put_slot(byte_off: int, idx: int) -> None:
+            if idx < len(text13):
+                ch = ord(text13[idx])
+            elif idx == len(text13):
+                ch = 0x0000
+            else:
+                ch = 0xFFFF
+            struct.pack_into("<H", buf, byte_off, ch)
+
+        for i in range(5):
+            put_slot(0x01 + i * 2, i)
+        for i in range(6):
+            put_slot(0x0E + i * 2, 5 + i)
+        for i in range(2):
+            put_slot(0x1C + i * 2, 11 + i)
+        return bytes(buf)
+
+    @staticmethod
+    def decode_lfn_text(raw: bytes) -> str:
+        """Decode UTF-16LE characters from one 32-byte LFN entry."""
+        units = (
+            list(struct.unpack_from("<5H", raw, 0x01))
+            + list(struct.unpack_from("<6H", raw, 0x0E))
+            + list(struct.unpack_from("<2H", raw, 0x1C))
+        )
+        chars: list[str] = []
+        for u in units:
+            if u in (0x0000, 0xFFFF):
+                break
+            chars.append(chr(u))
+        return "".join(chars)
+
+    @staticmethod
+    def build_mikanos_demo_root_dir() -> list[bytes]:
+        """Build a representative Cluster #2 root directory matching MikanOS FAT32."""
+        cdate = FatDirEntryParser.encode_dos_date(2026, 12, 31)
+        ctime = FatDirEntryParser.encode_dos_time(14, 25, 44)
+        ctenth = 150
+        chk = FatDirEntryParser.lfn_checksum(b"HELLOW~1TXT")
+
+        deleted = bytearray(
+            FatDirEntryParser.make_raw_sfn(b"OLD     TXT", 0x20, 12, 128, cdate, ctime)
+        )
+        deleted[0] = 0xE5
+
+        return [
+            FatDirEntryParser.make_raw_sfn(b"MIKAN OS   ", 0x08, 0, 0),
+            FatDirEntryParser.make_raw_sfn(b"EFI        ", 0x10, 3, 0, cdate, ctime),
+            FatDirEntryParser.make_raw_sfn(b"KERNEL  ELF", 0x20, 5, 294_912, cdate, ctime, ctenth),
+            bytes(deleted),
+            FatDirEntryParser.make_raw_lfn(0x42, "g.txt", chk),
+            FatDirEntryParser.make_raw_lfn(0x01, "HelloWorldLon", chk),
+            FatDirEntryParser.make_raw_sfn(b"HELLOW~1TXT", 0x20, 15, 2048, cdate, ctime),
+            FatDirEntryParser.make_raw_sfn(b"README  TXT", 0x01, 18, 512, cdate, ctime),
+            b"\x00" * 32,
+            FatDirEntryParser.make_raw_sfn(b"GHOST   BIN", 0x20, 99, 999),
+        ]
+
+    @staticmethod
+    def simulate_ls(entries: list[bytes]) -> dict[str, object]:
+        """Simulate MikanOS osbook_day17b terminal.cpp ls loop."""
+        printed_day17b: list[str] = []
+        printed_skip_vol: list[str] = []
+        trace: list[dict[str, object]] = []
+        skipped_deleted = 0
+        skipped_lfn = 0
+        skipped_volume = 0
+        stopped_index = -1
+
+        for idx, raw in enumerate(entries):
+            e = FatDirEntryParser.parse_entry(raw)
+            lead = raw[0]
+            attr = int(e["attr"])
+            base, ext = FatDirEntryParser.read_name(raw)
+            disp = FatDirEntryParser.format_name(base, ext)
+
+            if lead == 0x00:
+                stopped_index = idx
+                trace.append({"idx": idx, "lead": f"0x{lead:02X}", "attr": f"0x{attr:02X}", "name": "(EOD)", "cluster": 0, "size": 0, "action": "BREAK"})
+                break
+            if lead == 0xE5:
+                skipped_deleted += 1
+                trace.append({"idx": idx, "lead": f"0x{lead:02X}", "attr": f"0x{attr:02X}", "name": "(deleted)", "cluster": int(e["first_cluster"]), "size": int(e["file_size"]), "action": "SKIP (0xE5)"})
+                continue
+            if attr == FatDirEntryParser.ATTR_LONG_NAME:
+                skipped_lfn += 1
+                frag = FatDirEntryParser.decode_lfn_text(raw)
+                trace.append({"idx": idx, "lead": f"0x{lead:02X}", "attr": "0x0F", "name": f'LFN "{frag}"', "cluster": 0, "size": 0, "action": "SKIP (LFN)"})
+                continue
+
+            printed_day17b.append(disp)
+            is_vol = bool(attr & FatDirEntryParser.ATTR_VOLUME_ID)
+            if is_vol:
+                skipped_volume += 1
+                act = "PRINT (VOL!)"
+            else:
+                printed_skip_vol.append(disp)
+                act = "PRINT"
+            trace.append({
+                "idx": idx,
+                "lead": f"0x{lead:02X}",
+                "attr": f"0x{attr:02X}",
+                "name": disp,
+                "cluster": int(e["first_cluster"]),
+                "size": int(e["file_size"]),
+                "action": act,
+            })
+
+        return {
+            "printed_day17b": printed_day17b,
+            "printed_skip_vol": printed_skip_vol,
+            "skipped_deleted": skipped_deleted,
+            "skipped_lfn": skipped_lfn,
+            "skipped_volume": skipped_volume,
+            "stopped_index": stopped_index,
+            "trace": trace,
+        }
+
+
+def generate_ch17_07_directory_entry_32b_and_attr_bits(output_path: Path) -> Path:
+    """Fig 17.7: 32-byte DirectoryEntry layout, Attribute flags, and BPB alignment contrast."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.22, 0.94], wspace=0.14)
+
+    # ---- Panel A: Exact 32-byte DirectoryEntry table ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. MikanOS fat::DirectoryEntry (32 B, packed) 全12フィールド配置",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    group_colors = {
+        "sfn": "#E3F2FD",
+        "attr": "#FFF8E1",
+        "time": "#F3E5F5",
+        "cluster": "#E8F5E9",
+        "size": "#FFEBEE",
+    }
+    rows = []
+    row_colors = []
+    for f in FatDirEntryCatalog.FIELDS:
+        rows.append([
+            f"0x{f['offset']:02X} ({f['offset']:2d})",
+            f"{f['size']} B",
+            str(f["name"]),
+            str(f["type"]),
+            str(f["demo"]),
+            str(f["desc"]),
+        ])
+        row_colors.append(group_colors[str(f["group"])])
+
+    tbl = ax_a.table(
+        cellText=rows,
+        colLabels=["Offset", "Size", "フィールド名", "型", "例 (KERNEL.ELF)", "役割"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.13, 0.08, 0.24, 0.18, 0.16, 0.21],
+        bbox=[0.0, 0.25, 1.0, 0.70],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.3)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        else:
+            cell.set_facecolor(row_colors[r - 1])
+            if c == 2:
+                cell.set_text_props(fontweight="bold", color="#0D47A1")
+        cell.set_edgecolor("#B0BEC5")
+
+    # 32-byte visual stripe bar under the table
+    ax_a.text(0.0, 0.195, "32 バイト連続メモリ配置 (1 セクタ 512 B = 16 エントリ / 1 クラスタ 1,024 B = 32 エントリ)",
+              fontsize=8.2, fontweight="bold", color="#263238", transform=ax_a.transAxes)
+    segments = [
+        (0, 11, "#90CAF9", "name[11]\n0x00..0x0A"),
+        (11, 1, "#FFE082", "A"),
+        (12, 1, "#FFF59D", "N"),
+        (13, 1, "#CE93D8", "t"),
+        (14, 2, "#E1BEE7", "ct"),
+        (16, 2, "#E1BEE7", "cd"),
+        (18, 2, "#E1BEE7", "ad"),
+        (20, 2, "#A5D6A7", "CH"),
+        (22, 2, "#E1BEE7", "wt"),
+        (24, 2, "#E1BEE7", "wd"),
+        (26, 2, "#A5D6A7", "CL"),
+        (28, 4, "#EF9A9A", "file_size\n0x1C..0x1F"),
+    ]
+    bar_y, bar_h = 0.06, 0.105
+    for off, sz, col, lbl in segments:
+        x0 = off / 32.0
+        w = sz / 32.0
+        rect = patches.Rectangle((x0, bar_y), w, bar_h, transform=ax_a.transAxes,
+                                 facecolor=col, edgecolor="#37474F", linewidth=0.9)
+        ax_a.add_patch(rect)
+        ax_a.text(x0 + w / 2, bar_y + bar_h / 2, lbl, transform=ax_a.transAxes,
+                  ha="center", va="center", fontsize=6.2 if sz <= 2 else 7.0,
+                  fontweight="bold", color="#1A237E")
+    ax_a.text(0.0, 0.025, "0x00", fontsize=7.0, color="#455A64", transform=ax_a.transAxes)
+    ax_a.text(11 / 32, 0.025, "0x0B", fontsize=7.0, color="#455A64", ha="center", transform=ax_a.transAxes)
+    ax_a.text(20 / 32, 0.025, "0x14", fontsize=7.0, color="#2E7D32", ha="center", transform=ax_a.transAxes)
+    ax_a.text(26 / 32, 0.025, "0x1A", fontsize=7.0, color="#2E7D32", ha="center", transform=ax_a.transAxes)
+    ax_a.text(1.0, 0.025, "0x20", fontsize=7.0, color="#455A64", ha="right", transform=ax_a.transAxes)
+
+    # ---- Panel B: Attribute 8-bit map + packed contrast ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title(
+        "B. attr (0x0B) 8ビット構成 & packed 対比 (vs 17.2 BPB)",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    # Bit boxes (Bit 7 down to Bit 0)
+    bit_colors = ["#ECEFF1", "#ECEFF1", "#FFCCBC", "#C8E6C9", "#FFF9C4", "#BBDEFB", "#BBDEFB", "#BBDEFB"]
+    bx0, bw, by, bh = 0.02, 0.12, 0.72, 0.16
+    for i, bit in enumerate(range(7, -1, -1)):
+        info = FatDirEntryCatalog.ATTR_BITS[bit]
+        x = bx0 + i * bw
+        rect = patches.Rectangle((x, by), bw - 0.008, bh, transform=ax_b.transAxes,
+                                 facecolor=bit_colors[i], edgecolor="#37474F", linewidth=1.1)
+        ax_b.add_patch(rect)
+        ax_b.text(x + (bw - 0.008) / 2, by + bh * 0.76, f"Bit {bit}",
+                  ha="center", va="center", fontsize=7.0, color="#455A64", transform=ax_b.transAxes)
+        ax_b.text(x + (bw - 0.008) / 2, by + bh * 0.44, str(info["short"]),
+                  ha="center", va="center", fontsize=8.4, fontweight="bold", color="#1A237E", transform=ax_b.transAxes)
+        ax_b.text(x + (bw - 0.008) / 2, by + bh * 0.16, f"0x{info['mask']:02X}",
+                  ha="center", va="center", fontsize=6.6, color="#37474F", transform=ax_b.transAxes)
+
+    # Bracket highlighting kLongName = 0x0F (Bits 3..0)
+    lx0 = bx0 + 4 * bw
+    lw = 4 * bw - 0.008
+    ax_b.plot([lx0, lx0, lx0 + lw, lx0 + lw], [by - 0.015, by - 0.04, by - 0.04, by - 0.015],
+              color="#C62828", linewidth=1.8, transform=ax_b.transAxes)
+    ax_b.text(lx0 + lw / 2, by - 0.075, "kLongName = 0x0F = RO | HID | SYS | VOL",
+              ha="center", va="center", fontsize=7.8, fontweight="bold", color="#C62828", transform=ax_b.transAxes)
+
+    # Attribute summary mini-table
+    attr_rows = [[f"Bit {b['bit']}", f"0x{b['mask']:02X}", str(b["cpp"]), str(b["desc"])] for b in FatDirEntryCatalog.ATTR_BITS[:6]]
+    attr_rows.append(["Bits 0-3", "0x0F", "kLongName", "LFN エントリ識別子"])
+    tbl_at = ax_b.table(
+        cellText=attr_rows,
+        colLabels=["Bit", "Mask", "MikanOS enum", "意味"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.16, 0.14, 0.30, 0.40],
+        bbox=[0.02, 0.31, 0.96, 0.31],
+    )
+    tbl_at.auto_set_font_size(False)
+    tbl_at.set_fontsize(7.2)
+    for (r, c), cell in tbl_at.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#283593")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 7:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    # Contrast box: DirectoryEntry vs BPB (17.2)
+    box = patches.FancyBboxPatch(
+        (0.02, 0.03), 0.96, 0.24, boxstyle="round,pad=0.015",
+        transform=ax_b.transAxes, facecolor="#F1F8E9", edgecolor="#33691E", linewidth=1.3,
+        zorder=0,
+    )
+    ax_b.add_patch(box)
+    ax_b.text(0.045, 0.228, "packed vs unpacked: 17.2 BPB との決定的な違い",
+              fontsize=8.6, fontweight="bold", color="#1B5E20", transform=ax_b.transAxes, zorder=2)
+    cmp_rows = [
+        ["fat::BPB (17.2)", "90 B (align=1)", "96 B (align=4)", "+6 B 崩壊 (offset ずれ)"],
+        ["fat::DirectoryEntry", "32 B (align=1)", "32 B (align=4)", "0 B (全メンバ自然整列済)"],
+    ]
+    tbl_c = ax_b.table(
+        cellText=cmp_rows,
+        colLabels=["構造体", "packed", "unpacked", "内部パディング"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.26, 0.21, 0.21, 0.32],
+        bbox=[0.04, 0.085, 0.92, 0.12],
+        zorder=3,
+    )
+    tbl_c.auto_set_font_size(False)
+    tbl_c.set_fontsize(6.9)
+    for (r, c), cell in tbl_c.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#33691E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 1:
+            cell.set_facecolor("#FFF3E0")
+        else:
+            cell.set_facecolor("#E8F5E9")
+        cell.set_edgecolor("#A5D6A7")
+        cell.set_zorder(3)
+    ax_b.text(0.045, 0.048, "※ ただし非整列バッファから直接キャストすると alignof=4 違反(UB)のため packed を維持!",
+              fontsize=6.9, color="#BF360C", fontweight="bold", transform=ax_b.transAxes, zorder=2)
+
+    fig.suptitle(
+        "図 17.7: FAT32 DirectoryEntry (32 バイト) レイアウト・属性ビット・BPB との整列対比",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_08_sfn_readname_lfn_and_datetime_bits(output_path: Path) -> Path:
+    """Fig 17.8: 8.3 SFN ReadName/special bytes, VFAT LFN overlay, and DOS Date/Time bitfields."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.8), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.08, 0.92], width_ratios=[1.0, 1.05], hspace=0.30, wspace=0.14)
+
+    # ---- Panel A: 8.3 SFN & ReadName() + special name[0] bytes ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. 8.3 短名 (SFN) と ReadName() / 先頭特殊バイト", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    # 11-byte cell diagram for "KERNEL  ELF"
+    sfn = list("KERNEL  ELF")
+    for i, ch in enumerate(sfn):
+        x = 0.04 + i * 0.083
+        col = "#BBDEFB" if i < 8 else "#C8E6C9"
+        if ch == " ":
+            col = "#EEEEEE"
+        rect = patches.Rectangle((x, 0.72), 0.078, 0.16, transform=ax_a.transAxes,
+                                 facecolor=col, edgecolor="#37474F", linewidth=1.0)
+        ax_a.add_patch(rect)
+        disp = "SP" if ch == " " else ch
+        ax_a.text(x + 0.039, 0.815, disp, ha="center", va="center", fontsize=8.4,
+                  fontweight="bold", color="#1A237E" if ch != " " else "#757575", transform=ax_a.transAxes)
+        ax_a.text(x + 0.039, 0.75, f"[{i}]", ha="center", va="center", fontsize=6.4, color="#546E7A", transform=ax_a.transAxes)
+    ax_a.text(0.04 + 4 * 0.083, 0.915, "base (8 B, 右側 0x20 削除)", ha="center", fontsize=7.6, color="#0D47A1", fontweight="bold", transform=ax_a.transAxes)
+    ax_a.text(0.04 + 9.5 * 0.083, 0.915, "ext (3 B)", ha="center", fontsize=7.6, color="#2E7D32", fontweight="bold", transform=ax_a.transAxes)
+    ax_a.text(0.50, 0.655, "ReadName() -> base=\"KERNEL\" (9 B+), ext=\"ELF\" (4 B+)  →  \"KERNEL.ELF\"",
+              ha="center", fontsize=7.8, fontweight="bold", color="#263238", transform=ax_a.transAxes)
+
+    sp_rows = [
+        ["0x00", "空き & 終端センチネル", "break (以降も未使用)"],
+        ["0xE5", "削除済エントリ", "continue (uint8_t 必須!)"],
+        ["0x05", "先頭文字 0xE5 の代替", "JIS/SJIS 互換 (要復号)"],
+        ["0x20", "空白パディング文字", "末尾から '\\0' に置換"],
+    ]
+    tbl_sp = ax_a.table(
+        cellText=sp_rows,
+        colLabels=["バイト値", "意味", "ls / ReadName 動作"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.16, 0.40, 0.44],
+        bbox=[0.02, 0.25, 0.96, 0.35],
+    )
+    tbl_sp.auto_set_font_size(False)
+    tbl_sp.set_fontsize(7.3)
+    for (r, c), cell in tbl_sp.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 2:
+            cell.set_facecolor("#FFEBEE")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    # Truth table for attr == kLongName vs attr & kLongName
+    d3_rows = [
+        ["kReadOnly (0x01)", "false (正常)", "true (誤スキップ ×)"],
+        ["kDirectory (0x10)", "false (正常)", "false"],
+        ["kLongName (0x0F)", "true (スキップ)", "true"],
+    ]
+    tbl_d3 = ax_a.table(
+        cellText=d3_rows,
+        colLabels=["entry.attr", "attr == 0x0F (正)", "attr & 0x0F (誤 D3)"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.36, 0.30, 0.34],
+        bbox=[0.02, 0.02, 0.96, 0.20],
+    )
+    tbl_d3.auto_set_font_size(False)
+    tbl_d3.set_fontsize(6.9)
+    for (r, c), cell in tbl_d3.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#B71C1C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 1 and c == 2:
+            cell.set_facecolor("#FFCDD2")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    # ---- Panel B: VFAT LFN 32-byte overlay & reverse order ----
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. VFAT LFN 32B オーバーレイ (13 UTF-16LE 文字/枠) と逆順配置", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    lfn_segs = [
+        (0, 1, "#FFE082", "Ord"),
+        (1, 10, "#BBDEFB", "Name1[5]\n(10 B)"),
+        (11, 1, "#FFCDD2", "0F"),
+        (12, 1, "#ECEFF1", "00"),
+        (13, 1, "#CE93D8", "Chk"),
+        (14, 12, "#C8E6C9", "Name2[6]\n(12 B)"),
+        (26, 2, "#FFAB91", "CL=0"),
+        (28, 4, "#B2EBF2", "Name3[2]"),
+    ]
+    for off, sz, col, lbl in lfn_segs:
+        x0 = 0.02 + (off / 32.0) * 0.96
+        w = (sz / 32.0) * 0.96
+        rect = patches.Rectangle((x0, 0.72), w, 0.16, transform=ax_b.transAxes,
+                                 facecolor=col, edgecolor="#37474F", linewidth=0.9)
+        ax_b.add_patch(rect)
+        ax_b.text(x0 + w / 2, 0.80, lbl, ha="center", va="center",
+                  fontsize=6.0 if sz <= 2 else 7.2, fontweight="bold", color="#1A237E", transform=ax_b.transAxes)
+    ax_b.text(0.50, 0.655, "LDIR_Attr=0x0F / LDIR_FstClusLO=0x0000 で旧 DOS と後方互換を維持",
+              ha="center", fontsize=7.6, color="#37474F", transform=ax_b.transAxes)
+
+    chk = FatDirEntryParser.lfn_checksum(b"HELLOW~1TXT")
+    ord_rows = [
+        ["Slot #4", "0x42 (LAST|2)", f"0x{chk:02X}", "\"g.txt\" + NUL + 0xFFFF...", "逆順で先頭配置"],
+        ["Slot #5", "0x01 (Seq 1)", f"0x{chk:02X}", "\"HelloWorldLon\"", "SFN の直前に配置"],
+        ["Slot #6", "SFN (0x20)", "—", "\"HELLOW~1.TXT\" (Cluster 15)", "本体エントリ"],
+    ]
+    tbl_ord = ax_b.table(
+        cellText=ord_rows,
+        colLabels=["位置", "Ord / 属性", "Chk", "格納文字列", "備考"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.13, 0.21, 0.11, 0.34, 0.21],
+        bbox=[0.02, 0.26, 0.96, 0.34],
+    )
+    tbl_ord.auto_set_font_size(False)
+    tbl_ord.set_fontsize(7.0)
+    for (r, c), cell in tbl_ord.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#283593")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r == 3:
+            cell.set_facecolor("#E8F5E9")
+        else:
+            cell.set_facecolor("#FFFDE7")
+        cell.set_edgecolor("#CFD8DC")
+
+    box_chk = patches.FancyBboxPatch(
+        (0.02, 0.03), 0.96, 0.18, boxstyle="round,pad=0.015",
+        transform=ax_b.transAxes, facecolor="#F3E5F5", edgecolor="#6A1B9A", linewidth=1.1,
+    )
+    ax_b.add_patch(box_chk)
+    ax_b.text(0.04, 0.155, "LFN チェックサム式 (11B SFN への 1bit 右ローテート加算):",
+              fontsize=7.6, fontweight="bold", color="#4A148C", transform=ax_b.transAxes)
+    ax_b.text(0.04, 0.095, "sum = (((sum & 1) ? 0x80 : 0) + (sum >> 1) + name[i]) & 0xFF",
+              fontsize=7.6, fontfamily="monospace", color="#263238", transform=ax_b.transAxes)
+    ax_b.text(0.04, 0.048, f"例: \"HELLOW~1TXT\" → checksum = 0x{chk:02X} (Slot #4/#5 と一致で紐付け確定)",
+              fontsize=7.3, color="#4A148C", fontweight="bold", transform=ax_b.transAxes)
+
+    # ---- Panel C (full bottom row): DOS 16-bit Date & Time bitfields ----
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title(
+        "C. DOS 16ビット日時ビットフィールド分解 (例: 2026-12-31 14:25:45.500)",
+        fontsize=10.6, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    cdate = FatDirEntryParser.encode_dos_date(2026, 12, 31)
+    ctime = FatDirEntryParser.encode_dos_time(14, 25, 44)
+
+    def draw_bitfield(y_top: float, title: str, fields: list[tuple[int, int, str, str, str]], value: int) -> None:
+        ax_c.text(0.015, y_top + 0.155, f"{title} = 0x{value:04X} (0b{value:016b})",
+                  fontsize=8.6, fontweight="bold", color="#0D47A1", transform=ax_c.transAxes)
+        x_start, total_w = 0.015, 0.68
+        bw = total_w / 16.0
+        for hi, lo, col, label, val_str in fields:
+            span = hi - lo + 1
+            x0 = x_start + (15 - hi) * bw
+            w = span * bw
+            rect = patches.Rectangle((x0, y_top), w, 0.13, transform=ax_c.transAxes,
+                                     facecolor=col, edgecolor="#37474F", linewidth=1.1)
+            ax_c.add_patch(rect)
+            ax_c.text(x0 + w / 2, y_top + 0.088, f"bits [{hi}:{lo}] ({span}b)  {label}",
+                      ha="center", va="center", fontsize=7.6, fontweight="bold", color="#1A237E", transform=ax_c.transAxes)
+            bits_val = (value >> lo) & ((1 << span) - 1)
+            ax_c.text(x0 + w / 2, y_top + 0.036, f"{bits_val:0{span}b}  ({val_str})",
+                      ha="center", va="center", fontsize=7.3, color="#263238", transform=ax_c.transAxes)
+
+    draw_bitfield(
+        0.58,
+        "create_date / write_date / last_access_date",
+        [
+            (15, 9, "#BBDEFB", "Year-1980", "46 → 2026"),
+            (8, 5, "#C8E6C9", "Month", "12"),
+            (4, 0, "#FFE082", "Day", "31"),
+        ],
+        cdate,
+    )
+    draw_bitfield(
+        0.22,
+        "create_time / write_time",
+        [
+            (15, 11, "#CE93D8", "Hour", "14"),
+            (10, 5, "#B2EBF2", "Minute", "25"),
+            (4, 0, "#FFCCBC", "Sec/2", "22 → 44s"),
+        ],
+        ctime,
+    )
+
+    # Right summary card for create_time_tenth
+    card = patches.FancyBboxPatch(
+        (0.72, 0.18), 0.265, 0.62, boxstyle="round,pad=0.015",
+        transform=ax_c.transAxes, facecolor="#FFF8E1", edgecolor="#F57F17", linewidth=1.3,
+    )
+    ax_c.add_patch(card)
+    card_lines = [
+        ("create_time_tenth (0x0D)", 0.72, 8.8, "bold", "#E65100"),
+        ("・単位: 10 ms (範囲 0..199)", 0.61, 7.6, "normal", "#263238"),
+        ("・2秒刻み create_time の端数を補完", 0.53, 7.6, "normal", "#263238"),
+        ("・例: tenth = 150 → +1.500 秒", 0.45, 7.6, "bold", "#0D47A1"),
+        ("・44 s + 1.500 s = 45.500 s", 0.37, 7.8, "bold", "#2E7D32"),
+        ("・年範囲: 1980〜2107 (7bit=0..127)", 0.27, 7.4, "normal", "#37474F"),
+    ]
+    for txt, yy, fs, fw, col in card_lines:
+        ax_c.text(0.735, yy, txt, fontsize=fs, fontweight=fw, color=col, transform=ax_c.transAxes)
+
+    ax_c.text(0.015, 0.06, "※ last_access_date には時刻フィールドが存在せず日付のみ。write_time/date は 2 秒粒度で記録される。",
+              fontsize=7.6, color="#455A64", transform=ax_c.transAxes)
+
+    fig.suptitle(
+        "図 17.8: 8.3 短名 (SFN)・VFAT LFN オーバーレイ・DOS 16ビット日時ビット構造",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_09_root_dir_cluster2_walk_and_pitfalls(output_path: Path) -> Path:
+    """Fig 17.9: Root Directory (Cluster #2) walk + address link + D1-D6 pitfalls matrix."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    entries = FatDirEntryParser.build_mikanos_demo_root_dir()
+    sim = FatDirEntryParser.simulate_ls(entries)
+
+    fig = plt.figure(figsize=(15.4, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.12, 0.88], hspace=0.28)
+
+    # ---- Panel A: Root Directory Cluster #2 trace table ----
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title(
+        "A. ルートディレクトリ (Cluster #2, オフセット 0x191000, 1クラスタ=32枠) 走査と day17b ls 判定",
+        fontsize=10.8, fontweight="bold", color="#1A237E", pad=8,
+    )
+
+    t_rows = []
+    t_colors = []
+    for row in sim["trace"]:
+        act = str(row["action"])
+        t_rows.append([
+            f"#{row['idx']} (+0x{int(row['idx']) * 32:03X})",
+            str(row["lead"]),
+            str(row["attr"]),
+            str(row["name"]),
+            str(row["cluster"]),
+            f"{int(row['size']):,} B" if int(row["size"]) else "0 B",
+            act,
+        ])
+        if act == "PRINT":
+            t_colors.append("#E8F5E9")
+        elif "VOL" in act:
+            t_colors.append("#FFF3E0")
+        elif "SKIP" in act:
+            t_colors.append("#ECEFF1")
+        else:
+            t_colors.append("#FFEBEE")
+
+    t_rows.append(["#9 (+0x120)", "0x47", "0x20", "GHOST.BIN (未到達)", "99", "999 B", "UNREACHED"])
+    t_colors.append("#F5F5F5")
+
+    tbl_t = ax_a.table(
+        cellText=t_rows,
+        colLabels=["Slot (Offset)", "name[0]", "attr", "ReadName / 内容", "FirstClus", "file_size", "day17b ls 判定"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.13, 0.08, 0.07, 0.25, 0.10, 0.13, 0.24],
+        bbox=[0.01, 0.04, 0.98, 0.92],
+    )
+    tbl_t.auto_set_font_size(False)
+    tbl_t.set_fontsize(7.3)
+    for (r, c), cell in tbl_t.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#1A237E")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        else:
+            cell.set_facecolor(t_colors[r - 1])
+            if c == 6:
+                cell.set_text_props(fontweight="bold")
+        cell.set_edgecolor("#B0BEC5")
+
+    # ---- Panel B: Bottom split (Address chain left + D1-D6 table right) ----
+    gs_b = gs[1, 0].subgridspec(1, 2, width_ratios=[0.85, 1.30], wspace=0.12)
+
+    ax_bl = fig.add_subplot(gs_b[0, 0])
+    ax_bl.axis("off")
+    ax_bl.set_title("B. 17.2 BPB → 17.3 DirectoryEntry → 18.1 実体参照", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    steps = [
+        (0.76, "#E3F2FD", "#0D47A1", "1. BPB (17.2): FirstDataSector = 3,208 (0x191000)"),
+        (0.55, "#E8F5E9", "#2E7D32", "2. Cluster #2 走査: Slot #2 \"KERNEL.ELF\" を発見"),
+        (0.34, "#FFF8E1", "#E65100", "3. FirstCluster() = (0x0000 << 16) | 0x0005 = 5"),
+        (0.13, "#F3E5F5", "#6A1B9A", "4. sec = 3,208 + (5 - 2)×2 = 3,214 → 0x191C00"),
+    ]
+    for yy, bg, fg, txt in steps:
+        box = patches.FancyBboxPatch(
+            (0.03, yy), 0.94, 0.145, boxstyle="round,pad=0.015",
+            transform=ax_bl.transAxes, facecolor=bg, edgecolor=fg, linewidth=1.3,
+        )
+        ax_bl.add_patch(box)
+        ax_bl.text(0.50, yy + 0.072, txt, ha="center", va="center",
+                   fontsize=7.6, fontweight="bold", color=fg, transform=ax_bl.transAxes)
+    for yy in (0.76, 0.55, 0.34):
+        ax_bl.annotate(
+            "", xy=(0.50, yy - 0.062), xytext=(0.50, yy - 0.002),
+            xycoords="axes fraction",
+            arrowprops=dict(arrowstyle="-|>", color="#37474F", lw=1.6),
+        )
+    ax_bl.text(0.50, 0.03, "次節 17.4/17.5 で GetClusterAddr() & ls、18.1 で FAT 連鎖追跡",
+               ha="center", fontsize=7.2, color="#455A64", transform=ax_bl.transAxes)
+
+    ax_br = fig.add_subplot(gs_b[0, 1])
+    ax_br.axis("off")
+    ax_br.set_title("C. ディレクトリエントリ解析の 6大落とし穴 (D1〜D6)", fontsize=10.2, fontweight="bold", color="#B71C1C", pad=6)
+
+    p_rows = []
+    for p in FatDirEntryCatalog.audit_pitfalls():
+        cause = p["cause"].replace("、", "\n") if len(p["cause"]) > 30 else p["cause"]
+        p_rows.append([p["id"], p["title"], cause, p["fix"]])
+    tbl_p = ax_br.table(
+        cellText=p_rows,
+        colLabels=["ID", "落とし穴", "発生原因", "安全な対策"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.06, 0.26, 0.39, 0.29],
+        bbox=[0.0, 0.04, 1.0, 0.90],
+    )
+    tbl_p.auto_set_font_size(False)
+    tbl_p.set_fontsize(6.5)
+    for (r, c), cell in tbl_p.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#B71C1C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.9: MikanOS ルートディレクトリ走査・アドレス連鎖・6大落とし穴 (D1〜D6)",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

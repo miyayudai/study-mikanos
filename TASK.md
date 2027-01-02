@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 17.2 BIOSパラメータブロック (`17/17.2_FAT_BIOS_Parameter_Block_BPB.ipynb`) (Issue #127)
+- **直前完了タスク**: 17.3 ディレクトリエントリ (`17/17.3_FAT_Directory_Entry_Structure.ipynb`) (Issue #128)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -37,7 +37,7 @@
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | タスクのスリープとウェイクアップ、ランキュー、マルチレベル優先度スケジューラ、`HLT`アイドル | あり | 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
-| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 進行中 (2/6) |
+| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 進行中 (3/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **126 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **127 / 228 ユニット完了** |
 
 ---
 
@@ -343,8 +343,8 @@
   - `ExitBootServices()` 後のファイルシステム必要性、5層抽象化スタック、セクタ/クラスタ/LBA/スラック領域数理（$C=S_c B_s$, 平均 $C/2$, `100 B × 1,000` @32 KiB = `32.77 MB` / 効率 `0.305%`）、`cluster >= 2` 起点の変換式と64bit乗算溢れ防止、FAT12/16/32 比較（`fatgen103` `CountOfClusters` `4085`/`65525`、FAT12 パック12bit往復、FAT32 実効28bit `& 0x0FFFFFFF`、EOC `>= 0x0FFFFFF8`、循環検知、ルートディレクトリ配置）、6大落とし穴 `F1`〜`F6`、`src/ch17/os_chapter17_fat_intro.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch17` 1/1 パス）、300 DPI 図版3枚（`fig17_1`〜`fig17_3` 視覚検収済・フォント警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch17_fat_intro.py` (5/5)
 - [x] **17.2 BIOSパラメータブロック** (`17/17.2_FAT_BIOS_Parameter_Block_BPB.ipynb`) (Issue #127)
   - ブートセクタ（VBR 512 B）内 90 B `fat::BPB` 全27フィールド完全解析、`__attribute__((packed))` 欠落時の 6 B パディング崩壊（`90 B → 96 B`, `bytes_per_sector 11→12`, `fat_size_32 36→40`）と非整列フィールド 4箇所（`0x0B, 0x11, 0x13, 0x43`）の `std::memcpy`/`ReadLe16`/`ReadLe32` 回避、実機 `mkfs.fat -n 'MIKAN OS' -s 2 -f 2 -R 32 -F 32 -i 2323edb3` 復号とリトルエンディアン検証、FAT12/16 vs FAT32 `0x24` 以降 EBPB 分岐・`ext_flags`/`FSInfo`/`backup_boot_sector`・`0x55 0xAA`/`0x29`/`root_cluster>=2` 検証、`fatgen103` 領域オフセット導出（`FAT1=32/0x4000`, `FAT2=1,620/0xCA800`, `FirstDataSector=3,208/0x191000`, `CountOfClusters=203,196`, `fat_size_32=1,588` 検算）、`-s 2` vs `-s 8` 比較（平衡 `51.1k` / 固定 `fat_size_32` `50,799`）、FAT16 固定ルートディレクトリ（`32` sec）と 64 bit オフセット（`6,555,176,960 B`）、6大落とし穴 `B1`〜`B6`、`src/ch17/os_chapter17_fat_bpb.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch17` 2/2 パス）、300 DPI 図版3枚（`fig17_4`〜`fig17_6` 視覚検収済・フォント警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch17_fat_bpb.py` (5/5)
-- [ ] **17.3 ディレクトリエントリ** (`17/17.3_FAT_Directory_Entry_Structure.ipynb`)
-  - 32バイト `DirectoryEntry`（8.3形式ファイル名、属性 `Attr`、開始クラスタ番号、ファイルサイズ）のビット構造
+- [x] **17.3 ディレクトリエントリ** (`17/17.3_FAT_Directory_Entry_Structure.ipynb`) (Issue #128)
+  - 32 B `fat::DirectoryEntry`（全12フィールド）と `enum class Attribute : uint8_t` 完全解析、17.2 `BPB` との整列対比（`packed`/`unpacked` ともに `32 B` だが `alignof 1→4`）、`kLongName=0x0F`（`RO|HID|SYS|VOL`）と VFAT LFN 32 B オーバーレイ（13 UTF-16LE 文字/枠・逆順格納・右ローテートチェックサム `HELLOW~1TXT → 0x1B`）、8.3 SFN `ReadName()` と特殊先頭バイト（`0x00` 終端 `break` / `0xE5` 削除 `continue`・`signed char` 罠 / `0x05→0xE5` 復号 / `0x20` 空白除去）、`FirstCluster()` 分割復元（`static_cast<uint32_t>(high) << 16` で UB 回避）、DOS 16 bit 日時 + `create_time_tenth`（`2026-12-31 14:25:45.500`）、クラスタ `#2`（32枠/クラスタ）走査と `day17b ls` 再現（`KERNEL.ELF` → `cluster=5` / `0x191C00`）、6大落とし穴 `D1`〜`D6`、`src/ch17/os_chapter17_fat_dirent.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch17` 3/3 パス）、300 DPI 図版3枚（`fig17_7`〜`fig17_9` 視覚検収済・フォント警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch17_fat_dirent.py` (5/5) & Ch17 15/15 & 全体 `955/955` パス
 - [ ] **17.4 ボリュームを読み出す (`osbook_day17a`) (含 コラム17.1)** (`17/17.4_Loading_FAT_Volume_into_Memory.ipynb`)
   - ブートローダによるディスクイメージ読み込みとカーネルへの引き渡し
 - [ ] **17.5 lsコマンド (`osbook_day17b`)** (`17/17.5_Implementing_ls_Command.ipynb`)

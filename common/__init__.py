@@ -880,6 +880,11 @@ from common.os_sim import (
     generate_ch17_04_bpb_memory_map_and_packed_diff,
     generate_ch17_05_mikanos_boot_sector_hex_anatomy,
     generate_ch17_06_fat32_region_offsets_and_cluster_calc,
+    FatDirEntryCatalog,
+    FatDirEntryParser,
+    generate_ch17_07_directory_entry_32b_and_attr_bits,
+    generate_ch17_08_sfn_readname_lfn_and_datetime_bits,
+    generate_ch17_09_root_dir_cluster2_walk_and_pitfalls,
 )
 
 __all__ = [
@@ -1762,4 +1767,9 @@ __all__ = [
     "generate_ch17_04_bpb_memory_map_and_packed_diff",
     "generate_ch17_05_mikanos_boot_sector_hex_anatomy",
     "generate_ch17_06_fat32_region_offsets_and_cluster_calc",
+    "FatDirEntryCatalog",
+    "FatDirEntryParser",
+    "generate_ch17_07_directory_entry_32b_and_attr_bits",
+    "generate_ch17_08_sfn_readname_lfn_and_datetime_bits",
+    "generate_ch17_09_root_dir_cluster2_walk_and_pitfalls",
 ]

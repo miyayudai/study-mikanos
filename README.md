@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-950%20passed%20(ch17%2010%2F10)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-55.3%25%20(126%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-955%20passed%20(ch17%2015%2F15)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-55.7%25%20(127%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -104,7 +104,7 @@ cmake --build build
 | **第14章** | マルチタスク(2) | 5 | `day14a`–`14d` | スリープ/起床、イベント待機、優先度スケジューラ、`TaskIdle` | [`14_Exercises.ipynb`](14/14_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal`、部分再描画高速化 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | `[x]` 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
-| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[-]` 進行中 (2/6) |
+| **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | `17_Exercises.ipynb` | `[-]` 進行中 (3/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[ ]` 未着手 (0/5) |
 | **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[ ]` 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
@@ -339,6 +339,7 @@ cmake --build build
 |---|---|:---:|
 | [`17.1_Introduction_to_File_Systems_and_FAT.ipynb`](17/17.1_Introduction_to_File_Systems_and_FAT.ipynb) | 17.1 ファイルとファイルシステム（`ExitBootServices()` 後の必要性・5層抽象化・セクタ/クラスタ/スラック領域数理 `100 B×1,000` @32 KiB=`32.77 MB`・`cluster>=2` 変換式・FAT12/16/32 `fatgen103` 比較・FAT12 12bitパック往復・FAT32 28bitマスク `& 0x0FFFFFFF`/EOC `>= 0x0FFFFFF8`/循環検知・6大落とし穴 `F1`〜`F6`・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.1_Introduction_to_File_Systems_and_FAT.ipynb) |
 | [`17.2_FAT_BIOS_Parameter_Block_BPB.ipynb`](17/17.2_FAT_BIOS_Parameter_Block_BPB.ipynb) | 17.2 BIOSパラメータブロック（90 B `fat::BPB` 全27フィールド完全解析・`__attribute__((packed))` 欠落 6 B パディング崩壊 `90→96 B`・非整列4箇所 `std::memcpy`/`ReadLe16`/`ReadLe32` 回避・実機 `mkfs.fat -s 2 -f 2 -R 32 -F 32` 復号と LE 検証・FAT12/16 vs FAT32 EBPB 分岐・`ext_flags`/`FSInfo`/署名検証・`fatgen103` 領域境界 `FAT1=0x4000`/`FAT2=0xCA800`/`FirstDataSector=3,208 (0x191000)`/`CountOfClusters=203,196`・`-s 2` vs `-s 8` 比較・FAT16 固定ルートディレクトリと 64 bit オフセット・6大落とし穴 `B1`〜`B6`・C++20/ASan/UBSan/CMake/`ctest` 2/2 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.2_FAT_BIOS_Parameter_Block_BPB.ipynb) |
+| [`17.3_FAT_Directory_Entry_Structure.ipynb`](17/17.3_FAT_Directory_Entry_Structure.ipynb) | 17.3 ディレクトリエントリ（32 B `fat::DirectoryEntry` 全12フィールド・`Attribute` 8bit & `kLongName=0x0F`・17.2 `BPB` 整列対比 `alignof 1→4`・8.3 SFN `ReadName()` & `0x00`/`0xE5`/`0x05`/`0x20`・VFAT LFN 32 B 逆順 & チェックサム `0x1B`・DOS 16 bit 日時 & `create_time_tenth`・`FirstCluster()` UB回避・クラスタ `#2` 走査と `day17b ls` 再現・6大落とし穴 `D1`〜`D6`・C++20/ASan/UBSan/CMake/`ctest` 3/3 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/17/17.3_FAT_Directory_Entry_Structure.ipynb) |
 
 
 
