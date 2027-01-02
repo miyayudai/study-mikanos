@@ -935,6 +935,11 @@ from common.os_sim import (
     generate_ch19_04_mmu_translation_and_isolation,
     generate_ch19_05_column19_1_address_layers_and_canonical,
     generate_ch19_06_tlb_eat_crosspage_and_audit_matrix,
+    Section19_3AppLoadingCatalog,
+    AppLoadingOverviewSimulator,
+    generate_ch19_07_day19a_diff_and_address_space,
+    generate_ch19_08_execute_file_e2e_pipeline,
+    generate_ch19_09_page_overhead_and_audit_matrix,
 )
 
 __all__ = [

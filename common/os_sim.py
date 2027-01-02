@@ -78991,3 +78991,699 @@ def generate_ch19_06_tlb_eat_crosspage_and_audit_matrix(output_path: str | Path)
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19.3: Overview of App Paging Execution (osbook_day19a)
+# ==============================================================================
+
+
+class Section19_3AppLoadingCatalog:
+    """Grounded diff catalog and audit metadata for osbook_day18d -> osbook_day19a."""
+
+    CONSTANTS: Dict[str, Any] = {
+        "kAppImageBase": 0xFFFF_8000_0000_0000,
+        "kBookExampleAddr": 0xFFFF_8000_FFFF_0000,
+        "kKernelIdentityEnd": 64 * 1024 * 1024 * 1024,  # 64 GiB
+        "kPageSize4K": 4096,
+        "kEntriesPerTable": 512,
+        "kLargeBssBytes": 3 * 1024 * 1024,  # apps/large: char table[3 * 1024 * 1024]
+        "kLargePages4K": 768,
+        "kEtNone": 0,
+        "kEtRel": 1,
+        "kEtExec": 2,
+        "kEtDyn": 3,
+        "kEtCore": 4,
+        "kPtLoad": 1,
+        "kErrorNoSuchTask": 22,
+        "kErrorInvalidFormat": 23,
+        "kErrorFrameTooSmall": 24,
+        "kErrorLastOfCode": 25,
+        "kTotalCommits": 11,
+        "kTotalFiles": 15,
+        "kTotalInsertions": 346,
+        "kTotalDeletions": 41,
+    }
+
+    COMMITS: List[Dict[str, str]] = [
+        {"hash": "6b78867", "date": "2019-10-30", "msg": "remove review tags"},
+        {"hash": "4c78f4c", "date": "2019-11-01", "msg": "make page table for application"},
+        {"hash": "4702a59", "date": "2019-11-05", "msg": "load ELF according to LOAD segments"},
+        {"hash": "d8ad9fd", "date": "2019-11-07", "msg": "refactor page table construction"},
+        {"hash": "f419146", "date": "2019-11-08", "msg": "add large footprint application"},
+        {"hash": "203151c", "date": "2020-11-16", "msg": "use -std=c++17 in apps"},
+        {"hash": "aecec2d", "date": "2019-11-08", "msg": "refactor address calculation"},
+        {"hash": "89b6e0c", "date": "2019-11-08", "msg": "refactor pagetable cleaner"},
+        {"hash": "a303187", "date": "2019-11-09", "msg": "fix a bug"},
+        {"hash": "d496eb8", "date": "2019-11-09", "msg": "remove offset parameter from LoadFile"},
+        {"hash": "c0513ac", "date": "2019-11-09", "msg": "add review tag (osbook_day19a)"},
+    ]
+
+    FILE_DIFF_SUMMARY: List[Dict[str, Any]] = [
+        {"path": "kernel/terminal.cpp", "add": 203, "del": 20},
+        {"path": "kernel/paging.hpp", "add": 67, "del": 0},
+        {"path": "kernel/fat.cpp", "add": 24, "del": 0},
+        {"path": "apps/Makefile.elfapp", "add": 16, "del": 0},
+        {"path": "kernel/fat.hpp", "add": 10, "del": 0},
+        {"path": "apps/large/large.cpp", "add": 7, "del": 0},
+        {"path": "kernel/elf.hpp", "add": 6, "del": 0},
+        {"path": "kernel/error.hpp", "add": 4, "del": 0},
+        {"path": "apps/large/.gitignore", "add": 2, "del": 0},
+        {"path": "apps/large/Makefile", "add": 2, "del": 0},
+        {"path": "kernel/memory_manager.cpp", "add": 2, "del": 1},
+        {"path": "apps/rpn/Makefile", "add": 1, "del": 17},
+        {"path": "kernel/memory_manager.hpp", "add": 1, "del": 0},
+        {"path": "kernel/terminal.hpp", "add": 1, "del": 1},
+        {"path": "apps/rpn/rpn.cpp", "add": 0, "del": 2},
+    ]
+
+    PIPELINE_STAGES: List[Dict[str, str]] = [
+        {
+            "step": "1",
+            "func": "Terminal::ExecuteLine()",
+            "role": "FAT検索と ExecuteFile() のエラー文字列表示",
+            "detail": "戻り値が Error に変更され失敗時は failed to exec file: <Name> を出力",
+        },
+        {
+            "step": "2",
+            "func": "fat::LoadFile()",
+            "role": "ELF/生バイナリを file_buf へ全読込",
+            "detail": "d496eb8 で offset 引数を撤去しクラスタチェーンを先頭からコピー",
+        },
+        {
+            "step": "3",
+            "func": "e_ident 判定",
+            "role": "ELF マジック検査と onlyhlt 後方互換",
+            "detail": "\\x7fELF でなければ生バイナリとして &file_buf[0] を直接呼び出し",
+        },
+        {
+            "step": "4",
+            "func": "MakeArgVector()",
+            "role": "コマンドライン引数を argv 配列へ変換",
+            "detail": "linebuf_ を in-place 分割し System V ABI の (argc, argv) を用意",
+        },
+        {
+            "step": "5",
+            "func": "LoadELF() / CopyLoadSegments()",
+            "role": "ET_EXEC & 後半空間検査＋4階層ページ確保・配置",
+            "detail": "PT_LOAD ごとに SetupPageMaps() → p_filesz コピー → .bss ゼロクリア",
+        },
+        {
+            "step": "6",
+            "func": "entry_addr(argc, argv)",
+            "role": "仮想アドレス上の main() を直接呼び出し",
+            "detail": "day18d の &file_buf[0] + e_entry 加算を廃止し e_entry をそのまま実行",
+        },
+        {
+            "step": "7",
+            "func": "CleanPageMaps()",
+            "role": "終了後に PML4 配下の全ページ・テーブルを解放",
+            "detail": "addr_first の PML4 エントリを 0 にして PDP/PD/PT/データ枠を Free()",
+        },
+    ]
+
+    AUDIT_PITFALLS: List[Dict[str, str]] = [
+        {
+            "id": "E1",
+            "title": "kFrameTooSmall 未使用・LoadFile 戻り値未検査",
+            "severity": "中",
+            "detail": "Error::kFrameTooSmall(24) は宣言済みだが未参照。fat::LoadFile() の返り値も無視され短終端ファイルを見逃す",
+            "fix": "ch20〜 / 堅牢化",
+        },
+        {
+            "id": "E2",
+            "title": "CopyLoadSegments 途中失敗時のページリーク",
+            "severity": "高",
+            "detail": "2つ目の PT_LOAD や OOM で SetupPageMaps() が失敗すると、確保済みフレームが CleanPageMaps() されずリーク",
+            "fix": "RAII / ch24",
+        },
+        {
+            "id": "E3",
+            "title": "file_buf 保持によるメモリ二重消費",
+            "severity": "中",
+            "detail": "ELF を LoadELF() で仮想空間へ複製した後も file_buf が実行終了まで生存し .text/.data が二重に占有",
+            "fix": "ch27 mmap",
+        },
+        {
+            "id": "E4",
+            "title": "先頭 PT_LOAD のみ検査・e_entry 未検証",
+            "severity": "高",
+            "detail": "addr_first >= 0xffff800000000000 は最初の PT_LOAD のみ確認。2番目以降や e_entry の範囲外配置が素通り可能",
+            "fix": "ch20〜 強化",
+        },
+        {
+            "id": "E5",
+            "title": "共有 PML4・Ring 0 / R/W / XD=0 実行",
+            "severity": "致命",
+            "detail": "CR3 切替なし・U/S=0 のためアプリからカーネル領域へ直接書込可能。W^X 保護も未実装",
+            "fix": "ch20 / ch24",
+        },
+        {
+            "id": "E6",
+            "title": "PML4 槽丸ごと解放と TLB フラッシュ欠落",
+            "severity": "高",
+            "detail": "CleanPageMaps() は pml4[idx] を丸ごと破棄し invlpg/CR3 書換を伴わないため並列アプリ・残留 TLB に脆弱",
+            "fix": "ch24 タスク別PML4",
+        },
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        """Return Section 19.3 audit pitfalls E1-E6."""
+        return [dict(item) for item in cls.AUDIT_PITFALLS]
+
+
+class AppLoadingOverviewSimulator:
+    """Simulator for osbook_day19a ELF loading, page footprint, and cleanup balance."""
+
+    PAGE_SIZE = 4096
+    APP_BASE = 0xFFFF_8000_0000_0000
+
+    @staticmethod
+    def split_4level_indices(vaddr: int) -> Dict[str, int]:
+        """Split a 64-bit linear address into 9+9+9+9+12 paging fields."""
+        return {
+            "pml4": (vaddr >> 39) & 0x1FF,
+            "pdp": (vaddr >> 30) & 0x1FF,
+            "pd": (vaddr >> 21) & 0x1FF,
+            "pt": (vaddr >> 12) & 0x1FF,
+            "offset": vaddr & 0xFFF,
+        }
+
+    @classmethod
+    def calc_segment_pages(cls, memsz: int) -> int:
+        """Match kernel/terminal.cpp: (p_memsz + 4095) / 4096."""
+        if memsz <= 0:
+            return 0
+        return (memsz + cls.PAGE_SIZE - 1) // cls.PAGE_SIZE
+
+    @staticmethod
+    def simulate_load_file(
+        file_size: int,
+        cluster_size: int,
+        cluster_chain: List[int],
+    ) -> Dict[str, Any]:
+        """Simulate fat::LoadFile() after commit d496eb8 (no offset parameter)."""
+        loaded = 0
+        steps: List[Dict[str, int]] = []
+        for idx, cluster in enumerate(cluster_chain):
+            if cluster == 0 or cluster >= 0x0FFF_FFF8:
+                break
+            remain = file_size - loaded
+            if remain <= 0:
+                break
+            copied = min(cluster_size, remain)
+            loaded += copied
+            steps.append({"step": idx, "cluster": cluster, "copied": copied, "total": loaded})
+            if loaded >= file_size:
+                return {
+                    "requested": file_size,
+                    "loaded": file_size,
+                    "truncated": False,
+                    "steps": steps,
+                }
+        return {
+            "requested": file_size,
+            "loaded": loaded,
+            "truncated": loaded < file_size,
+            "steps": steps,
+        }
+
+    @classmethod
+    def estimate_app_page_tables(cls, base_vaddr: int, memsz: int) -> Dict[str, int]:
+        """Count distinct PDP/PD/PT tables and 4 KiB data pages created by SetupPageMaps."""
+        num_pages = cls.calc_segment_pages(memsz)
+        if num_pages == 0:
+            return {
+                "data_pages": 0,
+                "pdp_tables": 0,
+                "pd_tables": 0,
+                "pt_tables": 0,
+                "total_frames": 0,
+                "total_bytes": 0,
+                "overhead_ratio_pct": 0.0,
+            }
+        start_page = base_vaddr // cls.PAGE_SIZE
+        pdp_set = set()
+        pd_set = set()
+        pt_set = set()
+        for i in range(num_pages):
+            va = (start_page + i) * cls.PAGE_SIZE
+            idx = cls.split_4level_indices(va)
+            pdp_set.add(idx["pml4"])
+            pd_set.add((idx["pml4"], idx["pdp"]))
+            pt_set.add((idx["pml4"], idx["pdp"], idx["pd"]))
+        total_tables = len(pdp_set) + len(pd_set) + len(pt_set)
+        total_frames = num_pages + total_tables
+        return {
+            "data_pages": num_pages,
+            "pdp_tables": len(pdp_set),
+            "pd_tables": len(pd_set),
+            "pt_tables": len(pt_set),
+            "table_frames": total_tables,
+            "total_frames": total_frames,
+            "total_bytes": total_frames * cls.PAGE_SIZE,
+            "overhead_ratio_pct": (total_tables / num_pages) * 100.0,
+        }
+
+    @classmethod
+    def simulate_execute_file(
+        cls,
+        name: str,
+        is_elf: bool,
+        e_type: int,
+        segments: List[Dict[str, int]],
+        e_entry: int,
+        max_frames: int = 2048,
+        fail_on_seg_idx: int | None = None,
+    ) -> Dict[str, Any]:
+        """Simulate Terminal::ExecuteFile() in osbook_day19a including audit scenarios."""
+        if not is_elf:
+            return {
+                "name": name,
+                "ok": True,
+                "mode": "raw_binary",
+                "error": "kSuccess",
+                "allocated_frames": 0,
+                "leaked_frames": 0,
+                "second_seg_low_addr": False,
+            }
+        if e_type != 2:  # ET_EXEC
+            return {
+                "name": name,
+                "ok": False,
+                "mode": "elf_rejected",
+                "error": "kInvalidFormat",
+                "allocated_frames": 0,
+                "leaked_frames": 0,
+                "second_seg_low_addr": False,
+            }
+        load_segs = [s for s in segments if s.get("p_type", 1) == 1]
+        if not load_segs or load_segs[0]["p_vaddr"] < cls.APP_BASE:
+            return {
+                "name": name,
+                "ok": False,
+                "mode": "elf_rejected",
+                "error": "kInvalidFormat",
+                "allocated_frames": 0,
+                "leaked_frames": 0,
+                "second_seg_low_addr": False,
+            }
+
+        allocated_frames = 0
+        second_seg_low = any(s["p_vaddr"] < cls.APP_BASE for s in load_segs[1:])
+        pdp_set, pd_set, pt_set = set(), set(), set()
+
+        for seg_idx, seg in enumerate(load_segs):
+            if fail_on_seg_idx is not None and seg_idx == fail_on_seg_idx:
+                return {
+                    "name": name,
+                    "ok": False,
+                    "mode": "oom_mid_load",
+                    "error": "kNoEnoughMemory",
+                    "allocated_frames": allocated_frames,
+                    "leaked_frames": allocated_frames,  # E2: CleanPageMaps not called on early return
+                    "second_seg_low_addr": second_seg_low,
+                }
+            npages = cls.calc_segment_pages(seg["p_memsz"])
+            start_page = seg["p_vaddr"] // cls.PAGE_SIZE
+            new_tables = 0
+            for i in range(npages):
+                va = (start_page + i) * cls.PAGE_SIZE
+                parts = cls.split_4level_indices(va)
+                if parts["pml4"] not in pdp_set:
+                    pdp_set.add(parts["pml4"])
+                    new_tables += 1
+                if (parts["pml4"], parts["pdp"]) not in pd_set:
+                    pd_set.add((parts["pml4"], parts["pdp"]))
+                    new_tables += 1
+                if (parts["pml4"], parts["pdp"], parts["pd"]) not in pt_set:
+                    pt_set.add((parts["pml4"], parts["pdp"], parts["pd"]))
+                    new_tables += 1
+            needed = npages + new_tables
+            if allocated_frames + needed > max_frames:
+                return {
+                    "name": name,
+                    "ok": False,
+                    "mode": "oom_mid_load",
+                    "error": "kNoEnoughMemory",
+                    "allocated_frames": allocated_frames,
+                    "leaked_frames": allocated_frames,
+                    "second_seg_low_addr": second_seg_low,
+                }
+            allocated_frames += needed
+
+        return {
+            "name": name,
+            "ok": True,
+            "mode": "elf_exec",
+            "error": "kSuccess",
+            "e_entry": e_entry,
+            "allocated_frames": allocated_frames,
+            "freed_frames": allocated_frames,
+            "leaked_frames": 0,
+            "second_seg_low_addr": second_seg_low,
+        }
+
+
+def generate_ch19_07_day19a_diff_and_address_space(output_path: str | Path) -> Path:
+    """Figure 19.7: Virtual address layout (day19a) and 15-file diff breakdown."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, (ax_left, ax_right) = plt.subplots(
+        1, 2, figsize=(13.6, 6.2), gridspec_kw={"width_ratios": [1.05, 1.15]}
+    )
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "図19.7: osbook_day19a 仮想アドレス空間配置と 15ファイル差分 (+346 / -41)",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+
+    # Left panel: Canonical 64-bit virtual address space layout
+    ax_left.set_xlim(0, 10)
+    ax_left.set_ylim(0, 10)
+    ax_left.axis("off")
+    ax_left.set_title("A. 64-bit 正規仮想アドレス空間 (day19a)", fontsize=10.8, fontweight="bold", color="#1A237E", pad=8)
+
+    zones = [
+        (7.35, 1.95, "#FFEBEE", "#C62828", "アプリ空間 (Higher-Half / 後半)",
+         "0xFFFF_8000_0000_0000 〜 0xFFFF_FFFF_FFFF_FFFF\n"
+         "• apps/Makefile.elfapp: --image-base 0xffff800000000000\n"
+         "• 書籍参考例表記: 0xffff8000ffff0000 (同一 PML4[256] 槽)\n"
+         "• SetupPageMaps() が 4 KiB 単位で動的確保"),
+        (4.85, 1.75, "#ECEFF1", "#607D8B", "非正規アドレスホール (Canonical Hole)",
+         "0x0000_8000_0000_0000 〜 0xFFFF_7FFF_FFFF_FFFF\n"
+         "• bits[63:48] が bit[47] の符号拡張でない\n"
+         "• アクセスすると #GP (vec 13) 例外が発生"),
+        (1.95, 2.15, "#E3F2FD", "#1565C0", "カーネル空間 (Lower-Half / 前半 64 GiB)",
+         "0x0000_0000_0000_0000 〜 0x0000_000F_FFFF_FFFF\n"
+         "• kernel/paging.cpp: 2 MiB Huge Page 恒等マップ\n"
+         "• PML4[0] が 64 GiB 全体をカバー (0x083)\n"
+         "• day19a は CR3 共有・U/S=0 のため要保護 (E5)"),
+        (0.55, 0.90, "#FFF8E1", "#F57F17", "LoadELF() 境界ガード (terminal.cpp)",
+         "if (addr_first < 0xffff'8000'0000'0000) return kInvalidFormat;"),
+    ]
+    for y, h, fc, ec, title, desc in zones:
+        ax_left.add_patch(FancyBboxPatch(
+            (0.35, y), 9.3, h, boxstyle="round,pad=0.12,rounding_size=0.15",
+            facecolor=fc, edgecolor=ec, lw=1.6,
+        ))
+        ax_left.text(0.65, y + h - 0.34, title, fontsize=9.0, fontweight="bold", color=ec, va="center")
+        ax_left.text(0.65, y + h / 2 - 0.16, desc, fontsize=7.6, color="#263238", va="center", linespacing=1.42)
+
+    # Arrows indicating PML4 split
+    ax_left.annotate(
+        "", xy=(5.0, 7.28), xytext=(5.0, 6.66),
+        arrowprops=dict(arrowstyle="<->", color="#455A64", lw=1.4),
+    )
+    ax_left.text(5.2, 6.97, "PML4[256] 開始", fontsize=7.3, color="#C62828", fontweight="bold", va="center")
+    ax_left.annotate(
+        "", xy=(5.0, 4.78), xytext=(5.0, 4.16),
+        arrowprops=dict(arrowstyle="<->", color="#455A64", lw=1.4),
+    )
+    ax_left.text(5.2, 4.47, "Lower-Half 上限 0x0000_7FFF_FFFF_FFFF", fontsize=7.1, color="#37474F", va="center")
+
+    # Right panel: horizontal bar chart of osbook_day18d..osbook_day19a file diffs
+    files = list(reversed(Section19_3AppLoadingCatalog.FILE_DIFF_SUMMARY))
+    labels = [f["path"] for f in files]
+    adds = [f["add"] for f in files]
+    dels = [-f["del"] for f in files]
+    y_pos = np.arange(len(labels))
+
+    ax_right.set_facecolor("#FFFFFF")
+    ax_right.barh(y_pos, adds, color="#2E7D32", edgecolor="#1B5E20", height=0.68, label="追加 (+346行)")
+    ax_right.barh(y_pos, dels, color="#C62828", edgecolor="#8E0000", height=0.68, label="削除 (-41行)")
+    ax_right.axvline(0, color="#37474F", lw=1.1)
+    ax_right.set_yticks(y_pos)
+    ax_right.set_yticklabels(labels, fontsize=7.7)
+    ax_right.set_xlim(-42, 245)
+    ax_right.set_xlabel("変更行数 (git diff osbook_day18d..osbook_day19a)", fontsize=8.8, color="#263238")
+    ax_right.set_title("B. 全11コミット・15ファイル差分内訳 (正味 +305行)", fontsize=10.8, fontweight="bold", color="#1A237E", pad=8)
+    ax_right.grid(axis="x", linestyle="--", alpha=0.4)
+    ax_right.legend(loc="lower right", fontsize=8.0, frameon=True, facecolor="#FAFAFA")
+
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_right.text(a + 3, i, f"+{a}", va="center", ha="left", fontsize=6.9, color="#1B5E20", fontweight="bold")
+        if d < 0:
+            ax_right.text(d - 3, i, f"{d}", va="center", ha="right", fontsize=6.9, color="#B71C1C", fontweight="bold")
+
+    fig.tight_layout(rect=[0.0, 0.01, 1.0, 0.93])
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_08_execute_file_e2e_pipeline(output_path: str | Path) -> Path:
+    """Figure 19.8: ExecuteFile E2E pipeline and file_buf vs PT_LOAD memory layout."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.6, 6.8), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.8: アプリのロードと実行 E2E パイプラインと file_buf → 仮想空間配置",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.12, 1.0], hspace=0.28)
+
+    # Top panel: E2E pipeline boxes
+    ax_top = fig.add_subplot(gs[0])
+    ax_top.set_xlim(0, 14)
+    ax_top.set_ylim(0, 3.6)
+    ax_top.axis("off")
+    ax_top.set_title("A. ExecuteLine() から CleanPageMaps() までの 7 段階実行フロー", fontsize=10.6, fontweight="bold", color="#1A237E", pad=4)
+
+    boxes = [
+        (0.2, "1. ExecuteLine", "FAT FindFile()\nError 返却対応", "#E3F2FD", "#1565C0"),
+        (2.15, "2. LoadFile", "file_buf へ全読込\noffset引数撤去", "#E8F5E9", "#2E7D32"),
+        (4.1, "3. e_ident検査", "非ELFなら\nonlyhlt直実行", "#FFF3E0", "#EF6C00"),
+        (6.05, "4. MakeArgVector", "linebuf_分割\nargc / argv準備", "#F3E5F5", "#7B1FA2"),
+        (8.0, "5. LoadELF", "ET_EXEC & 上位検査\nSetupPageMaps", "#FCE4EC", "#C2185B"),
+        (9.95, "6. f(argc, argv)", "e_entry を直接呼出\nret を端末出力", "#E0F7FA", "#00838F"),
+        (11.9, "7. CleanPageMaps", "PML4[idx]=0\n全フレーム解放", "#FFEBEE", "#C62828"),
+    ]
+    for i, (x, title, body, fc, ec) in enumerate(boxes):
+        ax_top.add_patch(FancyBboxPatch(
+            (x, 1.35), 1.72, 1.65, boxstyle="round,pad=0.06,rounding_size=0.14",
+            facecolor=fc, edgecolor=ec, lw=1.6,
+        ))
+        ax_top.text(x + 0.86, 2.63, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=ec)
+        ax_top.text(x + 0.86, 1.95, body, ha="center", va="center", fontsize=6.9, color="#263238", linespacing=1.35)
+        if i < len(boxes) - 1:
+            ax_top.annotate(
+                "", xy=(boxes[i + 1][0] - 0.04, 2.18), xytext=(x + 1.76, 2.18),
+                arrowprops=dict(arrowstyle="->", color="#455A64", lw=1.6),
+            )
+
+    # Early normal exit rail for non-ELF raw binary (left) + Error exit rail (right)
+    ax_top.add_patch(FancyBboxPatch(
+        (2.35, 0.20), 3.35, 0.66, boxstyle="round,pad=0.05,rounding_size=0.10",
+        facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.2,
+    ))
+    ax_top.text(
+        4.02, 0.53,
+        "早期正常終了 (非ELF)\nonlyhlt 直実行 → return kSuccess",
+        ha="center", va="center", fontsize=6.9, color="#1B5E20", fontweight="bold", linespacing=1.3,
+    )
+    ax_top.annotate("", xy=(4.96, 0.88), xytext=(4.96, 1.33), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.3, ls="--"))
+
+    ax_top.add_patch(FancyBboxPatch(
+        (6.05, 0.20), 7.55, 0.66, boxstyle="round,pad=0.05,rounding_size=0.10",
+        facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.2,
+    ))
+    ax_top.text(
+        9.82, 0.53,
+        "エラー経路: LoadELF() 失敗 → kInvalidFormat / kNoEnoughMemory\n(途中確保済みフレームが未解放のまま返却される = 監査 E2)",
+        ha="center", va="center", fontsize=7.0, color="#E65100", fontweight="bold", linespacing=1.3,
+    )
+    ax_top.annotate("", xy=(8.86, 0.88), xytext=(8.86, 1.33), arrowprops=dict(arrowstyle="->", color="#E65100", lw=1.3, ls="--"))
+
+    # Bottom panel: file_buf vs virtual PT_LOAD mapping (day18d vs day19a)
+    ax_bot = fig.add_subplot(gs[1])
+    ax_bot.set_xlim(0, 14)
+    ax_bot.set_ylim(0, 3.8)
+    ax_bot.axis("off")
+    ax_bot.set_title("B. file_buf (一時ヒープ) から仮想空間 0xFFFF_8000_0000_0000 への配置比較", fontsize=10.6, fontweight="bold", color="#1A237E", pad=4)
+
+    # Left: file_buf
+    ax_bot.add_patch(FancyBboxPatch(
+        (0.4, 0.55), 3.6, 2.55, boxstyle="round,pad=0.06,rounding_size=0.12",
+        facecolor="#ECEFF1", edgecolor="#455A64", lw=1.5,
+    ))
+    ax_bot.text(2.2, 2.83, "file_buf (std::vector<uint8_t>)", ha="center", fontsize=8.3, fontweight="bold", color="#263238")
+    ax_bot.add_patch(Rectangle((0.68, 2.02), 3.04, 0.52, facecolor="#CFD8DC", edgecolor="#455A64", lw=1.0))
+    ax_bot.text(2.2, 2.28, "ELF64 ヘッダ (64 B) + Phdr", ha="center", va="center", fontsize=7.2, color="#263238")
+    ax_bot.add_patch(Rectangle((0.68, 1.36), 3.04, 0.60, facecolor="#90CAF9", edgecolor="#1565C0", lw=1.0))
+    ax_bot.text(2.2, 1.66, "PT_LOAD: p_filesz (.text/.data)", ha="center", va="center", fontsize=7.2, color="#0D47A1", fontweight="bold")
+    ax_bot.add_patch(Rectangle((0.68, 0.72), 3.04, 0.54, facecolor="#FFF9C4", edgecolor="#F9A825", lw=1.0, hatch="//"))
+    ax_bot.text(2.2, 0.99, "(.bss はファイル上に存在せず!)", ha="center", va="center", fontsize=7.0, color="#E65100", fontweight="bold")
+
+    # Middle arrows
+    ax_bot.annotate("", xy=(5.55, 2.12), xytext=(4.06, 1.66), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.8))
+    ax_bot.text(4.82, 2.15, "memcpy\n(p_filesz)", ha="center", va="bottom", fontsize=7.0, color="#1565C0", fontweight="bold")
+    ax_bot.annotate("", xy=(5.55, 1.15), xytext=(4.06, 0.99), arrowprops=dict(arrowstyle="->", color="#E65100", lw=1.5, ls="--"))
+    ax_bot.text(4.82, 0.80, "memset(..., 0)\n(p_memsz-p_filesz)", ha="center", va="top", fontsize=6.6, color="#E65100", fontweight="bold")
+
+    # Right: Virtual space for rpn & large
+    ax_bot.add_patch(FancyBboxPatch(
+        (5.6, 0.55), 3.9, 2.55, boxstyle="round,pad=0.06,rounding_size=0.12",
+        facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.5,
+    ))
+    ax_bot.text(7.55, 2.83, "day19a 仮想空間: apps/rpn", ha="center", fontsize=8.3, fontweight="bold", color="#0D47A1")
+    ax_bot.add_patch(Rectangle((5.88, 1.85), 3.34, 0.65, facecolor="#90CAF9", edgecolor="#1565C0", lw=1.0))
+    ax_bot.text(7.55, 2.18, ".text / .rodata / .data\n0xFFFF_8000_0000_0000〜", ha="center", va="center", fontsize=6.9, color="#0D47A1")
+    ax_bot.add_patch(Rectangle((5.88, 0.82), 3.34, 0.92, facecolor="#C8E6C9", edgecolor="#2E7D32", lw=1.0))
+    ax_bot.text(7.55, 1.28, ".bss ゼロクリア済み\nstack[100] (800 B) + stack_ptr (4 B)", ha="center", va="center", fontsize=6.9, color="#1B5E20", fontweight="bold")
+
+    ax_bot.add_patch(FancyBboxPatch(
+        (9.85, 0.55), 3.85, 2.55, boxstyle="round,pad=0.06,rounding_size=0.12",
+        facecolor="#FFEBEE", edgecolor="#C62828", lw=1.5,
+    ))
+    ax_bot.text(11.77, 2.83, "day19a 仮想空間: apps/large", ha="center", fontsize=8.3, fontweight="bold", color="#B71C1C")
+    ax_bot.add_patch(Rectangle((10.12, 2.08), 3.30, 0.44, facecolor="#90CAF9", edgecolor="#1565C0", lw=1.0))
+    ax_bot.text(11.77, 2.30, "小さな .text/.data (数 KiB)", ha="center", va="center", fontsize=6.9, color="#0D47A1")
+    ax_bot.add_patch(Rectangle((10.12, 0.82), 3.30, 1.18, facecolor="#FFCDD2", edgecolor="#C62828", lw=1.1))
+    ax_bot.text(
+        11.77, 1.41,
+        "char table[3 * 1024 * 1024]\n= 3 MiB (.bss = 768 ページ)\n非連続物理フレームを連続配置!",
+        ha="center", va="center", fontsize=6.9, color="#B71C1C", fontweight="bold", linespacing=1.4,
+    )
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_09_page_overhead_and_audit_matrix(output_path: str | Path) -> Path:
+    """Figure 19.9: Frame footprint comparison (rpn/large/16MiB) and audit matrix E1-E6."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.6, 6.9), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.9: 4階層ページテーブル消費フレーム試算と osbook_day19a 監査マトリクス (E1〜E6)",
+        fontsize=13.5, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.08], width_ratios=[1.15, 0.95], hspace=0.34, wspace=0.26)
+
+    # Top-left: Data pages vs page table frames for different app memsz
+    ax_bar = fig.add_subplot(gs[0, 0])
+    scenarios = [
+        ("rpn 相当\n(8 KiB)", 8 * 1024),
+        ("中規模アプリ\n(256 KiB)", 256 * 1024),
+        ("apps/large\n(3 MiB)", 3 * 1024 * 1024),
+        ("大規模例\n(16 MiB)", 16 * 1024 * 1024),
+    ]
+    x = np.arange(len(scenarios))
+    data_pages = []
+    tbl_pages = []
+    labels = []
+    for label, sz in scenarios:
+        est = AppLoadingOverviewSimulator.estimate_app_page_tables(0xFFFF_8000_0000_0000, sz)
+        labels.append(label)
+        data_pages.append(est["data_pages"])
+        tbl_pages.append(est["table_frames"])
+
+    ax_bar.set_facecolor("#FFFFFF")
+    ax_bar.bar(x, data_pages, color="#1976D2", label="データ用 4 KiB フレーム", width=0.58)
+    ax_bar.bar(x, tbl_pages, bottom=data_pages, color="#F57C00", label="PDP/PD/PT 管理フレーム", width=0.58)
+    ax_bar.set_yscale("log")
+    ax_bar.set_ylim(1, 22000)
+    ax_bar.set_xticks(x)
+    ax_bar.set_xticklabels(labels, fontsize=8.0)
+    ax_bar.set_ylabel("必要フレーム数 (4 KiB/枠, 対数)", fontsize=8.4)
+    ax_bar.set_title("A. セグメント規模別のデータ枠 vs 管理テーブル枠", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_bar.grid(axis="y", linestyle="--", alpha=0.4)
+    ax_bar.legend(loc="upper left", fontsize=7.6, frameon=True)
+
+    for i, (d, t) in enumerate(zip(data_pages, tbl_pages)):
+        tot = d + t
+        pct = (t / d) * 100.0
+        ax_bar.text(i, tot * 1.18, f"{tot} 枠\n(管理 {t}, {pct:.1f}%)", ha="center", va="bottom", fontsize=6.7, color="#263238", fontweight="bold")
+
+    # Top-right: Load/Cleanup frame balance (normal vs E2 mid-load OOM leak)
+    ax_bal = fig.add_subplot(gs[0, 1])
+    res_rpn = AppLoadingOverviewSimulator.simulate_execute_file(
+        "rpn", True, 2, [{"p_type": 1, "p_vaddr": 0xFFFF_8000_0000_0000, "p_memsz": 8192}], 0xFFFF_8000_0000_0000
+    )
+    res_large = AppLoadingOverviewSimulator.simulate_execute_file(
+        "large", True, 2, [{"p_type": 1, "p_vaddr": 0xFFFF_8000_0000_0000, "p_memsz": 3 * 1024 * 1024}], 0xFFFF_8000_0000_0000
+    )
+    res_e2 = AppLoadingOverviewSimulator.simulate_execute_file(
+        "E2_fail", True, 2,
+        [
+            {"p_type": 1, "p_vaddr": 0xFFFF_8000_0000_0000, "p_memsz": 512 * 1024},
+            {"p_type": 1, "p_vaddr": 0xFFFF_8000_0020_0000, "p_memsz": 512 * 1024},
+        ],
+        0xFFFF_8000_0000_0000,
+        fail_on_seg_idx=1,
+    )
+    cat_labels = ["rpn\n(正常終了)", "large 3 MiB\n(正常終了)", "2段目失敗\n(監査 E2)"]
+    alloc_vals = [res_rpn["allocated_frames"], res_large["allocated_frames"], res_e2["allocated_frames"]]
+    leak_vals = [res_rpn["leaked_frames"], res_large["leaked_frames"], res_e2["leaked_frames"]]
+    xb = np.arange(len(cat_labels))
+
+    ax_bal.set_facecolor("#FFFFFF")
+    ax_bal.bar(xb - 0.19, alloc_vals, width=0.36, color="#1565C0", label="確保フレーム数")
+    ax_bal.bar(xb + 0.19, leak_vals, width=0.36, color="#D32F2F", label="終了後リーク枠数")
+    ax_bal.set_xticks(xb)
+    ax_bal.set_xticklabels(cat_labels, fontsize=8.0)
+    ax_bal.set_ylim(0, 960)
+    ax_bal.set_ylabel("フレーム数 (4 KiB/枠)", fontsize=8.4)
+    ax_bal.set_title("B. 確保 vs リーク収支 (CleanPageMaps 効果と E2)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_bal.grid(axis="y", linestyle="--", alpha=0.4)
+    ax_bal.legend(loc="upper left", fontsize=7.6, frameon=True)
+
+    for i, (a, lk) in enumerate(zip(alloc_vals, leak_vals)):
+        ax_bal.text(i - 0.19, a + 18, f"{a}", ha="center", va="bottom", fontsize=7.5, color="#0D47A1", fontweight="bold")
+        ax_bal.text(i + 0.19, lk + 18, f"{lk}", ha="center", va="bottom", fontsize=7.5, color="#B71C1C" if lk > 0 else "#2E7D32", fontweight="bold")
+
+    # Bottom spanning panel: Audit Matrix Table E1-E6
+    ax_tbl = fig.add_subplot(gs[1, :])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("C. osbook_day19a 設計監査マトリクス (E1〜E6)", fontsize=10.5, fontweight="bold", color="#1A237E", pad=4)
+
+    rows = [
+        [p["id"], p["title"], p["severity"], p["detail"], p["fix"]]
+        for p in Section19_3AppLoadingCatalog.AUDIT_PITFALLS
+    ]
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["ID", "監査項目", "重要度", "day19a 実コード上の挙動とリスク", "解消章"],
+        colWidths=[0.05, 0.24, 0.08, 0.50, 0.13],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.3)
+    tbl.scale(1.0, 1.55)
+
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=8.0)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=7.2)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = rows[r - 1][2]
+                color = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=color, fontweight="bold")
+            elif c == 3:
+                cell.set_text_props(ha="left", fontsize=7.0)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.06, right=0.97, top=0.88, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path

@@ -435,6 +435,9 @@ add_test(NAME test_ch19_addr_collision COMMAND ch19_addr_collision)
 add_executable(ch19_addr_translation src/ch19/os_chapter19_addr_translation.cpp)
 add_test(NAME test_ch19_addr_translation COMMAND ch19_addr_translation)
 
+add_executable(ch19_app_loading_overview src/ch19/os_chapter19_app_loading_overview.cpp)
+add_test(NAME test_ch19_app_loading_overview COMMAND ch19_app_loading_overview)
+
 
 
 
