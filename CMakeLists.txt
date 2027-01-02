@@ -438,6 +438,9 @@ add_test(NAME test_ch19_addr_translation COMMAND ch19_addr_translation)
 add_executable(ch19_app_loading_overview src/ch19/os_chapter19_app_loading_overview.cpp)
 add_test(NAME test_ch19_app_loading_overview COMMAND ch19_app_loading_overview)
 
+add_executable(ch19_4level_paging src/ch19/os_chapter19_4level_paging.cpp)
+add_test(NAME test_ch19_4level_paging COMMAND ch19_4level_paging)
+
 
 
 

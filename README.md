@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1013%20passed%20(ch19%2016%2F16)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-60.5%25%20(138%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-1018%20passed%20(ch19%2021%2F21)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-61.0%25%20(139%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -106,7 +106,7 @@ cmake --build build
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | [`17_Exercises.ipynb`](17/17_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機、標準ライブラリ | [`18_Exercises.ipynb`](18/18_Exercises.ipynb) | `[x]` 完了 (5/5) |
-| **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[-]` 進行中 (3/9) |
+| **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[-]` 進行中 (4/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST、`PutString`、`SyscallExit`、スタック復帰、ウィンドウ生成API | `21_Exercises.ipynb` | `[ ]` 未着手 (0/10) |
 | **第22章** | グラフィックとイベント(1) | 7 | `day22a`–`22g` | `exit()`、矩形・ブレゼンハム線分描画、`ReadEvent`キー待機 | `22_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
@@ -361,6 +361,7 @@ cmake --build build
 | [`19.1_Address_Collision_Problem_without_Paging.ipynb`](19/19.1_Address_Collision_Problem_without_Paging.ipynb) | 19.1 実行ファイルとメモリアドレス（`osbook_day18d` 64 GiB 恒等マッピングの限界・固定 `--image-base 0x100000` / `0x0` 衝突マトリクス・`ExecuteFile()` 生ジャンプズレと `.bss` 804 B 欠落 `P1`・絶対/再配置/RIP相対比較 `P6`・`apps/large` 3 MiB 外部断片化 `P4`・`rpn::stack[100]` 境界外破壊 `P5`・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.1_Address_Collision_Problem_without_Paging.ipynb) |
 | [`19.2_Virtual_to_Physical_Address_Translation.ipynb`](19/19.2_Virtual_to_Physical_Address_Translation.ipynb) | 19.2 アドレス変換（含 コラム19.1: 事実上のアドレス）（MMU 4 KiB ページング `VPN -> PFN`・同一仮想アドレス隔離と非連続 3 MiB 結合・PTE 保護ビット・論理/リニア/仮想/物理 4 層と 48-bit 正規アドレス `#GP` vs `#PF`・QEMU `x`/`xp`/`gva2gpa`・TLB EAT `4.75×` と Stale/Flush `T6`・境界またぎ `T3`・監査 `T1`〜`T6`・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.2_Virtual_to_Physical_Address_Translation.ipynb) |
 | [`19.3_Overview_of_App_Paging_Execution.ipynb`](19/19.3_Overview_of_App_Paging_Execution.ipynb) | 19.3 アプリのロードと実行（`osbook_day19a`・全11コミット15ファイル `+346/-41`・実コード `--image-base 0xffff800000000000` & `-mcmodel=large`・`fat::LoadFile()` `d496eb8` offset撤去・`apps/large` 3 MiB `.bss` 768ページ・7段階 E2E フロー・`Error::kInvalidFormat(23)`/`kFrameTooSmall(24)`・管理フレーム試算 (`rpn` 5 / `large` 772 / 16 MiB 4,106)・監査 `E1`〜`E6`・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.3_Overview_of_App_Paging_Execution.ipynb) |
+| [`19.4_4_Level_Paging_Bit_Structure.ipynb`](19/19.4_4_Level_Paging_Bit_Structure.ipynb) | 19.4 仮想アドレスと4階層ページング（`kernel/paging.hpp` `LinearAddress4Level` `9+9+9+9+12` ビット分解・`Part(level)`・`bits[63:48]` 正規符号拡張・`PageMapEntry` 64-bit `addr` `>>12`/`<<12`・bit 7 `PS`/`PAT` 階層別意味・4 KiB / 2 MiB `0x083` / 1 GiB ウォーク・階層間権限合成 (`RW`/`US` AND, `XD` OR)・`#GP(0)` vs `#PF` エラーコード・監査 `B1`〜`B6`・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.4_4_Level_Paging_Bit_Structure.ipynb) |
 
 
 

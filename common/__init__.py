@@ -940,6 +940,11 @@ from common.os_sim import (
     generate_ch19_07_day19a_diff_and_address_space,
     generate_ch19_08_execute_file_e2e_pipeline,
     generate_ch19_09_page_overhead_and_audit_matrix,
+    Section19_4PagingBitCatalog,
+    FourLevelPagingBitSimulator,
+    generate_ch19_10_linear_address_4level_bits,
+    generate_ch19_11_pagemap_entry_and_4level_walk,
+    generate_ch19_12_permissions_errors_and_audit_matrix,
 )
 
 __all__ = [
@@ -1877,4 +1882,14 @@ __all__ = [
     "generate_ch19_04_mmu_translation_and_isolation",
     "generate_ch19_05_column19_1_address_layers_and_canonical",
     "generate_ch19_06_tlb_eat_crosspage_and_audit_matrix",
+    "Section19_3AppLoadingCatalog",
+    "AppLoadingOverviewSimulator",
+    "generate_ch19_07_day19a_diff_and_address_space",
+    "generate_ch19_08_execute_file_e2e_pipeline",
+    "generate_ch19_09_page_overhead_and_audit_matrix",
+    "Section19_4PagingBitCatalog",
+    "FourLevelPagingBitSimulator",
+    "generate_ch19_10_linear_address_4level_bits",
+    "generate_ch19_11_pagemap_entry_and_4level_walk",
+    "generate_ch19_12_permissions_errors_and_audit_matrix",
 ]

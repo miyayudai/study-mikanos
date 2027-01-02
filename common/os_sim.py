@@ -79687,3 +79687,704 @@ def generate_ch19_09_page_overhead_and_audit_matrix(output_path: str | Path) -> 
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19.4: Virtual Addresses & 4-Level Paging Bit Structure
+# ==============================================================================
+
+
+class Section19_4PagingBitCatalog:
+    """Grounded bit-structure catalog and audit metadata for kernel/paging.hpp."""
+
+    CONSTANTS: Dict[str, Any] = {
+        "kPageSize4K": 4096,
+        "kPageSize2M": 2 * 1024 * 1024,
+        "kPageSize1G": 1024 * 1024 * 1024,
+        "kPageSize512G": 512 * 1024 * 1024 * 1024,
+        "kTotal48BitSpace": 256 * 1024 * 1024 * 1024 * 1024,
+        "kEntriesPerTable": 512,
+        "kEntryBytes": 8,
+        "kTableBytes": 4096,
+        "kKernelIdentityAddr": 0x0000_0000_0010_0000,
+        "kAppImageBase": 0xFFFF_8000_0000_0000,
+        "kBookDemoAddr": 0xFFFF_8000_FFFF_0000,
+        "kLargeBssProbeAddr": 0xFFFF_8000_0030_1ABC,
+        "kNonCanonicalAddr": 0x0000_8000_0000_0000,
+        "kCh8HugePageEntry": 0x083,
+    }
+
+    LINEAR_FIELDS: List[Dict[str, Any]] = [
+        {"name": "Canonical", "bits": "63:48", "width": 16, "level": -1, "color": "#78909C", "desc": "bit 47 の符号拡張 (0x0000 or 0xFFFF)"},
+        {"name": "PML4", "bits": "47:39", "width": 9, "level": 4, "color": "#D32F2F", "desc": "512 枠 (1 枠 = 512 GiB)"},
+        {"name": "PDP", "bits": "38:30", "width": 9, "level": 3, "color": "#F57C00", "desc": "512 枠 (1 枠 = 1 GiB)"},
+        {"name": "PD", "bits": "29:21", "width": 9, "level": 2, "color": "#388E3C", "desc": "512 枠 (1 枠 = 2 MiB)"},
+        {"name": "PT", "bits": "20:12", "width": 9, "level": 1, "color": "#1976D2", "desc": "512 枠 (1 枠 = 4 KiB)"},
+        {"name": "Offset", "bits": "11:0", "width": 12, "level": 0, "color": "#7B1FA2", "desc": "4 KiB ページ内バイト位置 (0..4095)"},
+    ]
+
+    ENTRY_FIELDS: List[Dict[str, Any]] = [
+        {"name": "XD", "bits": "63", "width": 1, "color": "#C62828", "desc": "実行禁止 (NXE=1 時有効)"},
+        {"name": "AVL/MPK", "bits": "62:52", "width": 11, "color": "#90A4AE", "desc": "OS 予約 / MPK"},
+        {"name": "addr (phys >> 12)", "bits": "51:12", "width": 40, "color": "#1565C0", "desc": "物理フレーム番号 (40 bit)"},
+        {"name": "AVL", "bits": "11:9", "width": 3, "color": "#B0BEC5", "desc": "OS 自由領域"},
+        {"name": "G", "bits": "8", "width": 1, "color": "#00897B", "desc": "Global (TLB維持)"},
+        {"name": "PS/PAT", "bits": "7", "width": 1, "color": "#EF6C00", "desc": "Page Size / PAT"},
+        {"name": "D", "bits": "6", "width": 1, "color": "#8E24AA", "desc": "Dirty"},
+        {"name": "A", "bits": "5", "width": 1, "color": "#5E35B1", "desc": "Accessed"},
+        {"name": "PCD", "bits": "4", "width": 1, "color": "#795548", "desc": "Cache Disable"},
+        {"name": "PWT", "bits": "3", "width": 1, "color": "#6D4C41", "desc": "Write-Through"},
+        {"name": "U/S", "bits": "2", "width": 1, "color": "#2E7D32", "desc": "User/Supervisor"},
+        {"name": "R/W", "bits": "1", "width": 1, "color": "#1E88E5", "desc": "Read/Write"},
+        {"name": "P", "bits": "0", "width": 1, "color": "#D81B60", "desc": "Present"},
+    ]
+
+    AUDIT_PITFALLS: List[Dict[str, str]] = [
+        {
+            "id": "B1",
+            "title": "addr 40-bit シフト (>>12 / <<12) 取り違え",
+            "severity": "致命",
+            "detail": "bits.addr へ物理アドレスを直接代入/参照すると下位12 bit欠落・上位破壊で別フレームへ誤マップ",
+            "fix": "SetPointer/Pointer 徹底",
+        },
+        {
+            "id": "B2",
+            "title": "C++ ビットフィールド配置の実装依存性",
+            "severity": "中",
+            "detail": "ビットフィールド順は ISO C++ 実装依存。sizeof==8 とシフト/マスク計算の二重検証が必須",
+            "fix": "static_assert + クロス検証",
+        },
+        {
+            "id": "B3",
+            "title": "bits[63:48] 正規アドレス符号拡張漏れ",
+            "severity": "高",
+            "detail": "value=0 から pml4=256 のみ設定すると 0x0000_8000_... となり #PF ではなく #GP(0) が発生",
+            "fix": "SignExtend48() 強制",
+        },
+        {
+            "id": "B4",
+            "title": "bit 7 (PS/PAT) の階層別意味の違い",
+            "severity": "高",
+            "detail": "PML4 で PS=1 は RSVD 違反 (#PF)。PDP=1 GiB, PD=2 MiB (ch8 0x083), PT は PAT として解釈",
+            "fix": "階層ごとにビット検査",
+        },
+        {
+            "id": "B5",
+            "title": "階層間権限合成 (AND / OR) の見落とし",
+            "severity": "高",
+            "detail": "R/W と U/S は 4 階層の論理積 (AND)、XD は論理和 (OR)。上位1段でも user=0 なら Ring 3 不可",
+            "fix": "ch20 で全階層設定",
+        },
+        {
+            "id": "B6",
+            "title": "CR3 下位 12 bit と MAXPHYADDR 予約ビット",
+            "severity": "中",
+            "detail": "CR3 は ~0xFFFULL でマスク要。bits[51:MAXPHYADDR] が非ゼロだと RSVD=1 の #PF が送出",
+            "fix": "マスク + CPUID 80000008h",
+        },
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        """Return Section 19.4 audit pitfalls B1-B6."""
+        return [dict(item) for item in cls.AUDIT_PITFALLS]
+
+
+class FourLevelPagingBitSimulator:
+    """Bit-accurate x86-64 LinearAddress4Level, PageMapEntry, and 4-level walker."""
+
+    PAGE_SIZE_4K = 4096
+    PAGE_SIZE_2M = 2 * 1024 * 1024
+    PAGE_SIZE_1G = 1024 * 1024 * 1024
+    CANONICAL_BIT47 = 1 << 47
+    CANONICAL_UPPER_MASK = 0xFFFF_0000_0000_0000
+
+    PF_PRESENT = 1 << 0
+    PF_WRITE = 1 << 1
+    PF_USER = 1 << 2
+    PF_RSVD = 1 << 3
+    PF_IFETCH = 1 << 4
+
+    @classmethod
+    def is_canonical48(cls, addr: int) -> bool:
+        upper = addr & cls.CANONICAL_UPPER_MASK
+        return (upper == cls.CANONICAL_UPPER_MASK) if (addr & cls.CANONICAL_BIT47) else (upper == 0)
+
+    @classmethod
+    def sign_extend48(cls, addr48: int) -> int:
+        low = addr48 & 0x0000_FFFF_FFFF_FFFF
+        return (low | cls.CANONICAL_UPPER_MASK) if (low & cls.CANONICAL_BIT47) else low
+
+    @staticmethod
+    def split_address(addr: int) -> Dict[str, int]:
+        return {
+            "upper": (addr >> 48) & 0xFFFF,
+            "pml4": (addr >> 39) & 0x1FF,
+            "pdp": (addr >> 30) & 0x1FF,
+            "pd": (addr >> 21) & 0x1FF,
+            "pt": (addr >> 12) & 0x1FF,
+            "offset": addr & 0xFFF,
+        }
+
+    @staticmethod
+    def compose_address(pml4: int, pdp: int, pd: int, pt: int, offset: int, canonical: bool = True) -> int:
+        raw = (
+            ((pml4 & 0x1FF) << 39)
+            | ((pdp & 0x1FF) << 30)
+            | ((pd & 0x1FF) << 21)
+            | ((pt & 0x1FF) << 12)
+            | (offset & 0xFFF)
+        )
+        return FourLevelPagingBitSimulator.sign_extend48(raw) if canonical else raw
+
+    @staticmethod
+    def encode_entry(
+        phys_addr: int,
+        present: bool = True,
+        writable: bool = True,
+        user: bool = False,
+        pwt: bool = False,
+        pcd: bool = False,
+        accessed: bool = False,
+        dirty: bool = False,
+        huge_page: bool = False,
+        global_bit: bool = False,
+        xd: bool = False,
+    ) -> int:
+        addr_field = (phys_addr >> 12) & ((1 << 40) - 1)
+        val = 0
+        if present:
+            val |= 1 << 0
+        if writable:
+            val |= 1 << 1
+        if user:
+            val |= 1 << 2
+        if pwt:
+            val |= 1 << 3
+        if pcd:
+            val |= 1 << 4
+        if accessed:
+            val |= 1 << 5
+        if dirty:
+            val |= 1 << 6
+        if huge_page:
+            val |= 1 << 7
+        if global_bit:
+            val |= 1 << 8
+        val |= addr_field << 12
+        if xd:
+            val |= 1 << 63
+        return val
+
+    @staticmethod
+    def decode_entry(raw: int) -> Dict[str, Any]:
+        return {
+            "present": bool((raw >> 0) & 1),
+            "writable": bool((raw >> 1) & 1),
+            "user": bool((raw >> 2) & 1),
+            "pwt": bool((raw >> 3) & 1),
+            "pcd": bool((raw >> 4) & 1),
+            "accessed": bool((raw >> 5) & 1),
+            "dirty": bool((raw >> 6) & 1),
+            "huge_page": bool((raw >> 7) & 1),
+            "global": bool((raw >> 8) & 1),
+            "avl_low": (raw >> 9) & 0x7,
+            "addr_field": (raw >> 12) & ((1 << 40) - 1),
+            "phys_base": ((raw >> 12) & ((1 << 40) - 1)) << 12,
+            "avl_high": (raw >> 52) & 0x7FF,
+            "xd": bool((raw >> 63) & 1),
+        }
+
+    @classmethod
+    def walk_tables(
+        cls,
+        tables: Dict[int, List[int]],
+        cr3_raw: int,
+        vaddr: int,
+        access: str = "read",
+        is_user: bool = False,
+        nxe_enabled: bool = True,
+        max_phy_addr: int = 48,
+    ) -> Dict[str, Any]:
+        """Simulate hardware 4-level page walk with fault decoding."""
+        parts = cls.split_address(vaddr)
+        if not cls.is_canonical48(vaddr):
+            return {"fault": "GP", "pf_error": None, "parts": parts, "steps": []}
+
+        cr3_base = cr3_raw & ~0xFFF
+        max_mask = 0 if max_phy_addr >= 52 else ((1 << 52) - (1 << max_phy_addr))
+
+        def make_pf(present_fault: bool, rsvd: bool = False) -> int:
+            err = cls.PF_PRESENT if present_fault else 0
+            if access == "write":
+                err |= cls.PF_WRITE
+            if is_user:
+                err |= cls.PF_USER
+            if rsvd:
+                err |= cls.PF_RSVD
+            if access == "exec":
+                err |= cls.PF_IFETCH
+            return err
+
+        cur_base = cr3_base
+        rw_eff = True
+        us_eff = True
+        xd_eff = False
+        level_keys = {4: "pml4", 3: "pdp", 2: "pd", 1: "pt"}
+        steps: List[Dict[str, Any]] = []
+
+        for level in (4, 3, 2, 1):
+            idx = parts[level_keys[level]]
+            raw = tables[cur_base][idx]
+            dec = cls.decode_entry(raw)
+            steps.append({"level": level, "name": level_keys[level].upper(), "index": idx, "entry": raw})
+
+            if not dec["present"]:
+                return {"fault": "PF", "pf_error": make_pf(False), "parts": parts, "steps": steps}
+
+            rsvd = ((dec["phys_base"] & max_mask) != 0) or (level == 4 and dec["huge_page"]) or (not nxe_enabled and dec["xd"])
+            if rsvd:
+                return {"fault": "PF", "pf_error": make_pf(True, rsvd=True), "parts": parts, "steps": steps}
+
+            rw_eff = rw_eff and dec["writable"]
+            us_eff = us_eff and dec["user"]
+            xd_eff = xd_eff or (nxe_enabled and dec["xd"])
+
+            is_leaf = (level == 1) or (level in (2, 3) and dec["huge_page"])
+            if is_leaf:
+                if is_user and not us_eff:
+                    return {"fault": "PF", "pf_error": make_pf(True), "parts": parts, "steps": steps}
+                if access == "write" and not rw_eff:
+                    return {"fault": "PF", "pf_error": make_pf(True), "parts": parts, "steps": steps}
+                if access == "exec" and xd_eff:
+                    return {"fault": "PF", "pf_error": make_pf(True), "parts": parts, "steps": steps}
+
+                if level == 1:
+                    phys = dec["phys_base"] | (vaddr & 0xFFF)
+                elif level == 2:
+                    phys = (dec["phys_base"] & ~(cls.PAGE_SIZE_2M - 1)) | (vaddr & (cls.PAGE_SIZE_2M - 1))
+                else:
+                    phys = (dec["phys_base"] & ~(cls.PAGE_SIZE_1G - 1)) | (vaddr & (cls.PAGE_SIZE_1G - 1))
+
+                return {
+                    "fault": None,
+                    "pf_error": 0,
+                    "leaf_level": level,
+                    "phys_addr": phys,
+                    "eff_writable": rw_eff,
+                    "eff_user": us_eff,
+                    "eff_xd": xd_eff,
+                    "parts": parts,
+                    "steps": steps,
+                }
+            cur_base = dec["phys_base"]
+
+        return {"fault": "PF", "pf_error": make_pf(False), "parts": parts, "steps": steps}
+
+    @classmethod
+    def build_demo_tables(cls) -> Tuple[int, Dict[int, List[int]]]:
+        """Create deterministic 4-level page tables mirroring ch8 + ch19.4 examples."""
+        pml4 = 0x1000
+        pdp_kern = 0x2000
+        pd_kern = 0x3000
+        pdp_app = 0x4000
+        pd_app = 0x5000
+        pt_app = 0x6000
+        tables = {addr: [0] * 512 for addr in (pml4, pdp_kern, pd_kern, pdp_app, pd_app, pt_app)}
+
+        tables[pml4][0] = cls.encode_entry(pdp_kern, writable=True, user=False)
+        tables[pdp_kern][0] = cls.encode_entry(pd_kern, writable=True, user=False)
+        tables[pd_kern][0] = cls.encode_entry(0x0, writable=True, user=False, huge_page=True, global_bit=True)
+
+        tables[pml4][256] = cls.encode_entry(pdp_app, writable=True, user=True)
+        tables[pdp_app][0] = cls.encode_entry(pd_app, writable=True, user=True)
+        tables[pd_app][1] = cls.encode_entry(pt_app, writable=True, user=True)
+        tables[pt_app][257] = cls.encode_entry(0x0023_4000, writable=True, user=False, xd=True)
+        tables[pt_app][258] = cls.encode_entry(0x0023_5000, writable=False, user=True, xd=False)
+        tables[pdp_app][3] = cls.encode_entry(0x4000_0000, writable=True, user=False, huge_page=True)
+        tables[pml4][257] = cls.encode_entry(0x0050_0000, writable=True, user=False, huge_page=True)  # RSVD test
+        return pml4, tables
+
+
+def generate_ch19_10_linear_address_4level_bits(output_path: str | Path) -> Path:
+    """Figure 19.10: 64-bit LinearAddress4Level bit ruler, span chart, and worked examples."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.10: 48-bit 仮想アドレスの 9+9+9+9+12 ビット構造と各階層のカバー範囲",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.18, 1.0], width_ratios=[1.0, 1.25], hspace=0.34, wspace=0.22)
+
+    # Top spanning panel: 64-bit ruler
+    ax_top = fig.add_subplot(gs[0, :])
+    ax_top.set_xlim(0, 64)
+    ax_top.set_ylim(0, 5.95)
+    ax_top.axis("off")
+    ax_top.set_title("A. LinearAddress4Level (kernel/paging.hpp) ビット配置と具体アドレス分解", fontsize=10.5, fontweight="bold", color="#1A237E", pad=4)
+
+    cur_x = 0.0
+    demo_parts = FourLevelPagingBitSimulator.split_address(0xFFFF_8000_FFFF_0000)
+    large_parts = FourLevelPagingBitSimulator.split_address(0xFFFF_8000_0030_1ABC)
+    key_map = {-1: "upper", 4: "pml4", 3: "pdp", 2: "pd", 1: "pt", 0: "offset"}
+    bit_ranges = [(63, 48), (47, 39), (38, 30), (29, 21), (20, 12), (11, 0)]
+
+    for field, (hi, lo) in zip(Section19_4PagingBitCatalog.LINEAR_FIELDS, bit_ranges):
+        w = float(field["width"])
+        # Header box
+        ax_top.add_patch(FancyBboxPatch(
+            (cur_x + 0.12, 3.85), w - 0.24, 1.32,
+            boxstyle="round,pad=0.04,rounding_size=0.14",
+            facecolor=field["color"], edgecolor="#FFFFFF", lw=1.6, alpha=0.93,
+        ))
+        ax_top.text(cur_x + w / 2, 5.36, f"[{hi}:{lo}]  ({field['width']} bit)", ha="center", va="bottom", fontsize=7.6, color="#37474F", fontweight="bold")
+        ax_top.text(cur_x + w / 2, 4.66, field["name"], ha="center", va="center", fontsize=10.0, color="#FFFFFF", fontweight="bold")
+        lvl_txt = "Sign Ext." if field["level"] == -1 else ("Page Offset" if field["level"] == 0 else f"Level {field['level']}")
+        ax_top.text(cur_x + w / 2, 4.18, lvl_txt, ha="center", va="center", fontsize=7.2, color="#F5F5F5")
+
+        # Value row 1: 0xFFFF_8000_FFFF_0000
+        k = key_map[field["level"]]
+        v1 = demo_parts[k]
+        v1_txt = f"0x{v1:04X}" if field["level"] == -1 else (f"0x{v1:03X}" if field["level"] == 0 else f"{v1}\n(0x{v1:03X})")
+        ax_top.add_patch(Rectangle((cur_x + 0.12, 2.22), w - 0.24, 1.05, facecolor="#E3F2FD", edgecolor=field["color"], lw=1.1))
+        ax_top.text(cur_x + w / 2, 2.74, v1_txt, ha="center", va="center", fontsize=7.6, color="#0D47A1", fontweight="bold", family="DejaVu Sans Mono")
+
+        # Value row 2: 0xFFFF_8000_0030_1ABC
+        v2 = large_parts[k]
+        v2_txt = f"0x{v2:04X}" if field["level"] == -1 else (f"0x{v2:03X}" if field["level"] == 0 else f"{v2}\n(0x{v2:03X})")
+        ax_top.add_patch(Rectangle((cur_x + 0.12, 0.62), w - 0.24, 1.05, facecolor="#FFF3E0", edgecolor=field["color"], lw=1.1))
+        ax_top.text(cur_x + w / 2, 1.14, v2_txt, ha="center", va="center", fontsize=7.6, color="#BF360C", fontweight="bold", family="DejaVu Sans Mono")
+
+        cur_x += w
+
+    ax_top.text(0.15, 3.38, "例1 (書籍): 0xFFFF_8000_FFFF_0000", ha="left", va="bottom", fontsize=7.7, color="#0D47A1", fontweight="bold")
+    ax_top.text(0.15, 1.78, "例2 (large .bss): 0xFFFF_8000_0030_1ABC", ha="left", va="bottom", fontsize=7.7, color="#BF360C", fontweight="bold")
+    ax_top.annotate(
+        "bit 47 を [63:48] へ符号拡張 (1→0xFFFF / 0→0x0000)",
+        xy=(16.0, 3.83), xytext=(16.0, 0.10),
+        ha="center", va="bottom", fontsize=7.4, color="#37474F", fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color="#546E7A", lw=1.1, ls="--"),
+    )
+
+    # Bottom-left: Coverage span per table level (log2)
+    ax_span = fig.add_subplot(gs[1, 0])
+    levels = ["PT 1枠\n(4 KiB)", "PD 1枠\n(2 MiB)", "PDP 1枠\n(1 GiB)", "PML4 1枠\n(512 GiB)", "全48-bit\n(256 TiB)"]
+    exponents = [12, 21, 30, 39, 48]
+    colors = ["#1976D2", "#388E3C", "#F57C00", "#D32F2F", "#455A64"]
+    y_pos = np.arange(len(levels))
+
+    ax_span.set_facecolor("#FFFFFF")
+    bars = ax_span.barh(y_pos, exponents, color=colors, height=0.58, edgecolor="#FFFFFF")
+    ax_span.set_yticks(y_pos)
+    ax_span.set_yticklabels(levels, fontsize=8.1, fontweight="bold")
+    ax_span.set_xlim(0, 62)
+    ax_span.set_xlabel("カバーするアドレス幅 (log2 バイト数)", fontsize=8.4)
+    ax_span.set_title("B. 各階層エントリ1枠のカバー範囲 (×512倍ずつ拡大)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_span.grid(axis="x", linestyle="--", alpha=0.4)
+
+    for b, exp in zip(bars, exponents):
+        ax_span.text(exp + 1.0, b.get_y() + b.get_height() / 2, f"2^{exp} B", va="center", ha="left", fontsize=7.8, color="#263238", fontweight="bold", family="DejaVu Sans Mono")
+
+    # Bottom-right: Worked examples table
+    ax_tbl = fig.add_subplot(gs[1, 1])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("C. 代表アドレスの 4階層インデックス一覧", fontsize=10.0, fontweight="bold", color="#1A237E", pad=4)
+
+    samples = [
+        ("Kernel 1 MiB", 0x0000_0000_0010_0000, "OK (前半)"),
+        ("day19a 実ベース", 0xFFFF_8000_0000_0000, "OK (後半)"),
+        ("書籍デモ例", 0xFFFF_8000_FFFF_0000, "OK (後半)"),
+        ("large .bss 内", 0xFFFF_8000_0030_1ABC, "OK (後半)"),
+        ("非正規トラップ", 0x0000_8000_0000_0000, "#GP(0)!"),
+    ]
+    rows = []
+    for label, addr, status in samples:
+        sp = FourLevelPagingBitSimulator.split_address(addr)
+        rows.append([
+            label,
+            f"0x{addr:016X}",
+            f"{sp['pml4']}",
+            f"{sp['pdp']}",
+            f"{sp['pd']}",
+            f"{sp['pt']}",
+            f"0x{sp['offset']:03X}",
+            status,
+        ])
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["用途", "仮想アドレス (64-bit)", "PML4", "PDP", "PD", "PT", "Offset", "正規性"],
+        colWidths=[0.17, 0.29, 0.08, 0.07, 0.07, 0.07, 0.11, 0.14],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.2)
+    tbl.scale(1.0, 1.95)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            bg = "#FFEBEE" if r == 5 else ("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            cell.set_facecolor(bg)
+            if c == 1:
+                cell.set_text_props(family="DejaVu Sans Mono", fontsize=6.6, color="#0D47A1" if r < 5 else "#B71C1C")
+            elif c == 7:
+                cell.set_text_props(fontweight="bold", color="#B71C1C" if r == 5 else "#2E7D32", fontsize=7.0)
+            elif c == 0:
+                cell.set_text_props(fontweight="bold", fontsize=7.2)
+
+    fig.subplots_adjust(left=0.075, right=0.97, top=0.89, bottom=0.07)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_11_pagemap_entry_and_4level_walk(output_path: str | Path) -> Path:
+    """Figure 19.11: 64-bit PageMapEntry layout and 4 KiB vs 2 MiB hardware walk."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 7.6), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.11: PageMapEntry 64-bit 構造と 4階層ページウォーク (4 KiB vs 2 MiB)",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.02, 1.32], hspace=0.28)
+
+    # Top panel: PageMapEntry 64-bit layout (compressed visual widths for readability)
+    ax_e = fig.add_subplot(gs[0])
+    ax_e.set_xlim(0, 14.0)
+    ax_e.set_ylim(0, 4.3)
+    ax_e.axis("off")
+    ax_e.set_title("A. PageMapEntry (8 B × 512 = 4 KiB/テーブル) のビットフィールドと bit 7 の多重意味", fontsize=10.5, fontweight="bold", color="#1A237E", pad=4)
+
+    # Draw proportional-readable widths summing to 13.4
+    vis_widths = [0.68, 1.15, 4.10, 0.72, 0.68, 0.85, 0.64, 0.64, 0.74, 0.74, 0.78, 0.84, 0.84]
+    cur = 0.30
+    ps_center = 0.0
+    for field, w in zip(Section19_4PagingBitCatalog.ENTRY_FIELDS, vis_widths):
+        ax_e.add_patch(FancyBboxPatch(
+            (cur + 0.03, 1.90), w - 0.06, 1.35,
+            boxstyle="round,pad=0.02,rounding_size=0.08",
+            facecolor=field["color"], edgecolor="#FFFFFF", lw=1.2, alpha=0.93,
+        ))
+        ax_e.text(cur + w / 2, 3.38, field["bits"], ha="center", va="bottom", fontsize=6.7, color="#37474F", fontweight="bold", family="DejaVu Sans Mono")
+        ax_e.text(cur + w / 2, 2.58, field["name"], ha="center", va="center", fontsize=7.6 if w > 1.0 else 6.9, color="#FFFFFF", fontweight="bold")
+        if field["name"] == "PS/PAT":
+            ps_center = cur + w / 2
+        cur += w
+
+    # Annotate bit 7 level-specific meaning
+    ax_e.add_patch(FancyBboxPatch(
+        (5.55, 0.25), 7.85, 1.06,
+        boxstyle="round,pad=0.05,rounding_size=0.10",
+        facecolor="#FFF8E1", edgecolor="#EF6C00", lw=1.3,
+    ))
+    ax_e.text(
+        9.47, 0.78,
+        "bit 7 (PS / PAT) は階層により意味が変化:\n"
+        "PML4: 0 必須 (1 は RSVD 違反 #PF)  |  PDP: 1 GiB Huge Page  |  PD: 2 MiB (ch8 0x083)  |  PT: PAT",
+        ha="center", va="center", fontsize=7.1, color="#BF360C", fontweight="bold", linespacing=1.45,
+    )
+    ax_e.annotate("", xy=(ps_center, 1.88), xytext=(ps_center, 1.33), arrowprops=dict(arrowstyle="->", color="#EF6C00", lw=1.4))
+
+    # Annotate addr >> 12
+    ax_e.add_patch(FancyBboxPatch(
+        (0.35, 0.25), 4.95, 1.06,
+        boxstyle="round,pad=0.05,rounding_size=0.10",
+        facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.3,
+    ))
+    ax_e.text(
+        2.82, 0.78,
+        "bits[51:12] = 物理アドレス >> 12 (下位 12 bit は常に 0 想定)\n"
+        "Pointer() = bits.addr << 12  (シフト忘れ = 監査 B1)",
+        ha="center", va="center", fontsize=7.1, color="#0D47A1", fontweight="bold", linespacing=1.45,
+    )
+    ax_e.annotate("", xy=(4.15, 1.88), xytext=(3.10, 1.33), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.4))
+
+    # Bottom panel: Walk diagram (4 KiB app walk vs 2 MiB kernel walk)
+    ax_w = fig.add_subplot(gs[1])
+    ax_w.set_xlim(0, 14.0)
+    ax_w.set_ylim(0, 4.9)
+    ax_w.axis("off")
+    ax_w.set_title("B. CR3 起点のハードウェア・ページウォーク比較 (上: 4 KiB アプリ / 下: 2 MiB カーネル恒等)", fontsize=10.5, fontweight="bold", color="#1A237E", pad=4)
+
+    def draw_node(x: float, y: float, w: float, h: float, title: str, body: str, fc: str, ec: str, tc: str = "#263238") -> None:
+        ax_w.add_patch(FancyBboxPatch(
+            (x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.11",
+            facecolor=fc, edgecolor=ec, lw=1.5,
+        ))
+        ax_w.text(x + w / 2, y + h * 0.70, title, ha="center", va="center", fontsize=8.0, fontweight="bold", color=tc)
+        ax_w.text(x + w / 2, y + h * 0.31, body, ha="center", va="center", fontsize=6.6, color="#37474F", linespacing=1.28)
+
+    # Upper track: 4 KiB app walk (0xFFFF_8000_0030_1ABC -> 0x0023_4ABC)
+    ax_w.text(0.35, 4.46, "上段: apps/large 4 KiB ページウォーク  (0xFFFF_8000_0030_1ABC → 0x0023_4ABC)", fontsize=8.2, fontweight="bold", color="#0D47A1")
+    top_nodes = [
+        (0.35, 2.95, 1.55, 1.25, "CR3", "mask ~0xFFF\n(PCID除外)", "#ECEFF1", "#455A64", "#263238"),
+        (2.30, 2.95, 1.75, 1.25, "PML4", "idx = 256\nPS=0 (L4)", "#FFEBEE", "#D32F2F", "#B71C1C"),
+        (4.45, 2.95, 1.75, 1.25, "PDP", "idx = 0\nPS=0 (L3)", "#FFF3E0", "#F57C00", "#E65100"),
+        (6.60, 2.95, 1.75, 1.25, "PD", "idx = 1\nPS=0 (L2)", "#E8F5E9", "#388E3C", "#1B5E20"),
+        (8.75, 2.95, 1.80, 1.25, "PT (葉)", "idx = 257\n0x0023_4000", "#E3F2FD", "#1976D2", "#0D47A1"),
+        (11.00, 2.95, 2.55, 1.25, "物理バイト到達", "0x0023_4000 | 0xABC\n= 0x0023_4ABC", "#F3E5F5", "#7B1FA2", "#4A148C"),
+    ]
+    for n in top_nodes:
+        draw_node(*n)
+    for i in range(len(top_nodes) - 1):
+        x1 = top_nodes[i][0] + top_nodes[i][2]
+        x2 = top_nodes[i + 1][0]
+        ax_w.annotate("", xy=(x2, 3.58), xytext=(x1, 3.58), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.7))
+
+    # Lower track: 2 MiB kernel identity walk (0x0010_0000 -> 0x0010_0000)
+    ax_w.text(0.35, 2.15, "下段: ch8 カーネル 2 MiB Huge Page 恒等ウォーク  (0x0010_0000 → 0x0010_0000, エントリ = 0x083)", fontsize=8.2, fontweight="bold", color="#1B5E20")
+    bot_nodes = [
+        (0.35, 0.62, 1.55, 1.25, "CR3", "同一ルート\n(共有 PML4)", "#ECEFF1", "#455A64", "#263238"),
+        (2.30, 0.62, 1.75, 1.25, "PML4", "idx = 0\n前半 512 GiB", "#FFEBEE", "#D32F2F", "#B71C1C"),
+        (4.45, 0.62, 1.75, 1.25, "PDP", "idx = 0\n先頭 1 GiB", "#FFF3E0", "#F57C00", "#E65100"),
+        (6.60, 0.62, 2.05, 1.25, "PD (葉, PS=1)", "idx = 0, data=0x083\nPT 段をスキップ!", "#C8E6C9", "#2E7D32", "#1B5E20"),
+        (11.00, 0.62, 2.55, 1.25, "2 MiB 物理フレーム", "0x0000_0000 | 0x10_0000\n= 0x0010_0000", "#E0F2F1", "#00796B", "#004D40"),
+    ]
+    for n in bot_nodes:
+        draw_node(*n)
+    for i in range(len(bot_nodes) - 1):
+        x1 = bot_nodes[i][0] + bot_nodes[i][2]
+        x2 = bot_nodes[i + 1][0]
+        ax_w.annotate("", xy=(x2, 1.24), xytext=(x1, 1.24), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.7))
+    ax_w.text(9.82, 1.44, "下位 21 bit\n直接加算", ha="center", va="bottom", fontsize=6.8, color="#2E7D32", fontweight="bold")
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_12_permissions_errors_and_audit_matrix(output_path: str | Path) -> Path:
+    """Figure 19.12: Hierarchical permissions, #PF/#GP decoding, and audit matrix B1-B6."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.12: 4階層権限合成・#PF/#GP エラーコード復号と監査マトリクス (B1〜B6)",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.02, 1.12], width_ratios=[1.05, 1.0], hspace=0.33, wspace=0.20)
+
+    # Top-left: Hierarchical permission reduction table
+    ax_perm = fig.add_subplot(gs[0, 0])
+    ax_perm.axis("off")
+    ax_perm.set_title("A. 4階層権限の合成則 (R/W=AND, U/S=AND, XD=OR)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=4)
+
+    perm_rows = [
+        ["day19a アプリ", "RW=1, U=0, XD=0", "RW=1, U=0, XD=0", "RW=1, U=0, XD=0", "Ring0 RWX"],
+        ["ch20 .rodata", "RW=1, U=1, XD=0", "RW=1, U=1, XD=0", "RW=0, U=1, XD=1", "Ring3 RO/NX"],
+        ["ch20 .text", "RW=1, U=1, XD=0", "RW=1, U=1, XD=0", "RW=0, U=1, XD=0", "Ring3 R-X"],
+        ["U/S 遮断罠", "RW=1, U=0, XD=0", "RW=1, U=1, XD=0", "RW=1, U=1, XD=0", "Ring3 不可!"],
+    ]
+    t_perm = ax_perm.table(
+        cellText=perm_rows,
+        colLabels=["ケース", "PML4 / PDP", "PD", "PT (葉)", "実効権限"],
+        colWidths=[0.20, 0.21, 0.21, 0.21, 0.17],
+        loc="center",
+        cellLoc="center",
+    )
+    t_perm.auto_set_font_size(False)
+    t_perm.set_fontsize(6.9)
+    t_perm.scale(1.0, 2.05)
+    for (r, c), cell in t_perm.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.4)
+        else:
+            cell.set_facecolor("#FFEBEE" if (r == 4 and c == 4) else ("#FFFFFF" if r % 2 == 1 else "#F5F7FA"))
+            if c == 0:
+                cell.set_text_props(fontweight="bold", fontsize=7.0)
+            elif c == 4:
+                col = "#B71C1C" if r == 4 else ("#E65100" if r == 1 else "#2E7D32")
+                cell.set_text_props(fontweight="bold", color=col, fontsize=7.0)
+
+    # Top-right: #PF error code bits & fault examples
+    ax_pf = fig.add_subplot(gs[0, 1])
+    ax_pf.axis("off")
+    ax_pf.set_title("B. 代表的な例外と #PF エラーコード (I/D, RSVD, U/S, W/R, P)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=4)
+
+    pf_rows = [
+        ["非正規アドレス", "#GP(0)", "vec 13", "bits[63:48] 不正"],
+        ["未マップ領域読取", "#PF", "0x00", "P=0 (Not-Present)"],
+        ["Ring3 → Ring0 読取", "#PF", "0x05", "P=1 | U/S=1"],
+        ["Ring3 → RO 書込", "#PF", "0x07", "P=1 | W/R=1 | U/S=1"],
+        ["PML4 PS=1 違反", "#PF", "0x09", "P=1 | RSVD=1"],
+        ["XD=1 命令フェッチ", "#PF", "0x11", "P=1 | I/D=1"],
+    ]
+    t_pf = ax_pf.table(
+        cellText=pf_rows,
+        colLabels=["シナリオ", "例外", "コード", "ビット内訳"],
+        colWidths=[0.30, 0.14, 0.14, 0.42],
+        loc="center",
+        cellLoc="center",
+    )
+    t_pf.auto_set_font_size(False)
+    t_pf.set_fontsize(7.0)
+    t_pf.scale(1.0, 1.52)
+    for (r, c), cell in t_pf.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#37474F")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.4)
+        else:
+            cell.set_facecolor("#FFF3E0" if r == 1 else ("#FFFFFF" if r % 2 == 1 else "#F5F7FA"))
+            if c == 1:
+                cell.set_text_props(fontweight="bold", color="#BF360C" if r == 1 else "#B71C1C")
+            elif c == 2:
+                cell.set_text_props(family="DejaVu Sans Mono", fontweight="bold", color="#0D47A1")
+
+    # Bottom spanning: Audit matrix B1-B6
+    ax_tbl = fig.add_subplot(gs[1, :])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("C. kernel/paging.hpp ビット構造 監査マトリクス (B1〜B6)", fontsize=10.5, fontweight="bold", color="#1A237E", pad=4)
+
+    rows = [
+        [p["id"], p["title"], p["severity"], p["detail"], p["fix"]]
+        for p in Section19_4PagingBitCatalog.AUDIT_PITFALLS
+    ]
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["ID", "監査項目", "重要度", "ビット操作上の落とし穴・CPU 挙動", "対策"],
+        colWidths=[0.05, 0.25, 0.08, 0.46, 0.16],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.2)
+    tbl.scale(1.0, 1.58)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.9)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=7.1)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = rows[r - 1][2]
+                col = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=col, fontweight="bold")
+            elif c == 3:
+                cell.set_text_props(ha="left", fontsize=7.0)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
