@@ -453,6 +453,9 @@ add_test(NAME test_ch19_setup_pagemaps COMMAND ch19_setup_pagemaps)
 add_executable(ch19_clean_pagemaps src/ch19/os_chapter19_clean_pagemaps.cpp)
 add_test(NAME test_ch19_clean_pagemaps COMMAND ch19_clean_pagemaps)
 
+add_executable(ch19_os_chapter19_exercises src/ch19/os_chapter19_exercises.cpp)
+add_test(NAME test_ch19_os_chapter19_exercises COMMAND ch19_os_chapter19_exercises)
+
 
 
 

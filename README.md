@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1038%20passed%20(ch19%2041%2F41)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-62.7%25%20(143%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-1043%20passed%20(ch19%2046%2F46)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-63.2%25%20(144%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -106,7 +106,7 @@ cmake --build build
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | [`17_Exercises.ipynb`](17/17_Exercises.ipynb) | `[x]` 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機、標準ライブラリ | [`18_Exercises.ipynb`](18/18_Exercises.ipynb) | `[x]` 完了 (5/5) |
-| **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[-]` 進行中 (8/9) |
+| **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | [`19_Exercises.ipynb`](19/19_Exercises.ipynb) | `[x]` 完了 (9/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST、`PutString`、`SyscallExit`、スタック復帰、ウィンドウ生成API | `21_Exercises.ipynb` | `[ ]` 未着手 (0/10) |
 | **第22章** | グラフィックとイベント(1) | 7 | `day22a`–`22g` | `exit()`、矩形・ブレゼンハム線分描画、`ReadEvent`キー待機 | `22_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
@@ -366,6 +366,7 @@ cmake --build build
 | [`19.6_Loading_ELF_with_Dynamic_Page_Allocation.ipynb`](19/19.6_Loading_ELF_with_Dynamic_Page_Allocation.ipynb) | 19.6 アプリケーションのロード（`osbook_day19a` `4702a59`〜`d496eb8`・`fat::LoadFile`/`LoadELF`/`CopyLoadSegments`・`ET_EXEC` 検証・`.bss` ゼロクリア・非整列 `p_vaddr` ページ数不足 `L1`・一括 vs セグメント単位 2 MiB ギャップ `513→3` ページ **171× 節約**・同一ページ共有冪等性・監査 `L1`〜`L6`・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.6_Loading_ELF_with_Dynamic_Page_Allocation.ipynb) |
 | [`19.7_Implementing_SetupPageMaps.ipynb`](19/19.7_Implementing_SetupPageMaps.ipynb) | 19.7 階層ページング構造の設定（`osbook_day19a` `4c78f4c → 4702a59 → d8ad9fd`・`NewPageMap`/`SetNewPageMapIfNotPresent`/再帰 `SetupPageMap`/`SetupPageMaps`・閉形式フレーム数 (`rpn` 5 / `large` 772 / `16 MiB` 4,106 / PD境界 8 / PDPT境界 8)・冪等再利用・監査 `S1`〜`S6` (`PML4[511]` 打ち切り/`SetPart=0` 欠落 510 ページ飛び/OOM リーク 4→0 枠/`CR3` 12bit マスク/`RW=1` 上書き)・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.7_Implementing_SetupPageMaps.ipynb) |
 | [`19.8_Cleaning_Up_Page_Tables_and_Structured_Bindings.ipynb`](19/19.8_Cleaning_Up_Page_Tables_and_Structured_Bindings.ipynb) | 19.8 階層ページング構造の片付け (含 コラム19.2: 構造化束縛)（`osbook_day19a` `4c78f4c → 4702a59 → d8ad9fd → 89b6e0c`・後順 DFS `CleanPageMap`/`CleanPageMaps`・6 ワークロード全解放 (`active_after=0`/`tlb_after=0`)・コラム 19.2 構造化束縛 (`WithError<T>`/3対象/隠し変数/コピー vs 参照/C++20 ラムダ捕捉/`err` シャドーイング)・監査 `C1`〜`C6` (`present` 消失/TLB 未フラッシュ/Pre-order 3枠リーク/OOM 4枠リーク & `data=0`/NX 除算罠 & `PS=1`/`CR3` マスク)・C++20/ASan/UBSan/CMake/`ctest`・300 DPI 図版3枚） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19.8_Cleaning_Up_Page_Tables_and_Structured_Bindings.ipynb) |
+| [`19_Exercises.ipynb`](19/19_Exercises.ipynb) | 第19章 演習問題（19.1〜19.8 + コラム 19.1・19.2 `osbook_day18d` → `day19a` 全11コミット・15ファイル `+346/-41`・48監査項目総合演習：6組衝突 & `.bss` 804 B 欠落、TLB EAT `87.4` vs `401.0 ns` & 正規48bit `#GP`/`#PF`、`kInvalidFormat`/`kFrameTooSmall` & `LoadFile` offset撤去、`9+9+9+9+12` & `0x200083`、Higher-Half `0xffff800000000000` & `-mcmodel=large`、非整列 `p_vaddr` & 2 MiB ギャップ `513→3` (**171×**)、`SetupPageMaps` 閉形式 (`rpn` 5 / `large` 772 / `16 MiB` 4,106) & 冪等再利用、`CleanPageMaps` 後順DFS全解放 (`active=0`/`stale_tlb=0`) & NX 除算罠 (`256`)・C++20/ASan/UBSan/CMake/`ctest`（警告ゼロ・9/9）・300 DPI 図版2枚・16問自己採点テスト(100%)・8軸レーダーチャート） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/19/19_Exercises.ipynb) |
 
 
 

@@ -82674,3 +82674,591 @@ def generate_ch19_24_cleanup_guards_and_audit_matrix(output_path: Path) -> Path:
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19 Comprehensive Exercises (19.1〜19.8 + Column 19.1 & Column 19.2)
+# ==============================================================================
+
+
+@dataclass
+class Chapter19QuizQuestion:
+    """Single multiple-choice question for Chapter 19 comprehensive quiz."""
+
+    question_id: str
+    section: str
+    prompt: str
+    options: list[str]
+    correct_index: int
+    explanation: str
+
+
+class Chapter19Quiz:
+    """16-question comprehensive quiz covering Chapter 19.1〜19.8 + Columns 19.1/19.2."""
+
+    def __init__(self) -> None:
+        self.questions: list[Chapter19QuizQuestion] = [
+            Chapter19QuizQuestion(
+                question_id="Q19.1a",
+                section="19.1",
+                prompt="osbook_day18d の 64 GiB 恒等マッピング下で固定 --image-base を持つ複数アプリを実行するとき、最も直接的な障害はどれか？",
+                options=[
+                    "仮想アドレスと物理アドレスが一致するため、同一ロード先アドレスで衝突・上書きが発生する",
+                    "ELF64 ヘッダの e_machine フィールドが 32-bit 値に切り捨てられる",
+                    "UEFI GOP フレームバッファのピクセルフォーマットが自動的に BGR へ変わる",
+                    "FAT32 のクラスタ番号が 2 未満へ巻き戻る",
+                ],
+                correct_index=0,
+                explanation="恒等マッピングでは仮想アドレス = 物理アドレスのため、固定リンクアドレスのアプリを別物理フレームへ配置しても実行時に解決できず衝突します。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.1b",
+                section="19.1",
+                prompt="day18d の ExecuteFile() が &file_buf[0] + e_entry を直接呼ぶ際の P1 の問題はどれか？",
+                options=[
+                    "Local APIC の EOI レジスタがクリアされない",
+                    "System V ABI の引数レジスタ RDI/RSI が逆順になる",
+                    "p_offset != p_vaddr の場合のエントリーズレと .bss 領域の未確保・未ゼロクリアが起きる",
+                    "newlib の strcmp() が符号なし比較に固定される",
+                ],
+                correct_index=2,
+                explanation="ELF の PT_LOAD を配置せず生バッファへジャンプすると、p_offset と p_vaddr の差分ズレに加え、ファイルに含まれない .bss (p_memsz - p_filesz) が欠落します。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.2a",
+                section="19.2",
+                prompt="TLB ヒット率 98%、TLB 1 ns、主メモリ 80 ns、4 階層ページウォーク時の実効メモリアクセス時間 (EAT) はどれか？",
+                options=[
+                    "81.0 ns",
+                    "401.0 ns",
+                    "321.0 ns",
+                    "87.4 ns",
+                ],
+                correct_index=3,
+                explanation="ヒット時は 1+80=81 ns、ミス時は 1+4*80+80=401 ns。したがって EAT = 0.98*81 + 0.02*401 = 79.38 + 8.02 = 87.4 ns です。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.2b",
+                section="19.2",
+                prompt="コラム 19.1「事実上のアドレス」および x86-64 正規アドレス規定について正しい記述はどれか？",
+                options=[
+                    "非正規アドレスへアクセスすると #PF (ベクタ 14) のみが必ず発生する",
+                    "x86-64 のリニアアドレスは bits[63:48] が bit 47 の符号拡張と一致しなければならず、違反は通常 #GP (ベクタ 13) を引き起こす",
+                    "セグメントベースを 0 にしたフラットモデルでも論理アドレスは物理アドレスと完全に同義である",
+                    "QEMU の xp コマンドは仮想アドレスを gva2gpa なしで直接解釈する",
+                ],
+                correct_index=1,
+                explanation="48-bit 正規アドレス規約では bits[63:48] が bit 47 のコピーでなければならず、非正規ホール (0x00008000...〜0xFFFF7FFF...) へのアクセスは #GP(0) となります。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.3a",
+                section="19.3",
+                prompt="osbook_day19a で kernel/error.hpp に新規追加された 2 つの Error::Code 列挙子はどれか？",
+                options=[
+                    "kNoSuchFile と kDiskFull",
+                    "kPageFault と kOutOfTLB",
+                    "kInvalidFormat と kFrameTooSmall",
+                    "kAccessDenied と kAlignmentError",
+                ],
+                correct_index=2,
+                explanation="day19a では ELF 形式・配置検証用の kInvalidFormat とフレーム不足用の kFrameTooSmall が追加されました。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.3b",
+                section="19.3",
+                prompt="osbook_day19a のコミット d496eb8 で fat::LoadFile() に対して行われた変更はどれか？",
+                options=[
+                    "FAT12 対応のための 12-bit 展開ループを追加した",
+                    "28-bit マスクを撤廃して 32-bit 生値を返すようにした",
+                    "ファイル読み込みの上限を 4 KiB 固定にした",
+                    "不要になった offset 引数を撤去し、クラスタチェーン先頭からバッファへコピーする単純な API にした",
+                ],
+                correct_index=3,
+                explanation="d496eb8 'remove offset parameter from LoadFile' により LoadFile(void* buf, size_t len, const DirectoryEntry& entry) へ整理されました。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.4a",
+                section="19.4",
+                prompt="仮想アドレス 0xFFFF8000FFFF0123 を 4 階層 (9+9+9+9+12) で分解したときの (pml4, pdp, pd, pt, offset) はどれか？",
+                options=[
+                    "(256, 3, 511, 496, 0x123)",
+                    "(511, 0, 511, 496, 0x123)",
+                    "(256, 0, 511, 496, 0x123)",
+                    "(256, 3, 0, 496, 0x123)",
+                ],
+                correct_index=0,
+                explanation="bits[47:39]=256, bits[38:30]=3, bits[29:21]=511, bits[20:12]=496, bits[11:0]=0x123 です。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.4b",
+                section="19.4",
+                prompt="MikanOS の 2 MiB Huge Page 恒等マッピングエントリ値 0x200083 で立っている制御ビットの組合せはどれか？",
+                options=[
+                    "Present (bit 0) のみ",
+                    "Present (bit 0) + Writable (bit 1) + Huge Page/PS (bit 7)",
+                    "Present (bit 0) + User (bit 2) + XD (bit 63)",
+                    "Present (bit 0) + Global (bit 8) + PWT (bit 3)",
+                ],
+                correct_index=1,
+                explanation="0x083 = (1<<7) | (1<<1) | (1<<0) = PS | RW | P です。User (bit 2) は立っていないため Ring 0 専用です。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.5a",
+                section="19.5",
+                prompt="osbook_day19a の apps/Makefile.elfapp が --image-base 0xffff800000000000 と組み合わせて指定するコードモデルと理由はどれか？",
+                options=[
+                    "-mcmodel=small（32-bit 符号付き即値で全 64-bit 空間へ到達できるため）",
+                    "-mcmodel=kernel（Lower-Half 0x0 付近へ配置するため）",
+                    "-mcmodel=large（0xffff800000000000 は 32-bit 符号付き変位の到達範囲外で R_X86_64_32S オーバーフローを防ぐため）",
+                    "-mcmodel=tiny（.bss セクションを完全に除去するため）",
+                ],
+                correct_index=2,
+                explanation="0xffff800000000000 は符号付き 32-bit 範囲 [-2 GiB, +2 GiB) 外のため、movabs 64-bit 即値を使う -mcmodel=large が必要です。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.5b",
+                section="19.5",
+                prompt="48-bit 正規仮想アドレス空間において、非正規ホール (Non-Canonical Hole) の大きさは何バイトか？",
+                options=[
+                    "0x0000800000000000 バイト (128 TiB)",
+                    "0x0001000000000000 バイト (256 TiB)",
+                    "0x0000001000000000 バイト (64 GiB)",
+                    "0xFFFF000000000000 バイト (16 EiB − 256 TiB)",
+                ],
+                correct_index=3,
+                explanation="64-bit 空間全体 2^64 から正規 Lower/Higher Half 合計 2^48 を引いた 0xFFFF000000000000 バイトが非正規ホールです。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.6a",
+                section="19.6",
+                prompt="p_vaddr=0xffff800000000800 (+0x800 非整列), p_memsz=4096 のセグメントが実際に跨ぐ 4 KiB ページ数と day19a 監査 L1 の結果はどれか？",
+                options=[
+                    "実必要 2 ページだが、day19a の (p_memsz + 4095) / 4096 は 1 ページと過小評価する",
+                    "実必要 1 ページで day19a の計算と完全に一致する",
+                    "実必要 3 ページだが day19a は 4 ページ確保する",
+                    "p_memsz が 4096 のときはページ確保が一切不要である",
+                ],
+                correct_index=0,
+                explanation="[0x800, 0x1800) はページ 0 とページ 1 の 2 ページに跨るため、開始オフセットを無視した day19a 計算では 1 ページ不足します。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.6b",
+                section="19.6",
+                prompt="base に 8 KiB、base + 0x200000 に 4 KiB の 2 つの PT_LOAD があるとき、一括確保とセグメント単位確保のページ数比較はどれか？",
+                options=[
+                    "一括 3 ページ vs セグメント単位 3 ページ（差 0）",
+                    "一括 513 ページ vs セグメント単位 3 ページ（510 ページ節約・171× 削減）",
+                    "一括 768 ページ vs セグメント単位 2 ページ（766 ページ節約）",
+                    "一括 512 ページ vs セグメント単位 513 ページ（1 ページ増加）",
+                ],
+                correct_index=1,
+                explanation="2 MiB の仮想ギャップを含め一括確保すると 513 ページ必要ですが、PT_LOAD 単位なら 2+1=3 ページで済み 510 ページ節約できます。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.7a",
+                section="19.7",
+                prompt="apps/large (3 MiB = 768 ページ @ 0xffff800000000000) を SetupPageMaps() でマップするとき、消費する総 4 KiB フレーム数はいくつか？",
+                options=[
+                    "768 枠（テーブル枠は 0）",
+                    "771 枠（data 768 + table 3）",
+                    "772 枠（data 768 + PT 2 + PD 1 + PDPT 1）",
+                    "774 枠（data 768 + PT 4 + PD 1 + PDPT 1）",
+                ],
+                correct_index=2,
+                explanation="768 ページは PT 2 枚 (512+256) にまたがり、共通の PD 1 枚・PDPT 1 枚と合わせて 768 + 2 + 1 + 1 = 772 枠です。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.7b",
+                section="19.7",
+                prompt="SetupPageMap() の再帰で、次のインデックスへ進む際に SetPart(level - 1, 0) を忘れると何が起きるか（監査 S3）？",
+                options=[
+                    "PML4[511] が自動的に 0 へ戻る",
+                    "CR3 の下位 12 ビットフラグが反転する",
+                    "書き込み権限ビットが 0 になる",
+                    "下位レベルが 0 から始まらず前の途中インデックスから継続し、アドレス空間に大規模な飛びが発生する",
+                ],
+                correct_index=3,
+                explanation="PD/PT 境界を越えた後も下位パートの値が残るため、例えば 510 ページ飛びのような未マップ穴が生じてページフォルトの原因になります。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.8a",
+                section="19.8",
+                prompt="CleanPageMaps() が子テーブルを解放してから親テーブルを解放する「後順 DFS (Post-Order)」でなければならない理由はどれか？",
+                options=[
+                    "先に親テーブルを解放すると子テーブルへのポインタ領域が UAF (Use-After-Free) になり、走査不能やリークが起きるため",
+                    "x86-64 CPU が後順でないと HLT 命令を禁止するため",
+                    "FAT32 のクラスタチェーンが逆順リンクのみを持つため",
+                    "CR3 レジスタが子テーブルの物理アドレスを直接保持しているため",
+                ],
+                correct_index=0,
+                explanation="前順 (Pre-order) では親枠を先に Free() してしまうため、子エントリの読み取りが UAF になり、子テーブル・データ枠のリークを招きます。",
+            ),
+            Chapter19QuizQuestion(
+                question_id="Q19.8b",
+                section="19.8",
+                prompt="コラム 19.2「構造化束縛 (C++17)」で `auto [child_map, err] = NewPageMap();` がコンパイルできる前提条件として正しいものはどれか？",
+                options=[
+                    "WithError<T> のメンバーが private で getter 関数を持っていること",
+                    "WithError<T> のすべての非静的データメンバーが public で同一クラスに定義された集約型であること",
+                    "C++20 の concepts を明示的に import していること",
+                    "返り値が必ず std::unique_ptr であること",
+                ],
+                correct_index=1,
+                explanation="構造化束縛の対象は (1) C配列、(2) タプル風型、(3) 全非静的メンバが public な同一クラスの 3 種であり、WithError<T> は (3) に該当します。",
+            ),
+        ]
+
+    def evaluate(self, answers: dict[str, int]) -> dict[str, Any]:
+        """Score submitted answers and compute per-section mastery rates."""
+        section_totals: dict[str, int] = {}
+        section_correct: dict[str, int] = {}
+        details: list[dict[str, Any]] = []
+        correct_count = 0
+
+        for q in self.questions:
+            section_totals[q.section] = section_totals.get(q.section, 0) + 1
+            section_correct.setdefault(q.section, 0)
+            chosen = answers.get(q.question_id, -1)
+            ok = chosen == q.correct_index
+            if ok:
+                correct_count += 1
+                section_correct[q.section] += 1
+            details.append(
+                {
+                    "question_id": q.question_id,
+                    "section": q.section,
+                    "chosen": chosen,
+                    "correct_index": q.correct_index,
+                    "is_correct": ok,
+                    "explanation": q.explanation,
+                }
+            )
+
+        total = len(self.questions)
+        pct = (correct_count / total * 100.0) if total else 0.0
+        mastery_rates = {
+            sec: (section_correct[sec] / section_totals[sec] * 100.0)
+            for sec in sorted(section_totals)
+        }
+        return {
+            "total_questions": total,
+            "correct_count": correct_count,
+            "percentage": pct,
+            "passed": pct >= 80.0,
+            "mastery_rates": mastery_rates,
+            "details": details,
+        }
+
+
+class Chapter19TheoryValidator:
+    """Automated answer validators for Chapter 19 comprehensive exercises."""
+
+    @staticmethod
+    def _check(expected: dict[str, Any], actual: dict[str, Any], label: str) -> tuple[bool, str]:
+        mismatches: list[str] = []
+        for k, exp in expected.items():
+            if k not in actual:
+                mismatches.append(f"{k}: 欠落 (expected={exp!r})")
+            elif isinstance(exp, float):
+                if abs(float(actual[k]) - exp) > 1e-6:
+                    mismatches.append(f"{k}: actual={actual[k]!r} != expected={exp!r}")
+            elif actual[k] != exp:
+                mismatches.append(f"{k}: actual={actual[k]!r} != expected={exp!r}")
+        if mismatches:
+            return False, f"不正解 ({label}): " + "; ".join(mismatches)
+        return True, f"正解! ({label}: 全 {len(expected)} 項目一致)"
+
+    @classmethod
+    def validate_foundations(cls, v: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 19.1 (collision/P1-P6) + 19.2 (MMU/Col19.1/T1-T6)."""
+        expected = {
+            "collision_pairs": 6,
+            "raw_entry_misaligned": True,
+            "raw_bss_missing_bytes": 804,
+            "pitfalls_19_1": 6,
+            "eat_98_ns": 87.4,
+            "eat_00_ns": 401.0,
+            "cross_page_crosses": True,
+            "canonical_examples": 7,
+            "pitfalls_19_2": 6,
+        }
+        return cls._check(expected, v, "19.1 & 19.2 + コラム19.1")
+
+    @classmethod
+    def validate_bits_and_higher_half(cls, v: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 19.3 (day19a overview) + 19.4 (bit structure) + 19.5 (higher-half)."""
+        expected = {
+            "day19a_commits": 11,
+            "rpn_total_frames": 5,
+            "large_total_frames": 772,
+            "pitfalls_19_3": 6,
+            "split_pml4": 256,
+            "split_pdp": 3,
+            "split_pd": 511,
+            "split_pt": 496,
+            "split_offset": 0x123,
+            "huge_2m_entry": 0x200083,
+            "pitfalls_19_4": 6,
+            "non_canonical_hole_bytes": 0xFFFF_0000_0000_0000,
+            "small_model_ok": False,
+            "large_model_ok": True,
+            "pitfalls_19_5": 6,
+        }
+        return cls._check(expected, v, "19.3〜19.5")
+
+    @classmethod
+    def validate_load_setup_clean(cls, v: dict[str, Any]) -> tuple[bool, str]:
+        """Validate 19.6 (ELF load) + 19.7 (SetupPageMaps) + 19.8 (CleanPageMaps/Col19.2)."""
+        expected = {
+            "unaligned_day19a_pages": 1,
+            "unaligned_exact_pages": 2,
+            "gap_bulk_pages": 513,
+            "gap_per_seg_pages": 3,
+            "gap_saved_pages": 510,
+            "pitfalls_19_6": 6,
+            "frames_16mib": 4106,
+            "frames_cross_pd": 8,
+            "frames_cross_pdpt": 8,
+            "idempotent_reuse_alloc": 0,
+            "pitfalls_19_7": 6,
+            "clean_active_after": 0,
+            "clean_stale_tlb": 0,
+            "nx_buggy_frame_id": 2251799813685504,
+            "nx_safe_frame_id": 256,
+            "col19_2_targets": 3,
+            "pitfalls_19_8": 6,
+        }
+        return cls._check(expected, v, "19.6〜19.8 + コラム19.2")
+
+
+def plot_chapter19_exercises_summary(
+    output_path: Path | str = "19/result/fig19_ex1_exercises_summary.png",
+) -> Path:
+    """Generate Chapter 19 comprehensive exercises overview dashboard (4 panels, DPI 300)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, axes = plt.subplots(2, 2, figsize=(16.2, 11.4), dpi=300)
+    fig.patch.set_facecolor("#FAFAFA")
+    fig.suptitle(
+        "第19章 ページング — 総合演習サマリ (osbook_day18d → day19a, 全11コミット・15ファイル +346/-41・48監査項目)",
+        fontsize=13.2,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.975,
+    )
+
+    # Panel 1: Chapter 19 Roadmap (paired cards for readability)
+    ax1 = axes[0, 0]
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_title("1. 第19章 19.1〜19.8 + コラム 19.1・19.2 ロードマップ", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    cards = [
+        ("19.1 衝突問題 & 19.2 アドレス変換 (含 コラム19.1)", "6組衝突・P1〜P6 / TLB EAT 87.4 ns・正規48bit・#GP vs #PF・T1〜T6", "#FCE4EC", "#AD1457"),
+        ("19.3 実行全体像 & 19.4 4階層ビット構造", "day19a 11コミット・kInvalidFormat/kFrameTooSmall・9+9+9+9+12・E/B監査", "#FFF3E0", "#E65100"),
+        ("19.5 後半空間配置 & 19.6 ELF 動的ページロード", "0xffff800000000000・-mcmodel=large / 2 MiB ギャップ 513→3 (171×)・H/L監査", "#E3F2FD", "#1565C0"),
+        ("19.7 SetupPageMaps & 19.8 CleanPageMaps (含 コラム19.2)", "再帰構築 (rpn 5 / large 772 / 16 MiB 4,106) ・後順DFS全解放・構造化束縛・S/C監査", "#E8F5E9", "#2E7D32"),
+    ]
+    y_pos = 0.855
+    for title, desc, bg, border in cards:
+        box = FancyBboxPatch(
+            (0.025, y_pos - 0.08), 0.95, 0.175,
+            boxstyle="round,pad=0.008", facecolor=bg, edgecolor=border, lw=1.3,
+        )
+        ax1.add_patch(box)
+        ax1.text(0.048, y_pos + 0.032, title, fontsize=8.1, fontweight="bold", color=border)
+        ax1.text(0.048, y_pos - 0.032, desc, fontsize=7.0, color="#263238")
+        y_pos -= 0.228
+    ax1.set_xlim(0, 1.0)
+    ax1.set_ylim(0, 1.0)
+    ax1.axis("off")
+
+    # Panel 2: Quiz & Audit coverage donut chart
+    ax2 = axes[0, 1]
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_title("2. 総合演習・監査カバレッジ配分 (全16問 + 48監査項目)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    pie_vals = [2, 2, 2, 2, 2, 2, 2, 2]
+    pie_labels = [
+        "19.1\n(P1〜P6)", "19.2\n(T1〜T6)", "19.3\n(E1〜E6)", "19.4\n(B1〜B6)",
+        "19.5\n(H1〜H6)", "19.6\n(L1〜L6)", "19.7\n(S1〜S6)", "19.8\n(C1〜C6)",
+    ]
+    pie_colors = ["#EC407A", "#AB47BC", "#FB8C00", "#FFA726", "#1E88E5", "#29B6F6", "#43A047", "#66BB6A"]
+    wedges, texts, autotexts = ax2.pie(
+        pie_vals,
+        labels=pie_labels,
+        colors=pie_colors,
+        autopct="%1.1f%%",
+        pctdistance=0.73,
+        startangle=90,
+        wedgeprops={"width": 0.42, "edgecolor": "#FFFFFF", "linewidth": 1.8},
+        textprops={"fontsize": 7.6, "color": "#263238"},
+    )
+    for t in autotexts:
+        t.set_color("#FFFFFF")
+        t.set_fontweight("bold")
+        t.set_fontsize(6.1)
+    ax2.text(0, 0.07, "16問", ha="center", va="center", fontsize=15, fontweight="bold", color="#1A237E")
+    ax2.text(0, -0.14, "48監査項目", ha="center", va="center", fontsize=8.8, color="#455A64")
+
+    # Panel 3: Workload total 4 KiB frame breakdown (log scale: data + table)
+    ax3 = axes[1, 0]
+    ax3.set_facecolor("#FFFFFF")
+    ax3.set_title("3. SetupPageMaps / CleanPageMaps ワークロード別フレーム数 (対数軸)", fontsize=9.8, fontweight="bold", color="#0D47A1", pad=8)
+    wl_labels = [
+        "rpn\n(計5枠)", "2MiB-gap\n(計7枠)", "PD境界\n(計8枠)",
+        "PDPT境界\n(計8枠)", "large\n(計772枠)", "16 MiB\n(計4,106枠)",
+    ]
+    data_frames = [2, 3, 4, 3, 768, 4096]
+    tbl_frames = [3, 4, 4, 5, 4, 10]
+    totals = [d + t for d, t in zip(data_frames, tbl_frames)]
+    xs = np.arange(len(wl_labels))
+    w = 0.36
+    b1 = ax3.bar(xs - w / 2, data_frames, width=w, color="#1976D2", edgecolor="#0D47A1", label="データ枠")
+    b2 = ax3.bar(xs + w / 2, tbl_frames, width=w, color="#F57C00", edgecolor="#E65100", label="テーブル枠 (PT/PD/PDPT)")
+    for rect, v in zip(b1, data_frames):
+        ax3.text(rect.get_x() + rect.get_width() / 2, v * 1.15, f"{v:,}", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#0D47A1")
+    for rect, v in zip(b2, tbl_frames):
+        ax3.text(rect.get_x() + rect.get_width() / 2, v * 1.15, f"{v}", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#BF360C")
+    ax3.set_yscale("log")
+    ax3.set_ylim(1, 18000)
+    ax3.set_xticks(xs)
+    ax3.set_xticklabels(wl_labels, fontsize=7.9)
+    ax3.set_ylabel("4 KiB フレーム数 (log)", fontsize=8.8)
+    ax3.grid(axis="y", which="both", linestyle="--", alpha=0.35)
+    ax3.legend(loc="upper left", fontsize=7.8)
+    summary_txt = "全 6 ワークロード後順解放検証済: 終了後 active=0 / stale_tlb=0"
+    ax3.text(
+        0.02, 0.72, summary_txt, transform=ax3.transAxes,
+        ha="left", va="center", fontsize=7.3, color="#1B5E20", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#E8F5E9", edgecolor="#81C784"),
+    )
+
+    # Panel 4: Key quantitative milestones table
+    ax4 = axes[1, 1]
+    ax4.set_facecolor("#FFFFFF")
+    ax4.set_title("4. 第19章 主要定量マイルストーン (19.1〜19.8)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+    rows = [
+        ["19.1", "固定 base 衝突 & .bss", "6組 / 804 B 欠落", "ページング導入の必然"],
+        ["19.2", "TLB EAT (98% vs 0%)", "87.4 vs 401.0 ns", "4.59× 差 & #GP/#PF"],
+        ["19.3", "day19a 実差分規模", "11 commits / +346/-41", "LoadFile offset 撤去"],
+        ["19.4", "4階層分割 & 2MiB PTE", "(256,3,511,496) / 0x200083", "PS=1 / RW=1 / P=1"],
+        ["19.5", "非正規ホール & model", "0xFFFF000000000000 B", "-mcmodel=large 必須"],
+        ["19.6", "2 MiB ギャップ節約", "513 → 3 ページ", "510 ページ (171×) 削減"],
+        ["19.7", "large / 16 MiB 枠数", "772 枠 / 4,106 枠", "冪等再利用 0 枠確保"],
+        ["19.8", "後順解放 & NX 除算罠", "active=0 / 256 枠", "Col19.2 構造化束縛"],
+    ]
+    tbl = ax4.table(
+        cellText=rows,
+        colLabels=["節", "検証指標", "実測 / 比較値", "意味・教訓"],
+        colWidths=[0.09, 0.30, 0.31, 0.30],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.04, 0.98, 0.90],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.3)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.9)
+        elif c == 0:
+            cell.set_facecolor("#E3F2FD")
+            cell.set_text_props(color="#0D47A1", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+    ax4.axis("off")
+
+    fig.subplots_adjust(left=0.045, right=0.98, top=0.90, bottom=0.055, hspace=0.28, wspace=0.18)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def plot_chapter19_mastery_radar(
+    output_path: Path | str = "19/result/fig19_ex2_ch19_mastery_radar.png",
+    mastery_rates: dict[str, float] | None = None,
+) -> Path:
+    """Generate Chapter 19 8-axis mastery radar & audit coverage chart (DPI 300)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sections = ["19.1", "19.2", "19.3", "19.4", "19.5", "19.6", "19.7", "19.8"]
+    if mastery_rates is None:
+        mastery_rates = {s: 100.0 for s in sections}
+
+    labels = [
+        "19.1\n衝突問題",
+        "19.2\n変換・Col19.1",
+        "19.3\nday19a全体",
+        "19.4\n4階層bit",
+        "19.5\n後半空間",
+        "19.6\nELFロード",
+        "19.7\n構築再帰",
+        "19.8\n解放・Col19.2",
+    ]
+    values = [float(mastery_rates.get(s, 0.0)) for s in sections]
+    overall = sum(values) / len(values)
+
+    fig = plt.figure(figsize=(15.4, 8.0), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        f"第19章 ページング — 8軸習熟度レーダー & 監査項目カバレッジ (総合達成率: {overall:.1f}%)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left: 8-axis polar radar chart
+    ax_r = fig.add_subplot(1, 2, 1, projection="polar")
+    ax_r.set_facecolor("#FFFFFF")
+    angles = np.linspace(0, 2 * np.pi, len(sections), endpoint=False).tolist()
+    vals_closed = values + [values[0]]
+    angles_closed = angles + [angles[0]]
+    ax_r.plot(angles_closed, vals_closed, color="#1565C0", linewidth=2.5, marker="o", markersize=7)
+    ax_r.fill(angles_closed, vals_closed, color="#1E88E5", alpha=0.22)
+    ax_r.set_theta_offset(np.pi / 2)
+    ax_r.set_theta_direction(-1)
+    ax_r.set_xticks(angles)
+    ax_r.set_xticklabels(labels, fontsize=8.0, fontweight="bold", color="#263238")
+    ax_r.tick_params(axis="x", pad=18)
+    ax_r.set_ylim(0, 114)
+    ax_r.set_yticks([25, 50, 75, 100])
+    ax_r.set_yticklabels(["25%", "50%", "75%", "100%"], fontsize=7.5, color="#546E7A")
+    ax_r.set_rlabel_position(22.5)
+    fig.text(0.28, 0.875, "節別理解度レーダー (各2問・全16問)", ha="center", va="center", fontsize=10.2, fontweight="bold", color="#0D47A1")
+
+    # Right: Horizontal mastery & audit coverage bar chart
+    ax_b = fig.add_subplot(1, 2, 2)
+    ax_b.set_facecolor("#FFFFFF")
+    bar_labels = [
+        "19.1 (P1〜P6)",
+        "19.2 (T1〜T6)",
+        "19.3 (E1〜E6)",
+        "19.4 (B1〜B6)",
+        "19.5 (H1〜H6)",
+        "19.6 (L1〜L6)",
+        "19.7 (S1〜S6)",
+        "19.8 (C1〜C6)",
+    ]
+    bar_colors = ["#EC407A", "#AB47BC", "#FB8C00", "#FFA726", "#1E88E5", "#29B6F6", "#43A047", "#66BB6A"]
+    ys = list(range(len(bar_labels)))[::-1]
+    bars = ax_b.barh(ys, values, height=0.60, color=bar_colors, edgecolor="#263238", linewidth=0.8)
+    for rect, v in zip(bars, values):
+        ax_b.text(min(v + 2.0, 103.5), rect.get_y() + rect.get_height() / 2, f"{v:.1f}%  (6/6 監査)", va="center", ha="left", fontsize=8.0, fontweight="bold", color="#263238")
+    ax_b.axvline(80, color="#D84315", linestyle="--", linewidth=1.4, label="合格ライン (80%)")
+    ax_b.set_yticks(ys)
+    ax_b.set_yticklabels(bar_labels, fontsize=8.8, fontweight="bold", color="#263238")
+    ax_b.set_xlim(0, 130)
+    ax_b.set_ylim(-1.15, 7.65)
+    ax_b.set_xlabel("正答率 (%)", fontsize=9.2)
+    fig.text(0.755, 0.875, "節別スコア & 6大監査項目検証状況 (計48項目)", ha="center", va="center", fontsize=10.2, fontweight="bold", color="#0D47A1")
+    ax_b.grid(axis="x", linestyle="--", alpha=0.45)
+    ax_b.legend(loc="lower right", fontsize=8.2)
+
+    fig.subplots_adjust(left=0.075, right=0.96, top=0.76, bottom=0.12, wspace=0.38)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+

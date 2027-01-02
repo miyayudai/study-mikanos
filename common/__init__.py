@@ -965,6 +965,11 @@ from common.os_sim import (
     generate_ch19_22_clean_pagemaps_postorder,
     generate_ch19_23_structured_bindings_and_evolution,
     generate_ch19_24_cleanup_guards_and_audit_matrix,
+    Chapter19QuizQuestion,
+    Chapter19Quiz,
+    Chapter19TheoryValidator,
+    plot_chapter19_exercises_summary,
+    plot_chapter19_mastery_radar,
 )
 
 __all__ = [
@@ -1932,4 +1937,9 @@ __all__ = [
     "generate_ch19_22_clean_pagemaps_postorder",
     "generate_ch19_23_structured_bindings_and_evolution",
     "generate_ch19_24_cleanup_guards_and_audit_matrix",
+    "Chapter19QuizQuestion",
+    "Chapter19Quiz",
+    "Chapter19TheoryValidator",
+    "plot_chapter19_exercises_summary",
+    "plot_chapter19_mastery_radar",
 ]

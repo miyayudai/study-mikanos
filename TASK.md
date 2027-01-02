@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 19.8 階層ページング構造の片付け (含 コラム19.2: 構造化束縛) (`19/19.8_Cleaning_Up_Page_Tables_and_Structured_Bindings.ipynb`) (Issue #144)
+- **直前完了タスク**: 第19章 演習問題 (`19/19_Exercises.ipynb`) (Issue #145)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -39,7 +39,7 @@
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法）、標準ライブラリリンク | あり | 完了 (5/5) |
-| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 進行中 (8/9) |
+| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 完了 (9/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST（割り込みスタック表）、`LogString`/`PutString`、アプリ終了（`SyscallExit`）、GUI API | あり | 未着手 (0/10) |
 | **第22章** | グラフィックとイベント(1) | 7 | `day22a`–`22g` | `exit()`対応、点・線描画API（ブレゼンハムアルゴリズム）、`ReadEvent`によるキー入力待機 | あり | 未着手 (0/8) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **143 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **144 / 228 ユニット完了** |
 
 ---
 
@@ -381,7 +381,8 @@
   - `osbook_day19a`（`4c78f4c → 4702a59 → d8ad9fd`）の 3 コミット進化、`NewPageMap` / `SetNewPageMapIfNotPresent` / 再帰 `SetupPageMap` / `SetupPageMaps` の 1 行ずつ解説、閉形式フレーム数（`rpn`: 5枠 / `apps/large`: 772枠 / `16 MiB`: 4,106枠 / PD境界跨ぎ: 8枠 / PDPT 1 GiB境界跨ぎ: 8枠）、冪等再利用、監査項目 `S1`〜`S6`（`S2` `PML4[511]` サイレント打ち切り、`S3` `SetPart(level, 0)` 欠落 510 ページ飛び、`S4` OOM リーク 4→0 枠、`S5` `CR3` 下位 12 bit マスク、`S6` `RW=1` 無条件上書き）を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `7/7`）・Python・300 DPI 図版 3 枚（`fig19_19`〜`fig19_21`, 視覚検収済・`-W error::UserWarning` 警告ゼロ）・Notebook 全11セル（コード6セル）実行エラーゼロ・`pytest` 全 `1,033` 件（Ch19 `36/36`）パスで完了
 - [x] **19.8 階層ページング構造の片付け (含 コラム19.2: 構造化束縛)** (`19/19.8_Cleaning_Up_Page_Tables_and_Structured_Bindings.ipynb`) (Issue #144)
   - `osbook_day19a`（`4c78f4c → 4702a59 → d8ad9fd → 89b6e0c`）の 4 コミット進化、後順 DFS `CleanPageMap` / `CleanPageMaps` と `ExecuteFile` 連携（6 ワークロード全解放: `rpn` 5 / `large` 772 / `16 MiB` 4,106 / PD境界 8 / PDPT境界 8 / 2MiB-gap 7、`active_after=0`・`tlb_after=0`）、コラム 19.2「構造化束縛 (C++17)」（`WithError<T>` 集約型、3 対象、隠し変数 `e`、コピー vs 参照 vs const参照、C++20 ラムダ捕捉解禁、`err` シャドーイング）、監査項目 `C1`〜`C6`（`C1` `89b6e0c` `present` 消失、`C2` TLB 未フラッシュ、`C3` Pre-order UAF/3枠リーク、`C4` `LoadELF` 失敗時4枠リーク & `data=0` 再試行保護、`C5` NX bit 63 除算罠 `0x8000000000100` & `PS=1` Huge Page ガード、`C6` `CR3` 下位 12 bit マスク）を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `8/8`）・Python・300 DPI 図版 3 枚（`fig19_22`〜`fig19_24`, 視覚検収済・`-W error::UserWarning` 警告ゼロ）・Notebook 全11セル（コード6セル）実行エラーゼロ・`pytest` 全 `1,038` 件（Ch19 `41/41`）パスで完了
-- [ ] **第19章 演習問題** (`19/19_Exercises.ipynb`)
+- [x] **第19章 演習問題** (`19/19_Exercises.ipynb`) (Issue #145)
+  - 19.1〜19.8 + コラム19.1「事実上のアドレス」+ コラム19.2「構造化束縛」（`osbook_day18d → osbook_day19a` 全11コミット・15ファイル `+346/-41`・全48監査項目 `P1〜P6`/`T1〜T6`/`E1〜E6`/`B1〜B6`/`H1〜H6`/`L1〜L6`/`S1〜S6`/`C1〜C6`）総合演習：6組衝突 & `.bss` 804 B 欠落、TLB EAT `87.4` vs `401.0 ns` & 正規48bit `#GP`/`#PF`、`kInvalidFormat`/`kFrameTooSmall` & `LoadFile()` offset 撤去、`LinearAddress4Level`/`PageMapEntry`/`0x200083`、Higher-Half `0xffff800000000000` & `-mcmodel=large` & 非正規ホール `0xFFFF000000000000` B、非整列 `p_vaddr` (`1` vs `2`) & 2 MiB ギャップ節約 (`513→3`, `171×`)、`SetupPageMaps()` 閉形式枠数 (`rpn` 5 / `large` 772 / `16 MiB` 4,106 / PD 8 / PDPT 8) & 冪等再利用、`CleanPageMaps()` 後順DFS全解放 (`active=0`, `stale_tlb=0`) & NX bit 63 除算罠 (`256` 枠) を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `9/9`）・Python・300 DPI 図版 2 枚（`fig19_ex1_exercises_summary.png`, `fig19_ex2_ch19_mastery_radar.png`, `-W error::UserWarning` 警告ゼロ・視覚検収済）・Notebook 全18セル（コード9セル）実行エラーゼロ・16問自己採点テスト(100%)・8軸レーダーチャート・`pytest` 全 `1,043` 件（Ch19 `46/46`）パスで完了
 
 ### 第20章 システムコール (`20/`)
 - [ ] **20.1 アプリがOSの機能を使う方法 (`osbook_day20a`)** (`20/20.1_How_Apps_Invoke_OS_Services.ipynb`)
