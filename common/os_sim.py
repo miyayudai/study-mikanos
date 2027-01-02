@@ -78266,3 +78266,728 @@ def generate_ch19_03_fragmentation_oob_and_audit_matrix(output_path: str | Path)
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+class Section19_2AddrTranslationCatalog:
+    """Authoritative hardware translation, Column 19.1, and TLB catalog for Section 19.2."""
+
+    CONSTANTS: dict[str, int | float] = {
+        "kPageSize4K": 4096,
+        "kOffsetBits": 12,
+        "kOffsetMask": 0xFFF,
+        "kVirtualBits": 48,
+        "kCanonicalSignBit": 47,
+        "kLowerHalfMax": 0x0000_7FFF_FFFF_FFFF,
+        "kHigherHalfMin": 0xFFFF_8000_0000_0000,
+        "kAppDay19aDemoAddr": 0xFFFF_8000_FFFF_0000,
+        "kKernelImageBase": 0x0000_0000_0010_0000,
+        "kVecGP": 13,
+        "kVecPF": 14,
+        "kDefaultTlbNs": 1.0,
+        "kDefaultMemNs": 80.0,
+        "kPagingLevels": 4,
+    }
+
+    ADDRESS_LAYERS: tuple[dict[str, str], ...] = (
+        {
+            "layer": "1. 論理アドレス (Logical)",
+            "form": "Selector : Offset (例 CS:RIP)",
+            "unit": "セグメンテーション機構",
+            "ia32e_note": "CS/DS/ES/SS は base=0 固定",
+        },
+        {
+            "layer": "2. リニアアドレス (Linear)",
+            "form": "base + offset (64-bit 正規値)",
+            "unit": "セグメント加算後",
+            "ia32e_note": "FS/GS のみ TLS/Per-CPU 用に非ゼロ可",
+        },
+        {
+            "layer": "3. 仮想アドレス (Virtual)",
+            "form": "「事実上のアドレス」(C++ ポインタ / CR2)",
+            "unit": "OS・アプリから見える空間",
+            "ia32e_note": "64-bit フラットモデルでリニアと一致",
+        },
+        {
+            "layer": "4. 物理アドレス (Physical)",
+            "form": "(PFN << 12) | offset",
+            "unit": "MMU 変換後の DRAM / MMIO",
+            "ia32e_note": "QEMU xp や DMA 記述子はこちら",
+        },
+    )
+
+    CANONICAL_EXAMPLES: tuple[dict[str, str | int | bool], ...] = (
+        {"addr": 0x0000_0000_0010_0000, "label": "kernel.elf (day18d)", "bit47": 0, "upper16": "0x0000", "canonical": True, "zone": "Lower Half"},
+        {"addr": 0x0000_7FFF_FFFF_FFFF, "label": "Lower Half 上限 (128 TiB)", "bit47": 0, "upper16": "0x0000", "canonical": True, "zone": "Lower Half"},
+        {"addr": 0x0000_8000_0000_0000, "label": "非正規ホール開始", "bit47": 1, "upper16": "0x0000", "canonical": False, "zone": "Non-Canonical (#GP)"},
+        {"addr": 0xFFFF_7FFF_FFFF_FFFF, "label": "非正規ホール終端", "bit47": 0, "upper16": "0xFFFF", "canonical": False, "zone": "Non-Canonical (#GP)"},
+        {"addr": 0xFFFF_8000_0000_0000, "label": "day19a app image-base", "bit47": 1, "upper16": "0xFFFF", "canonical": True, "zone": "Higher Half"},
+        {"addr": 0xFFFF_8000_FFFF_0000, "label": "PageTableAddress 例", "bit47": 1, "upper16": "0xFFFF", "canonical": True, "zone": "Higher Half"},
+        {"addr": 0xFFFF_FFFF_FFFF_FFFF, "label": "Higher Half 上限", "bit47": 1, "upper16": "0xFFFF", "canonical": True, "zone": "Higher Half"},
+    )
+
+    PTE_FLAG_BITS: tuple[dict[str, str], ...] = (
+        {"bit": "0", "name": "P (Present)", "role": "1=物理フレーム存在 / 0=#PF 例外"},
+        {"bit": "1", "name": "R/W (Writable)", "role": "1=書込可 / 0=読取専用 (書込は #PF)"},
+        {"bit": "2", "name": "U/S (User)", "role": "1=Ring 3 可 / 0=Ring 0 専用"},
+        {"bit": "3", "name": "PWT", "role": "ライトスルーキャッシュ制御"},
+        {"bit": "4", "name": "PCD", "role": "キャッシュ無効化 (MMIO 領域など)"},
+        {"bit": "5", "name": "A (Accessed)", "role": "CPU が参照すると自動で 1"},
+        {"bit": "6", "name": "D (Dirty)", "role": "書込が発生すると自動で 1 (PT/Huge)"},
+        {"bit": "8", "name": "G (Global)", "role": "CR3 切替時も TLB に保持"},
+        {"bit": "63", "name": "XD / NX", "role": "1=命令フェッチ禁止 (W^X 防御)"},
+    )
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        """Return T1-T6 pitfall catalog for Section 19.2."""
+        return [
+            {
+                "id": "T1",
+                "title": "非正規アドレス (Non-Canonical) 参照",
+                "cause": "bits[63:48] が bit 47 の符号拡張と不一致",
+                "fault": "#GP (vec 13)",
+                "fix": "0x0000... / 0xFFFF... 厳守",
+            },
+            {
+                "id": "T2",
+                "title": "未マップ仮想ページ (P=0) 参照",
+                "cause": "該当 VPN のエントリが不在または Present=0",
+                "fault": "#PF (vec 14)",
+                "fix": "CR2 確認・ページ表設定",
+            },
+            {
+                "id": "T3",
+                "title": "ページ境界またぎオフセット誤計算",
+                "cause": "0x1FF8+16B の後半は非隣接物理フレームへ",
+                "fault": "データ破壊 / #PF",
+                "fix": "4KiB 単位で分割変換",
+            },
+            {
+                "id": "T4",
+                "title": "仮想 / 物理アドレスの混同",
+                "cause": "ポインタ値をそのまま DMA や QEMU xp へ渡す",
+                "fault": "別領域破壊 / 誤読",
+                "fix": "x vs xp / gva2gpa 使い分け",
+            },
+            {
+                "id": "T5",
+                "title": "CR3 切替時のカーネル自身喪失",
+                "cause": "新ページ表に現在の RIP/RSP マップが欠落",
+                "fault": "即 Triple Fault",
+                "fix": "全空間でカーネル側を共有",
+            },
+            {
+                "id": "T6",
+                "title": "ページ表改変後の TLB 未フラッシュ",
+                "cause": "書換前の旧 VPN->PFN が TLB に残留",
+                "fault": "古い物理枠を参照",
+                "fix": "invlpg / CR3 リロード",
+            },
+        ]
+
+
+class AddrTranslationSimulator:
+    """Pure-Python MMU translation, canonical address, TLB, and EAT simulator."""
+
+    PAGE_SIZE = 4096
+    OFFSET_MASK = 0xFFF
+    UPPER16_MASK = 0xFFFF_0000_0000_0000
+    SIGN_BIT_47 = 1 << 47
+    LOWER_HALF_MAX = 0x0000_7FFF_FFFF_FFFF
+
+    PF_ERR_PRESENT = 1 << 0
+    PF_ERR_WRITE = 1 << 1
+    PF_ERR_USER = 1 << 2
+    PF_ERR_INSTR = 1 << 4
+
+    @classmethod
+    def is_canonical(cls, addr: int) -> bool:
+        """Return True iff addr[63:48] sign-extends bit 47 (x86-64 48-bit canonical)."""
+        addr &= 0xFFFF_FFFF_FFFF_FFFF
+        upper = addr & cls.UPPER16_MASK
+        bit47 = (addr & cls.SIGN_BIT_47) != 0
+        return (upper == cls.UPPER16_MASK) if bit47 else (upper == 0)
+
+    @classmethod
+    def classify_canonical(cls, addr: int) -> str:
+        """Classify a 64-bit address into LowerHalf, NonCanonicalHole, or HigherHalf."""
+        addr &= 0xFFFF_FFFF_FFFF_FFFF
+        if not cls.is_canonical(addr):
+            return "NonCanonicalHole"
+        return "LowerHalf" if addr <= cls.LOWER_HALF_MAX else "HigherHalf"
+
+    @classmethod
+    def split_vpn_offset(cls, vaddr: int) -> tuple[int, int]:
+        """Split virtual address into (VPN, 12-bit page offset)."""
+        vaddr &= 0xFFFF_FFFF_FFFF_FFFF
+        return vaddr >> 12, vaddr & cls.OFFSET_MASK
+
+    @classmethod
+    def translate(
+        cls,
+        page_table: dict[int, dict[str, int | bool]],
+        vaddr: int,
+        write: bool = False,
+        user: bool = False,
+        execute: bool = False,
+    ) -> dict[str, int | bool | None]:
+        """Translate vaddr through a single-level page_table dict keyed by VPN."""
+        vaddr &= 0xFFFF_FFFF_FFFF_FFFF
+        if not cls.is_canonical(vaddr):
+            return {
+                "ok": False,
+                "fault_vector": 13,
+                "pf_error_code": None,
+                "vpn": None,
+                "offset": None,
+                "pfn": None,
+                "phys_addr": None,
+            }
+
+        vpn, offset = cls.split_vpn_offset(vaddr)
+        entry = page_table.get(vpn)
+        if entry is None or not entry.get("present", False):
+            err = (
+                (cls.PF_ERR_WRITE if write else 0)
+                | (cls.PF_ERR_USER if user else 0)
+                | (cls.PF_ERR_INSTR if execute else 0)
+            )
+            return {
+                "ok": False,
+                "fault_vector": 14,
+                "pf_error_code": err,
+                "vpn": vpn,
+                "offset": offset,
+                "pfn": None,
+                "phys_addr": None,
+            }
+
+        write_fault = write and not entry.get("writable", False)
+        user_fault = user and not entry.get("user", False)
+        exec_fault = execute and bool(entry.get("no_exec", False))
+        if write_fault or user_fault or exec_fault:
+            err = (
+                cls.PF_ERR_PRESENT
+                | (cls.PF_ERR_WRITE if write else 0)
+                | (cls.PF_ERR_USER if user else 0)
+                | (cls.PF_ERR_INSTR if execute else 0)
+            )
+            return {
+                "ok": False,
+                "fault_vector": 14,
+                "pf_error_code": err,
+                "vpn": vpn,
+                "offset": offset,
+                "pfn": int(entry["pfn"]),
+                "phys_addr": None,
+            }
+
+        pfn = int(entry["pfn"])
+        return {
+            "ok": True,
+            "fault_vector": 0,
+            "pf_error_code": 0,
+            "vpn": vpn,
+            "offset": offset,
+            "pfn": pfn,
+            "phys_addr": (pfn << 12) | offset,
+        }
+
+    @classmethod
+    def audit_cross_page_access(cls, vaddr: int, length: int) -> dict[str, int | bool]:
+        """Analyze whether [vaddr, vaddr+length) crosses a 4 KiB page boundary."""
+        vpn, offset = cls.split_vpn_offset(vaddr)
+        avail = cls.PAGE_SIZE - offset
+        if length <= avail:
+            return {
+                "crosses": False,
+                "first_vpn": vpn,
+                "second_vpn": vpn,
+                "first_bytes": length,
+                "second_bytes": 0,
+            }
+        return {
+            "crosses": True,
+            "first_vpn": vpn,
+            "second_vpn": vpn + 1,
+            "first_bytes": avail,
+            "second_bytes": length - avail,
+        }
+
+    @classmethod
+    def effective_access_time_ns(
+        cls,
+        hit_rate: float,
+        t_tlb_ns: float = 1.0,
+        t_mem_ns: float = 80.0,
+        levels: int = 4,
+    ) -> float:
+        """Compute EAT for multi-level paging with a TLB."""
+        hit_time = t_tlb_ns + t_mem_ns
+        miss_time = t_tlb_ns + (levels + 1) * t_mem_ns
+        return hit_rate * hit_time + (1.0 - hit_rate) * miss_time
+
+    @classmethod
+    def simulate_tlb_stale_demo(cls) -> dict[str, int | bool]:
+        """Simulate T6: stale TLB hit after remap until CR3 flush (G=1 preserved)."""
+        app_va = 0xFFFF_8000_0000_0000
+        kern_va = 0x0000_0000_0010_0000
+        app_vpn, _ = cls.split_vpn_offset(app_va)
+        kern_vpn, _ = cls.split_vpn_offset(kern_va)
+
+        old_app_pa = 0x0120_0000
+        new_app_pa = 0x0340_0000
+        tlb: dict[int, tuple[int, bool]] = {
+            app_vpn: (old_app_pa >> 12, False),
+            kern_vpn: (kern_va >> 12, True),
+        }
+        stale_pa = tlb[app_vpn][0] << 12
+        # Flush non-global entries on CR3 switch
+        tlb = {k: v for k, v in tlb.items() if v[1]}
+        app_evicted = app_vpn not in tlb
+        kern_retained = kern_vpn in tlb
+        return {
+            "stale_pa": stale_pa,
+            "expected_new_pa": new_app_pa,
+            "app_evicted_on_cr3": app_evicted,
+            "kern_global_retained": kern_retained,
+            "stale_mismatch": stale_pa != new_app_pa,
+        }
+
+
+def generate_ch19_04_mmu_translation_and_isolation(output_path: str | Path) -> Path:
+    """Generate Fig 19.4: MMU VPN->PFN translation pipeline and multi-app isolation."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.4, 7.6), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.2節 (1) MMU アドレス変換パイプラインと空間分離・非連続割当",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left panel: Single-level conceptual MMU translation
+    ax1 = fig.add_subplot(1, 2, 1)
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title(
+        "仮想アドレス → 物理アドレス変換の基本構造 (4 KiB ページ)",
+        fontsize=10.4,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    # Virtual address split bar
+    va_vpn = FancyBboxPatch((0.55, 7.85), 5.6, 1.05, boxstyle="round,pad=0.03,rounding_size=0.1",
+                            facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.7)
+    va_off = FancyBboxPatch((6.20, 7.85), 3.15, 1.05, boxstyle="round,pad=0.03,rounding_size=0.1",
+                            facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.7)
+    ax1.add_patch(va_vpn)
+    ax1.add_patch(va_off)
+    ax1.text(3.35, 8.53, "仮想ページ番号 (VPN)", ha="center", va="center", fontsize=9.0, fontweight="bold", color="#0D47A1")
+    ax1.text(3.35, 8.13, "bits[47:12]  (36 bit)", ha="center", va="center", fontsize=7.6, color="#1565C0", family="DejaVu Sans Mono")
+    ax1.text(7.77, 8.53, "ページ内オフセット", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#E65100")
+    ax1.text(7.77, 8.13, "bits[11:0] = 0x234", ha="center", va="center", fontsize=7.4, color="#BF360C", family="DejaVu Sans Mono")
+    ax1.text(4.95, 9.25, "仮想アドレス (例: 0xFFFF_8000_0000_0234)", ha="center", fontsize=8.6,
+             fontweight="bold", color="#263238")
+
+    # CR3 box
+    cr3_box = FancyBboxPatch((0.55, 5.45), 1.95, 1.15, boxstyle="round,pad=0.03,rounding_size=0.12",
+                             facecolor="#EDE7F6", edgecolor="#5E35B1", lw=1.6)
+    ax1.add_patch(cr3_box)
+    ax1.text(1.525, 6.22, "CR3", ha="center", va="center", fontsize=9.5, fontweight="bold", color="#4527A0", family="DejaVu Sans Mono")
+    ax1.text(1.525, 5.78, "表の先頭 PA", ha="center", va="center", fontsize=7.8, color="#5E35B1")
+
+    # Page table box
+    pt_box = FancyBboxPatch((2.90, 3.65), 4.10, 3.1, boxstyle="round,pad=0.03,rounding_size=0.12",
+                            facecolor="#F5F7FA", edgecolor="#37474F", lw=1.6)
+    ax1.add_patch(pt_box)
+    ax1.text(4.95, 6.45, "ページテーブル (MMU 参照)", ha="center", fontsize=8.8, fontweight="bold", color="#263238")
+    rows_pt = [
+        (5.78, "VPN A", "PFN=0x01200  P=1 W=1", "#E8F5E9", "#2E7D32"),
+        (5.03, "VPN B", "PFN=0x01800  P=1 W=0", "#E3F2FD", "#1565C0"),
+        (4.28, "VPN C", "P=0 -> #PF (vec 14)", "#FFEBEE", "#C62828"),
+    ]
+    for ry, left_t, right_t, fc, ec in rows_pt:
+        rbox = FancyBboxPatch((3.06, ry - 0.28), 3.78, 0.56, boxstyle="round,pad=0.02,rounding_size=0.06",
+                              facecolor=fc, edgecolor=ec, lw=1.1)
+        ax1.add_patch(rbox)
+        ax1.text(3.20, ry, left_t, va="center", ha="left", fontsize=7.0, fontweight="bold", color=ec, family="DejaVu Sans Mono")
+        ax1.text(6.70, ry, right_t, va="center", ha="right", fontsize=6.6, color=ec, family="DejaVu Sans Mono")
+
+    # Physical address result bar
+    pa_pfn = FancyBboxPatch((0.55, 1.55), 5.6, 1.05, boxstyle="round,pad=0.03,rounding_size=0.1",
+                            facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.7)
+    pa_off = FancyBboxPatch((6.20, 1.55), 3.15, 1.05, boxstyle="round,pad=0.03,rounding_size=0.1",
+                            facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.7)
+    ax1.add_patch(pa_pfn)
+    ax1.add_patch(pa_off)
+    ax1.text(3.35, 2.23, "物理フレーム番号 (PFN)", ha="center", va="center", fontsize=9.0, fontweight="bold", color="#1B5E20")
+    ax1.text(3.35, 1.83, "0x01200  (PA 0x0120_0000)", ha="center", va="center", fontsize=7.5, color="#2E7D32", family="DejaVu Sans Mono")
+    ax1.text(7.77, 2.23, "そのまま結合", ha="center", va="center", fontsize=8.8, fontweight="bold", color="#E65100")
+    ax1.text(7.77, 1.83, "bits[11:0] = 0x234", ha="center", va="center", fontsize=7.4, color="#BF360C", family="DejaVu Sans Mono")
+    ax1.text(4.95, 1.05, "物理アドレス: 0x0000_0000_0120_0234 (DRAM へ出力)", ha="center", fontsize=8.6,
+             fontweight="bold", color="#1B5E20")
+
+    # Arrows
+    ax1.annotate("", xy=(2.87, 5.78), xytext=(2.52, 6.02), arrowprops=dict(arrowstyle="->", color="#5E35B1", lw=1.8))
+    ax1.annotate("", xy=(4.95, 6.80), xytext=(3.35, 7.82), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.8))
+    ax1.annotate("", xy=(3.35, 2.63), xytext=(4.95, 3.62), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=2.0))
+    ax1.annotate("", xy=(7.77, 2.63), xytext=(7.77, 7.82), arrowprops=dict(arrowstyle="->", color="#F57C00", lw=2.1, ls="--"))
+    ax1.text(7.95, 5.2, "無変換パス\n(下位 12 bit\n= 4 KiB 境界)", fontsize=7.7, color="#E65100", va="center", fontweight="bold")
+
+    ax1.text(0.55, 0.35, "※ 保護違反 (R/W=0 への書込、U/S=0 への Ring 3 参照) も #PF (vec 14) で即遮断",
+             fontsize=7.6, color="#455A64")
+
+    # Right panel: Isolation (App A & App B same VA -> different PA) + Non-contiguous 3 MiB
+    ax2 = fig.add_subplot(1, 2, 2)
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title(
+        "同一仮想アドレスの独立配置と非連続フレーム結合",
+        fontsize=10.4,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    # App A virtual
+    a_box = FancyBboxPatch((0.25, 6.35), 3.55, 2.45, boxstyle="round,pad=0.03,rounding_size=0.14",
+                           facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.6)
+    ax2.add_patch(a_box)
+    ax2.text(2.025, 8.43, "App A (CR3_A)", ha="center", fontsize=9.0, fontweight="bold", color="#0D47A1")
+    ax2.text(2.025, 7.85, "VA: 0xFFFF_8000_0000_0000", ha="center", fontsize=6.6, color="#1565C0", family="DejaVu Sans Mono")
+    ax2.text(2.025, 7.22, "連続仮想 3 MiB (768 枚)\n[P0][P1][P2]...[P767]", ha="center", fontsize=8.0, color="#263238", linespacing=1.45)
+
+    # App B virtual
+    b_box = FancyBboxPatch((0.25, 2.65), 3.55, 2.45, boxstyle="round,pad=0.03,rounding_size=0.14",
+                           facecolor="#F3E5F5", edgecolor="#7B1FA2", lw=1.6)
+    ax2.add_patch(b_box)
+    ax2.text(2.025, 4.73, "App B (CR3_B)", ha="center", fontsize=9.0, fontweight="bold", color="#6A1B9A")
+    ax2.text(2.025, 4.15, "VA: 0xFFFF_8000_0000_0000", ha="center", fontsize=6.6, color="#7B1FA2", family="DejaVu Sans Mono")
+    ax2.text(2.025, 3.52, "同一 VA でも完全隔離\nApp A を読書き不能", ha="center", fontsize=8.0, color="#263238", linespacing=1.45)
+
+    # Kernel note
+    k_box = FancyBboxPatch((0.25, 0.70), 3.55, 1.25, boxstyle="round,pad=0.03,rounding_size=0.12",
+                           facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4)
+    ax2.add_patch(k_box)
+    ax2.text(2.025, 1.53, "kernel.elf (共有 G=1)", ha="center", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    ax2.text(2.025, 1.05, "VA 0x0010_0000 -> PA 0x0010_0000", ha="center", fontsize=6.2, color="#2E7D32", family="DejaVu Sans Mono")
+
+    # Physical DRAM column
+    dram_bg = FancyBboxPatch((5.55, 0.65), 4.05, 8.2, boxstyle="round,pad=0.03,rounding_size=0.16",
+                             facecolor="#ECEFF1", edgecolor="#455A64", lw=1.7)
+    ax2.add_patch(dram_bg)
+    ax2.text(7.575, 8.53, "物理メモリ (DRAM)", ha="center", fontsize=9.2, fontweight="bold", color="#263238")
+
+    phys_slots = [
+        (7.45, "#C8E6C9", "#2E7D32", "0x0010_0000  kernel.elf (U/S=0)"),
+        (6.50, "#BBDEFB", "#1565C0", "0x0120_0000  App A / P0 (4 KiB)"),
+        (5.55, "#FFFFFF", "#78909C", "0x0120_1000  使用中 (別タスク)"),
+        (4.60, "#BBDEFB", "#1565C0", "0x0120_2000  App A / P1 (非連続)"),
+        (3.65, "#E1BEE7", "#7B1FA2", "0x0180_0000  App B / P0 (隔離)"),
+        (2.70, "#FFFFFF", "#78909C", "0x0180_1000  空きフレーム"),
+        (1.75, "#BBDEFB", "#1565C0", "0x0180_2000  App A / P2 (非連続)"),
+        (0.85, "#FFE0B2", "#EF6C00", "0x0200_0000  他デバイス / MMIO"),
+    ]
+    for py, fc, ec, lbl in phys_slots:
+        sbox = FancyBboxPatch((5.80, py), 3.55, 0.68, boxstyle="round,pad=0.02,rounding_size=0.08",
+                              facecolor=fc, edgecolor=ec, lw=1.2)
+        ax2.add_patch(sbox)
+        ax2.text(7.575, py + 0.34, lbl, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#263238")
+
+    # Mapping arrows
+    ax2.annotate("", xy=(5.77, 6.84), xytext=(3.83, 7.60), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.9))
+    ax2.annotate("", xy=(5.77, 4.94), xytext=(3.83, 7.25), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.5, ls="--"))
+    ax2.annotate("", xy=(5.77, 2.09), xytext=(3.83, 6.95), arrowprops=dict(arrowstyle="->", color="#1565C0", lw=1.3, ls=":"))
+    ax2.annotate("", xy=(5.77, 3.99), xytext=(3.83, 3.90), arrowprops=dict(arrowstyle="->", color="#7B1FA2", lw=2.0))
+    ax2.annotate("", xy=(5.77, 7.79), xytext=(3.83, 1.32), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.6))
+
+    # Outcome badge placed cleanly below boxes with zero overlap
+    ax2.text(4.85, 0.28, "結果: 同一 VA でも衝突ゼロ・断片化耐性あり (4 KiB 単位で非連続配置可能)",
+             ha="center", va="center", fontsize=7.6, fontweight="bold",
+             color="#1B5E20", bbox=dict(boxstyle="round,pad=0.32", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.1))
+
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_05_column19_1_address_layers_and_canonical(output_path: str | Path) -> Path:
+    """Generate Fig 19.5: Column 19.1 'de facto address' layers & 64-bit canonical space."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.4, 7.8), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.2節 (2) コラム19.1「事実上のアドレス」と x86-64 正規アドレス (Canonical Address)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left panel: 4 address layers in IA-32e (64-bit mode)
+    ax1 = fig.add_subplot(1, 2, 1)
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title(
+        "コラム19.1: x86-64 における 4 つのアドレス層",
+        fontsize=10.4,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    layers = [
+        (7.55, "#E3F2FD", "#1565C0", "1. 論理アドレス (Logical Address)", "CS:RIP  (セグメントセレクタ + オフセット)", "セグメントベース加算 (64-bit は CS/DS/ES/SS = 0)"),
+        (5.55, "#EDE7F6", "#5E35B1", "2. リニアアドレス (Linear Address)", "0xFFFF_8000_0000_0000  (Intel SDM 呼称)", "FS/GS のみ TLS・Per-CPU 用に非ゼロベースを許可"),
+        (3.55, "#FFF3E0", "#EF6C00", "3. 仮想アドレス (Virtual Address)", "C/C++ ポインタ &x / ELF p_vaddr / CR2", "事実上のアドレス — OS・アプリが扱う唯一の見え方"),
+        (1.55, "#E8F5E9", "#2E7D32", "4. 物理アドレス (Physical Address)", "0x0000_0000_0120_0000  (DRAM / MMIO バス)", "MMU ページング変換後。QEMU xp / DMA で使用"),
+    ]
+    for y, fc, ec, title_t, sub_t, note_t in layers:
+        box = FancyBboxPatch((0.65, y), 7.65, 1.38, boxstyle="round,pad=0.03,rounding_size=0.14",
+                             facecolor=fc, edgecolor=ec, lw=1.6)
+        ax1.add_patch(box)
+        ax1.text(0.95, y + 1.00, title_t, fontsize=9.0, fontweight="bold", color=ec, va="center")
+        ax1.text(0.95, y + 0.60, sub_t, fontsize=7.6, color="#263238", va="center")
+        ax1.text(0.95, y + 0.24, note_t, fontsize=7.1, color="#546E7A", va="center")
+
+    # Arrows between layers
+    ax1.annotate("", xy=(4.47, 6.96), xytext=(4.47, 7.52), arrowprops=dict(arrowstyle="->", color="#455A64", lw=2.0))
+    ax1.annotate("", xy=(4.47, 4.96), xytext=(4.47, 5.52), arrowprops=dict(arrowstyle="->", color="#455A64", lw=2.0))
+    ax1.annotate("", xy=(4.47, 2.96), xytext=(4.47, 3.52), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=2.4))
+    ax1.text(4.65, 3.24, "MMU 変換 (4 階層)", fontsize=7.6, color="#1B5E20", fontweight="bold", va="center")
+
+    # Bracket on right highlighting "practically identical"
+    ax1.plot([8.55, 8.85, 8.85, 8.55], [8.85, 8.85, 3.65, 3.65], color="#E65100", lw=2.2)
+    ax1.text(9.00, 6.25, "64-bit では\n事実上一致\n(== 仮想)", fontsize=8.0, fontweight="bold",
+             color="#E65100", va="center", ha="left")
+
+    # QEMU helper box
+    qemu_txt = "QEMU モニタ使い分け:   x /gx <仮想>   |   xp /gx <物理>   |   gva2gpa <仮想>"
+    ax1.text(5.0, 0.72, qemu_txt, ha="center", va="center", fontsize=7.8, fontweight="bold",
+             color="#0D47A1", bbox=dict(boxstyle="round,pad=0.38", facecolor="#E3F2FD", edgecolor="#1976D2", lw=1.2))
+
+    # Right panel: 64-bit canonical address space & sign extension
+    ax2 = fig.add_subplot(1, 2, 2)
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    ax2.axis("off")
+    ax2.set_title(
+        "64-bit 仮想空間と正規アドレス (bits[63:48] = bit 47 の符号拡張)",
+        fontsize=10.2,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    # Top bit layout bar
+    b_hi = FancyBboxPatch((0.55, 7.95), 2.75, 1.0, boxstyle="round,pad=0.02,rounding_size=0.08",
+                          facecolor="#FCE4EC", edgecolor="#AD1457", lw=1.5)
+    b_47 = FancyBboxPatch((3.35, 7.95), 0.75, 1.0, boxstyle="round,pad=0.02,rounding_size=0.08",
+                          facecolor="#FFF3E0", edgecolor="#EF6C00", lw=1.8)
+    b_lo = FancyBboxPatch((4.15, 7.95), 5.30, 1.0, boxstyle="round,pad=0.02,rounding_size=0.08",
+                          facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.5)
+    ax2.add_patch(b_hi)
+    ax2.add_patch(b_47)
+    ax2.add_patch(b_lo)
+    ax2.text(1.925, 8.60, "bits[63:48]", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#880E4F", family="DejaVu Sans Mono")
+    ax2.text(1.925, 8.20, "0x0000 / 0xFFFF", ha="center", va="center", fontsize=7.0, color="#AD1457", family="DejaVu Sans Mono")
+    ax2.text(3.725, 8.60, "b47", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#E65100", family="DejaVu Sans Mono")
+    ax2.text(3.725, 8.20, "0 / 1", ha="center", va="center", fontsize=7.0, color="#EF6C00", family="DejaVu Sans Mono")
+    ax2.text(6.80, 8.60, "bits[46:0]  (48-bit 実装アドレス)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#0D47A1")
+    ax2.text(6.80, 8.20, "PML4 / PDP / PD / PT / Offset (計 256 TiB)", ha="center", va="center", fontsize=7.2, color="#1565C0")
+    ax2.text(5.0, 9.28, "正規条件: bit 47 == 0 → 上位 0x0000  /  bit 47 == 1 → 上位 0xFFFF",
+             ha="center", fontsize=8.1, fontweight="bold", color="#263238")
+
+    # Vertical address space zones (Higher Half, Hole, Lower Half)
+    zones = [
+        (5.55, 1.85, "#E8F5E9", "#2E7D32", "後半 (Higher Half): 128 TiB  [正規 ○]",
+         "0xFFFF_8000_0000_0000 .. 0xFFFF_FFFF_FFFF_FFFF\nMikanOS day19a アプリ配置先 (--image-base 0xffff800000000000)"),
+        (3.40, 1.85, "#FFEBEE", "#C62828", "非正規ホール (Non-Canonical): 使用不可 [× #GP]",
+         "0x0000_8000_0000_0000 .. 0xFFFF_7FFF_FFFF_FFFF\nアクセス時は #PF ではなく #GP (一般保護例外 vec 13)"),
+        (1.25, 1.85, "#E3F2FD", "#1565C0", "前半 (Lower Half): 128 TiB  [正規 ○]",
+         "0x0000_0000_0000_0000 .. 0x0000_7FFF_FFFF_FFFF\nMikanOS カーネル・恒等マップ (kernel.elf @ 0x0010_0000)"),
+    ]
+    for zy, zh, fc, ec, ztitle, zdesc in zones:
+        zbox = FancyBboxPatch((0.55, zy), 8.90, zh, boxstyle="round,pad=0.03,rounding_size=0.14",
+                              facecolor=fc, edgecolor=ec, lw=1.6, hatch="//" if "非正規" in ztitle else None)
+        ax2.add_patch(zbox)
+        # White backing inside hatched hole for crisp readability
+        if "非正規" in ztitle:
+            inner = FancyBboxPatch((0.85, zy + 0.22), 8.30, zh - 0.44,
+                                   boxstyle="round,pad=0.02,rounding_size=0.08",
+                                   facecolor="#FFFFFF", edgecolor="#EF9A9A", lw=1.0, alpha=0.95)
+            ax2.add_patch(inner)
+        ax2.text(5.0, zy + 1.32, ztitle, ha="center", va="center", fontsize=8.8, fontweight="bold", color=ec)
+        ax2.text(5.0, zy + 0.68, zdesc, ha="center", va="center", fontsize=7.5, color="#263238", linespacing=1.45)
+
+    # Bottom example comparison pill
+    ex_txt = "比較例:  0xFFFF_8000_0000_0000 → ○ 正規 (day19a)   vs   0x0000_8000_0000_0000 → × 非正規 (#GP)"
+    ax2.text(5.0, 0.58, ex_txt, ha="center", va="center", fontsize=7.8, fontweight="bold",
+             color="#4A148C", bbox=dict(boxstyle="round,pad=0.36", facecolor="#F3E5F5", edgecolor="#8E24AA", lw=1.2))
+
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_06_tlb_eat_crosspage_and_audit_matrix(output_path: str | Path) -> Path:
+    """Generate Fig 19.6: TLB EAT curve, T3 cross-page split, and T1-T6 audit matrix."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.6, 8.2), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.2節 (3) TLB 実効アクセス時間 (EAT)・境界またぎ変換 (T3)・監査マトリクス (T1〜T6)",
+        fontsize=12.8,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.02, 1.15], height_ratios=[1.12, 0.92],
+                          wspace=0.22, hspace=0.36, left=0.06, right=0.97, top=0.88, bottom=0.08)
+
+    # Top-left: TLB Effective Access Time (EAT) curve
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.set_facecolor("#FFFFFF")
+    h_vals = np.linspace(0.80, 1.00, 201)
+    eat_vals = np.array([AddrTranslationSimulator.effective_access_time_ns(float(h)) for h in h_vals])
+    ax1.plot(h_vals * 100, eat_vals, color="#1565C0", lw=2.5, label="4 階層ページング + TLB")
+    ax1.axhline(400.0, color="#C62828", ls="--", lw=1.6, label="TLB なし (5 × 80 = 400 ns)")
+    ax1.axhline(81.0, color="#2E7D32", ls=":", lw=1.5, label="理想下限 (h=100%: 81 ns)")
+
+    h99 = AddrTranslationSimulator.effective_access_time_ns(0.99)
+    ax1.scatter([99.0], [h99], color="#EF6C00", s=70, zorder=5)
+    ax1.annotate(
+        f"h=99%: {h99:.1f} ns\n(約 {400.0 / h99:.2f}× 高速)",
+        xy=(99.0, h99), xytext=(89.5, 165.0),
+        fontsize=8.2, fontweight="bold", color="#E65100",
+        arrowprops=dict(arrowstyle="->", color="#EF6C00", lw=1.6),
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFF3E0", edgecolor="#FB8C00", lw=1.1),
+    )
+    ax1.set_title("TLB ヒット率と実効アクセス時間 (EAT, t_TLB=1ns, t_mem=80ns)", fontsize=9.8, fontweight="bold", color="#0D47A1", pad=8)
+    ax1.set_xlabel("TLB ヒット率 h (%)", fontsize=8.8)
+    ax1.set_ylabel("実効アクセス時間 EAT (ns)", fontsize=8.8)
+    ax1.set_xlim(80, 100.5)
+    ax1.set_ylim(50, 430)
+    ax1.grid(True, linestyle="--", alpha=0.4)
+    ax1.legend(loc="upper left", fontsize=7.6)
+
+    # Bottom-left: T3 Cross-page access diagram
+    ax2 = fig.add_subplot(gs[1, 0])
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 5.2)
+    ax2.axis("off")
+    ax2.set_title("T3: 4 KiB 境界またぎアクセス (0x0040_1FF8 + 16 B)", fontsize=9.8, fontweight="bold", color="#0D47A1", pad=6)
+
+    # Virtual pages
+    vp1 = FancyBboxPatch((0.4, 3.0), 4.3, 1.35, boxstyle="round,pad=0.03,rounding_size=0.1",
+                         facecolor="#E3F2FD", edgecolor="#1565C0", lw=1.4)
+    vp2 = FancyBboxPatch((4.95, 3.0), 4.65, 1.35, boxstyle="round,pad=0.03,rounding_size=0.1",
+                         facecolor="#EDE7F6", edgecolor="#5E35B1", lw=1.4)
+    ax2.add_patch(vp1)
+    ax2.add_patch(vp2)
+    ax2.text(2.55, 4.02, "仮想 VPN 0x401", ha="center", fontsize=7.9, fontweight="bold", color="#0D47A1")
+    ax2.text(7.27, 4.02, "仮想 VPN 0x402", ha="center", fontsize=7.9, fontweight="bold", color="#4527A0")
+
+    # Highlighted 8B + 8B span
+    span1 = FancyBboxPatch((3.3, 3.15), 1.3, 0.62, boxstyle="round,pad=0.01,rounding_size=0.06",
+                           facecolor="#FFCC80", edgecolor="#E65100", lw=1.4)
+    span2 = FancyBboxPatch((5.05, 3.15), 1.3, 0.62, boxstyle="round,pad=0.01,rounding_size=0.06",
+                           facecolor="#FFCC80", edgecolor="#E65100", lw=1.4)
+    ax2.add_patch(span1)
+    ax2.add_patch(span2)
+    ax2.text(3.95, 3.46, "8 B", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#BF360C")
+    ax2.text(5.70, 3.46, "8 B", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#BF360C")
+    ax2.text(1.75, 3.46, ".. 0xFF7", ha="center", va="center", fontsize=7.2, color="#455A64", family="DejaVu Sans Mono")
+    ax2.text(7.85, 3.46, "0x008 ..", ha="center", va="center", fontsize=7.2, color="#455A64", family="DejaVu Sans Mono")
+
+    # Non-adjacent physical pages
+    pp1 = FancyBboxPatch((0.4, 0.55), 3.8, 1.35, boxstyle="round,pad=0.03,rounding_size=0.1",
+                         facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4)
+    pp2 = FancyBboxPatch((5.8, 0.55), 3.8, 1.35, boxstyle="round,pad=0.03,rounding_size=0.1",
+                         facecolor="#E8F5E9", edgecolor="#2E7D32", lw=1.4)
+    ax2.add_patch(pp1)
+    ax2.add_patch(pp2)
+    ax2.text(2.3, 1.50, "物理 PFN 0x02100", ha="center", fontsize=7.8, fontweight="bold", color="#1B5E20")
+    ax2.text(2.3, 0.96, "0x0210_0FF8 (8 B)", ha="center", fontsize=7.4, color="#2E7D32", family="DejaVu Sans Mono")
+    ax2.text(7.7, 1.50, "物理 PFN 0x05900", ha="center", fontsize=7.8, fontweight="bold", color="#1B5E20")
+    ax2.text(7.7, 0.96, "0x0590_0000 (8 B)", ha="center", fontsize=7.4, color="#2E7D32", family="DejaVu Sans Mono")
+    ax2.text(5.0, 1.22, "非隣接\n(別枠)", ha="center", va="center", fontsize=7.4, fontweight="bold", color="#C62828")
+
+    ax2.annotate("", xy=(2.3, 1.94), xytext=(3.95, 3.12), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.8))
+    ax2.annotate("", xy=(7.7, 1.94), xytext=(5.70, 3.12), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.8))
+
+    # Right panel (spanning both rows): T1-T6 audit table + 19.3 roadmap
+    ax3 = fig.add_subplot(gs[:, 1])
+    ax3.set_facecolor("#FFFFFF")
+    ax3.axis("off")
+    ax3.set_title("19.2 監査項目・落とし穴マトリクス (T1〜T6)", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=10)
+
+    pitfalls = Section19_2AddrTranslationCatalog.audit_pitfalls()
+    cell_text = [
+        [p["id"], f"{p['title']}\n{p['cause']}", p["fault"], p["fix"]]
+        for p in pitfalls
+    ]
+    tbl = ax3.table(
+        cellText=cell_text,
+        colLabels=["ID", "落とし穴・原因", "発生結果", "対策 / 設計原則"],
+        cellLoc="center",
+        loc="upper center",
+        bbox=[0.0, 0.25, 1.0, 0.72],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.8)
+    widths = [0.08, 0.44, 0.20, 0.28]
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_width(widths[c])
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=8.3)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 2:
+                cell.set_text_props(color="#C62828", fontweight="bold", fontsize=7.5)
+            elif c == 1:
+                cell.set_text_props(ha="left", fontsize=7.3)
+                cell.get_text().set_x(0.04)
+            elif c == 3:
+                cell.set_text_props(fontsize=7.3)
+
+    bridge = (
+        "次節 (19.3〜19.8, osbook_day19a) へのロードマップ:\n"
+        "• 19.3: アプリのロードと実行の全体像 (0xffff800000000000 配置)\n"
+        "• 19.4: 48-bit 仮想アドレスの 9+9+9+9+12 ビット階層分解と PageMapEntry\n"
+        "• 19.5〜19.8: 後半空間配置・CopyLoadSegments・SetupPageMaps・CleanPageMaps"
+    )
+    ax3.text(
+        0.5, 0.11, bridge,
+        transform=ax3.transAxes, ha="center", va="center",
+        fontsize=7.8, color="#1B5E20", linespacing=1.55,
+        bbox=dict(boxstyle="round,pad=0.5", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.2),
+    )
+
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path

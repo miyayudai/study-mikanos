@@ -432,6 +432,9 @@ add_test(NAME test_ch18_os_chapter18_exercises COMMAND ch18_os_chapter18_exercis
 add_executable(ch19_addr_collision src/ch19/os_chapter19_addr_collision.cpp)
 add_test(NAME test_ch19_addr_collision COMMAND ch19_addr_collision)
 
+add_executable(ch19_addr_translation src/ch19/os_chapter19_addr_translation.cpp)
+add_test(NAME test_ch19_addr_translation COMMAND ch19_addr_translation)
+
 
 
 

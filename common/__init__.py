@@ -930,6 +930,11 @@ from common.os_sim import (
     generate_ch19_01_day18d_memory_map_and_collision,
     generate_ch19_02_addressing_modes_and_execute_file,
     generate_ch19_03_fragmentation_oob_and_audit_matrix,
+    Section19_2AddrTranslationCatalog,
+    AddrTranslationSimulator,
+    generate_ch19_04_mmu_translation_and_isolation,
+    generate_ch19_05_column19_1_address_layers_and_canonical,
+    generate_ch19_06_tlb_eat_crosspage_and_audit_matrix,
 )
 
 __all__ = [
@@ -1862,4 +1867,9 @@ __all__ = [
     "generate_ch19_01_day18d_memory_map_and_collision",
     "generate_ch19_02_addressing_modes_and_execute_file",
     "generate_ch19_03_fragmentation_oob_and_audit_matrix",
+    "Section19_2AddrTranslationCatalog",
+    "AddrTranslationSimulator",
+    "generate_ch19_04_mmu_translation_and_isolation",
+    "generate_ch19_05_column19_1_address_layers_and_canonical",
+    "generate_ch19_06_tlb_eat_crosspage_and_audit_matrix",
 ]
