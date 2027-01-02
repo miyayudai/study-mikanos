@@ -75201,3 +75201,611 @@ def generate_ch18_03_cat_pitfalls_and_name_is_equal(output_path: Path | str) -> 
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+
+class Day18bFirstAppCatalog:
+    """Exact vendor/mikanos osbook_day18a..osbook_day18b diff catalog and A1-A6 audits."""
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "fd787fa",
+            "title": "remove review tags",
+            "files": 3,
+            "add": 0,
+            "del": 18,
+            "note": "fat.cpp/hpp と terminal.cpp の #@@range_* コメントを削除",
+        },
+        {
+            "sha": "5fe9176",
+            "title": "execute external application",
+            "files": 2,
+            "add": 40,
+            "del": 4,
+            "note": "FindFile/ExecuteFile 追加と sti_after_getmsg 修正",
+        },
+        {
+            "sha": "703790e",
+            "title": "add an application hlt & loop",
+            "files": 2,
+            "add": 13,
+            "del": 0,
+            "note": "onlyhlt.asm (3 B 生バイナリ) と nasm -f bin Makefile",
+        },
+        {
+            "sha": "c47c6e3",
+            "title": "ignore application executable file",
+            "files": 1,
+            "add": 1,
+            "del": 0,
+            "note": "apps/onlyhlt/.gitignore に /onlyhlt を追加",
+        },
+        {
+            "sha": "ebac74a",
+            "title": "add script to run & build full content",
+            "files": 1,
+            "add": 15,
+            "del": 0,
+            "note": "kernel と apps/* を一括ビルドする build.sh を追加",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "kernel/terminal.cpp", "add": 38, "del": 10},
+        {"path": "build.sh", "add": 15, "del": 0},
+        {"path": "kernel/fat.cpp", "add": 0, "del": 8},
+        {"path": "apps/onlyhlt/Makefile", "add": 7, "del": 0},
+        {"path": "apps/onlyhlt/onlyhlt.asm", "add": 6, "del": 0},
+        {"path": "kernel/fat.hpp", "add": 0, "del": 4},
+        {"path": "kernel/terminal.hpp", "add": 2, "del": 0},
+        {"path": "apps/onlyhlt/.gitignore", "add": 1, "del": 0},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "A1",
+                "title": "sti_after_getmsg 欠落による OS フリーズ (IF=0)",
+                "where": "kernel/terminal.cpp (TaskTerminal)",
+                "symptom": "受信後 IF=0 のまま hlt に入るとタイマ割り込みも届かず全タスク停止",
+                "mitigation": "ReceiveMessage() 成功直後に __asm__(\"sti\") を追加し IF=1 を復元",
+            },
+            {
+                "id": "A2",
+                "title": "生バイナリ前提 & ヒープ実行 (W^X / NX 違反)",
+                "where": "ExecuteFile() / kernel/paging.cpp",
+                "symptom": "day18b は ELF 非対応 (onlyhlt=F4 EB FD)。XD=0/R/W=1 でヒープを直接実行",
+                "mitigation": "ELF ロードは 18.3 で導入。実 OS では RX/RW 分離と XD ビット設定が必須",
+            },
+            {
+                "id": "A3",
+                "title": "Ring 0 直実行・戻り先不在・file_size==0 UB",
+                "where": "Terminal::ExecuteFile()",
+                "symptom": "任意コードが Ring 0 で動作。無復帰で file_buf 解放漏れ。0 B は &file_buf[0] UB",
+                "mitigation": "空ファイル拒否、Ring 3 分離 (第20章) と SyscallExit (第21章) が必要",
+            },
+            {
+                "id": "A4",
+                "title": "FAT 破損時のゼロ末尾実行・Dir 誤実行・未使用 include",
+                "where": "ExecuteFile() / terminal.cpp:8",
+                "symptom": "remain>0 残存で 00 00 (add [rax],al) 実行。kDirectory 誤実行。asmfunc.h 未使用",
+                "mitigation": "attr==kDirectory 拒否、読込バイト一致検査、不要 include 整理",
+            },
+            {
+                "id": "A5",
+                "title": "first_arg 未引き渡し & 任意ファイル実行",
+                "where": "Terminal::ExecuteLine()",
+                "symptom": "引数付きでも ExecuteFile(*file_entry) のみ呼び出し。.txt でも実行を試行",
+                "mitigation": "argc/argv 構築 (18.3) と実行形式/マジック検証を導入",
+            },
+            {
+                "id": "A6",
+                "title": "build.sh ワード分割 & 非 PIC バイナリ配置崩壊",
+                "where": "build.sh / apps/onlyhlt",
+                "symptom": "for MK in $(ls ...) は空白パスに弱い。固定アドレス参照はヒープ位置変動で崩壊",
+                "mitigation": "for MK in apps/*/Makefile に改善。生バイナリは PIC 必須 (ELF 配置で解決)",
+            },
+        ]
+
+
+class FirstAppSimulator:
+    """Simulator for MikanOS osbook_day18b onlyhlt binary, ExecuteFile, and sti_after_getmsg."""
+
+    ONLYHLT_BYTES = b"\xf4\xeb\xfd"
+    PML4_FLAGS = 0x003
+    PDP_FLAGS = 0x003
+    PD_FLAGS = 0x083
+    XD_BIT = 1 << 63
+    END_OF_CLUSTERCHAIN = 0x0FFFFFFF
+
+    @classmethod
+    def decode_onlyhlt(cls, code: bytes | None = None) -> list[dict[str, object]]:
+        buf = cls.ONLYHLT_BYTES if code is None else bytes(code)
+        out: list[dict[str, object]] = []
+        ip = 0
+        while ip < len(buf):
+            op = buf[ip]
+            if op == 0xF4:
+                out.append({
+                    "offset": ip,
+                    "bytes": "F4",
+                    "mnemonic": "hlt",
+                    "length": 1,
+                    "rel8": None,
+                    "target": ip + 1,
+                })
+                ip += 1
+            elif op == 0xEB and ip + 1 < len(buf):
+                rel8 = struct.unpack_from("<b", buf, ip + 1)[0]
+                next_ip = ip + 2
+                out.append({
+                    "offset": ip,
+                    "bytes": f"EB {buf[ip + 1]:02X}",
+                    "mnemonic": f"jmp short {rel8:+d}",
+                    "length": 2,
+                    "rel8": int(rel8),
+                    "target": next_ip + int(rel8),
+                })
+                ip += 2
+            else:
+                raise ValueError(f"Unsupported opcode 0x{op:02X} at offset {ip}")
+        return out
+
+    @classmethod
+    def check_paging_wx(
+        cls,
+        pml4_flags: int | None = None,
+        pdp_flags: int | None = None,
+        pd_flags: int | None = None,
+    ) -> dict[str, object]:
+        pml4 = cls.PML4_FLAGS if pml4_flags is None else pml4_flags
+        pdp = cls.PDP_FLAGS if pdp_flags is None else pdp_flags
+        pd = cls.PD_FLAGS if pd_flags is None else pd_flags
+        writable = bool((pml4 & 0x2) and (pdp & 0x2) and (pd & 0x2))
+        executable = not bool((pml4 & cls.XD_BIT) or (pdp & cls.XD_BIT) or (pd & cls.XD_BIT))
+        user_accessible = bool((pml4 & 0x4) and (pdp & 0x4) and (pd & 0x4))
+        page_2mib = bool(pd & 0x80)
+        return {
+            "pml4_flags": pml4,
+            "pdp_flags": pdp,
+            "pd_flags": pd,
+            "present": bool((pml4 & 0x1) and (pdp & 0x1) and (pd & 0x1)),
+            "writable": writable,
+            "executable": executable,
+            "wx_violated": writable and executable,
+            "user_accessible": user_accessible,
+            "ring_level": 3 if user_accessible else 0,
+            "page_2mib": page_2mib,
+        }
+
+    @classmethod
+    def simulate_execute_file(
+        cls,
+        data: bytes,
+        bytes_per_cluster: int = 1024,
+        first_cluster: int = 7,
+        attr: int = 0x20,
+        file_size: int | None = None,
+        chain: list[int] | None = None,
+        safe_mode: bool = True,
+    ) -> dict[str, object]:
+        size = len(data) if file_size is None else file_size
+        if safe_mode and attr == 0x10:
+            return {"ok": False, "status": "rejected_directory", "clusters": [], "bytes_copied": 0, "remaining_bytes": size}
+        if safe_mode and size == 0:
+            return {"ok": False, "status": "rejected_empty_file", "clusters": [], "bytes_copied": 0, "remaining_bytes": 0}
+
+        if chain is None:
+            if size == 0 or first_cluster == 0:
+                clusters: list[int] = []
+            else:
+                n_clusters = (len(data) + bytes_per_cluster - 1) // bytes_per_cluster
+                clusters = [first_cluster + i for i in range(n_clusters)]
+        else:
+            clusters = list(chain)
+
+        file_buf = bytearray(size)
+        remain = size
+        offset = 0
+        visited: list[int] = []
+        seen: set[int] = set()
+        for idx, c in enumerate(clusters):
+            if c == 0 or c == cls.END_OF_CLUSTERCHAIN:
+                break
+            if c in seen:
+                return {"ok": False, "status": "cycle_detected", "clusters": visited, "bytes_copied": offset, "remaining_bytes": remain}
+            seen.add(c)
+            visited.append(c)
+            copy_bytes = min(bytes_per_cluster, remain)
+            src_start = idx * bytes_per_cluster
+            chunk = data[src_start:src_start + copy_bytes]
+            if len(chunk) < copy_bytes:
+                chunk = chunk + b"\x00" * (copy_bytes - len(chunk))
+            file_buf[offset:offset + copy_bytes] = chunk
+            remain -= copy_bytes
+            offset += copy_bytes
+
+        if safe_mode and remain > 0:
+            return {
+                "ok": False,
+                "status": "truncated_chain",
+                "clusters": visited,
+                "bytes_copied": offset,
+                "remaining_bytes": remain,
+                "buffer": bytes(file_buf),
+            }
+        if safe_mode and bytes(file_buf[:4]) == b"\x7fELF":
+            return {
+                "ok": False,
+                "status": "rejected_elf_in_raw_loader",
+                "clusters": visited,
+                "bytes_copied": offset,
+                "remaining_bytes": remain,
+                "buffer": bytes(file_buf),
+            }
+        return {
+            "ok": True,
+            "status": "loaded_raw_binary",
+            "clusters": visited,
+            "bytes_copied": offset,
+            "remaining_bytes": remain,
+            "buffer": bytes(file_buf),
+        }
+
+    @classmethod
+    def simulate_hlt_scheduling(cls, if_enabled: bool, total_ticks: int = 6) -> dict[str, object]:
+        ip = 0
+        events: list[dict[str, object]] = []
+        timer_irqs = 0
+        main_runs = 0
+        deadlocked = False
+        for tick in range(total_ticks):
+            events.append({"tick": tick, "task": "TaskTerminal", "action": "hlt (0xF4)", "ip": ip})
+            if not if_enabled:
+                events.append({"tick": tick, "task": "CPU", "action": "FROZEN (IF=0)", "ip": ip})
+                deadlocked = True
+                break
+            timer_irqs += 1
+            events.append({"tick": tick, "task": "LAPIC Timer", "action": "IRQ -> preempt", "ip": ip})
+            main_runs += 1
+            events.append({"tick": tick, "task": "TaskMain/GUI", "action": "mouse/redraw", "ip": None})
+            ip = 1
+            rel8 = struct.unpack_from("<b", cls.ONLYHLT_BYTES, 2)[0]
+            ip = (ip + 2) + int(rel8)
+            events.append({"tick": tick, "task": "TaskTerminal", "action": "jmp -3 -> 0x00", "ip": ip})
+        return {
+            "if_enabled": if_enabled,
+            "deadlocked": deadlocked,
+            "timer_interrupts": timer_irqs,
+            "main_task_runs": main_runs,
+            "final_ip": ip,
+            "events": events,
+        }
+
+    @classmethod
+    def simulate_execute_line(cls, line: str, fat_files: set[str]) -> dict[str, object]:
+        parts = line.split(" ", 1)
+        cmd = parts[0]
+        first_arg = parts[1] if len(parts) == 2 else None
+        if cmd in {"echo", "clear", "lspci", "ls", "cat"}:
+            return {"route": f"builtin:{cmd}", "command": cmd, "first_arg": first_arg, "passed_first_arg": first_arg is not None}
+        if cmd == "":
+            return {"route": "empty", "command": cmd, "first_arg": None, "passed_first_arg": False}
+        if cmd.upper() in {f.upper() for f in fat_files}:
+            return {"route": "execute_file", "command": cmd, "first_arg": first_arg, "passed_first_arg": False}
+        return {"route": "no_such_command", "command": cmd, "first_arg": first_arg, "passed_first_arg": False}
+
+    @classmethod
+    def simulate_relocation(cls, base_addr: int, is_pic: bool = True, compiled_base: int = 0x100000) -> dict[str, object]:
+        if is_pic:
+            next_rip = base_addr + 3
+            target = next_rip + (-3)
+            return {"base_addr": base_addr, "target": target, "ok": target == base_addr, "mode": "PIC (rel8=-3)"}
+        target = compiled_base
+        return {"base_addr": base_addr, "target": target, "ok": target == base_addr, "mode": "non-PIC (abs)"}
+
+
+def generate_ch18_04_day18b_diff_and_onlyhlt_encoding(output_path: Path | str) -> Path:
+    """Fig 18.4: osbook_day18a..day18b commits/file diff and onlyhlt 3-byte PIC encoding."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.4), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.12, 1.0], width_ratios=[1.05, 1.15], hspace=0.35, wspace=0.18)
+
+    # Panel A: 8-file net diff
+    ax_a = fig.add_subplot(gs[0, 0])
+    files = list(reversed(Day18bFirstAppCatalog.DIFF_FILES))
+    labels = [str(f["path"]) for f in files]
+    adds = [int(f["add"]) for f in files]
+    dels = [-int(f["del"]) for f in files]
+    y = list(range(len(files)))
+    ax_a.barh(y, adds, color="#2E7D32", alpha=0.88, height=0.58, label="追加 (+69 行)")
+    ax_a.barh(y, dels, color="#C62828", alpha=0.88, height=0.58, label="削除 (-22 行)")
+    ax_a.axvline(0, color="#37474F", linewidth=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_a.text(a + 0.9, i, f"+{a}", va="center", ha="left", fontsize=7.6, color="#1B5E20", fontweight="bold")
+        if d < 0:
+            ax_a.text(d - 0.9, i, f"{d}", va="center", ha="right", fontsize=7.6, color="#B71C1C", fontweight="bold")
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=7.4, fontfamily="DejaVu Sans Mono")
+    ax_a.set_xlim(-16, 46)
+    ax_a.set_xlabel("差分行数 (net +47 行)", fontsize=8.5)
+    ax_a.set_title("A. osbook_day18a -> day18b ファイル別差分 (8 ファイル)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="lower right", fontsize=7.5, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 5-commit timeline
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. 5 コミット進化タイムライン (fd787fa -> ebac74a)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    c_colors = ["#546E7A", "#1565C0", "#2E7D32", "#6A1B9A", "#EF6C00"]
+    for idx, (commit, col) in enumerate(zip(Day18bFirstAppCatalog.COMMITS, c_colors)):
+        y0 = 0.805 - idx * 0.19
+        rect = patches.FancyBboxPatch(
+            (0.02, y0), 0.96, 0.15,
+            boxstyle="round,pad=0.01,rounding_size=0.018",
+            linewidth=1.4, edgecolor=col, facecolor="#F8FAFC",
+        )
+        ax_b.add_patch(rect)
+        badge = patches.FancyBboxPatch(
+            (0.035, y0 + 0.032), 0.15, 0.086,
+            boxstyle="round,pad=0.006,rounding_size=0.014",
+            linewidth=0, facecolor=col,
+        )
+        ax_b.add_patch(badge)
+        ax_b.text(0.11, y0 + 0.075, str(commit["sha"]), ha="center", va="center", color="#FFFFFF", fontsize=7.4, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_b.text(0.21, y0 + 0.102, f"{commit['title']}  ({commit['files']} files, +{commit['add']}/-{commit['del']})", ha="left", va="center", color="#1A237E", fontsize=7.6, fontweight="bold")
+        ax_b.text(0.21, y0 + 0.042, str(commit["note"]), ha="left", va="center", color="#37474F", fontsize=6.9)
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: onlyhlt 3-byte PIC encoding + day18b vs day18c note
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. 初アプリ onlyhlt (3 バイト生バイナリ: nasm -f bin) の機械語構造と PIC 相対ジャンプ", fontsize=10.4, fontweight="bold", color="#1A237E", pad=6)
+
+    # 3 byte boxes on left
+    byte_specs = [
+        (0.02, "0x00", "0xF4", "HLT\n(割り込み待ち)", "#E3F2FD", "#1565C0"),
+        (0.18, "0x01", "0xEB", "JMP rel8\n(短相対ジャンプ)", "#FFF3E0", "#EF6C00"),
+        (0.34, "0x02", "0xFD", "rel8 = -3\n(2の補数 8bit)", "#FCE4EC", "#AD1457"),
+    ]
+    for x0, off, hx, desc, fc, ec in byte_specs:
+        box = patches.FancyBboxPatch(
+            (x0, 0.43), 0.125, 0.37,
+            boxstyle="round,pad=0.008,rounding_size=0.018",
+            linewidth=1.9, edgecolor=ec, facecolor=fc,
+        )
+        ax_c.add_patch(box)
+        ax_c.text(x0 + 0.0625, 0.835, off, ha="center", va="bottom", fontsize=8.0, fontfamily="DejaVu Sans Mono", color="#37474F", fontweight="bold")
+        ax_c.text(x0 + 0.0625, 0.675, hx, ha="center", va="center", fontsize=14.0, fontfamily="DejaVu Sans Mono", color=ec, fontweight="bold")
+        ax_c.text(x0 + 0.0625, 0.51, desc, ha="center", va="center", fontsize=7.6, color="#263238")
+
+    # Curved jump arrow from offset 0x02 back to offset 0x00
+    ax_c.annotate(
+        "",
+        xy=(0.083, 0.415),
+        xytext=(0.402, 0.415),
+        arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=2.2, connectionstyle="arc3,rad=0.22"),
+    )
+    ax_c.text(
+        0.242, 0.17,
+        "next RIP = base + 3  →  target = (base + 3) + (-3) = base  (PIC)",
+        ha="center", va="center", fontsize=8.0, color="#B71C1C", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.2),
+    )
+
+    # Right side: Comparison card (day18b raw binary vs day18c ELF)
+    cmp_box = patches.FancyBboxPatch(
+        (0.51, 0.10), 0.47, 0.78,
+        boxstyle="round,pad=0.012,rounding_size=0.022",
+        linewidth=1.7, edgecolor="#0D47A1", facecolor="#F4F8FD",
+    )
+    ax_c.add_patch(cmp_box)
+    ax_c.text(0.745, 0.815, "重要: day18b は ELF ではない (実差分確認)", ha="center", va="center", fontsize=9.2, fontweight="bold", color="#0D47A1")
+    rows = [
+        ("形式", "nasm -f bin (純粋な生機械語)", "ELF64 実行ファイル (18.3〜)"),
+        ("先頭バイト", "F4 EB FD (即実行可能)", "7F 45 4C 46 (ヘッダ解析必須)"),
+        ("ロード先", "std::vector<uint8_t> ヒープ", "PT_LOAD 指定アドレス"),
+        ("再配置", "相対ジャンプのみで PIC", "ヘッダ + 仮想アドレス (19章)"),
+    ]
+    for r_idx, (k, v1, v2) in enumerate(rows):
+        ry = 0.675 - r_idx * 0.125
+        ax_c.text(0.532, ry, k, ha="left", va="center", fontsize=7.8, fontweight="bold", color="#1A237E")
+        ax_c.text(0.625, ry, v1, ha="left", va="center", fontsize=7.3, color="#1B5E20",
+                  bbox=dict(boxstyle="round,pad=0.22", facecolor="#E8F5E9", edgecolor="#81C784", lw=0.8))
+        ax_c.text(0.815, ry, v2, ha="left", va="center", fontsize=7.1, color="#4A148C")
+    ax_c.text(
+        0.745, 0.17,
+        "※ day18b の ExecuteFile() に ELF を渡すと '7F 45 4C 46' を命令として誤実行して暴走する",
+        ha="center", va="center", fontsize=6.9, color="#B71C1C", fontweight="bold",
+    )
+
+    ax_c.set_xlim(0, 1)
+    ax_c.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.4: osbook_day18a → day18b 差分 (5 コミット / 8 ファイル) と onlyhlt 3 バイト PIC 構造",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.145, right=0.97, top=0.89, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_05_execute_file_and_sti_deadlock(output_path: Path | str) -> Path:
+    """Fig 18.5: Terminal::ExecuteFile pipeline and IF=0 deadlock vs IF=1 sti_after_getmsg."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.0), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.95, 1.15], hspace=0.32)
+
+    # Panel A: ExecuteFile pipeline
+    ax_a = fig.add_subplot(gs[0])
+    ax_a.axis("off")
+    ax_a.set_title("A. Terminal::ExecuteLine() → ExecuteFile() のロード & 呼び出しパイプライン (osbook_day18b)", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    steps = [
+        (0.015, "1. コマンド入力", "ExecuteLine()\n> onlyhlt\n(first_arg は未転送)", "#ECEFF1", "#455A64"),
+        (0.215, "2. FAT 検索", "fat::FindFile(\n  command)\n複数クラスタ走査", "#E3F2FD", "#1565C0"),
+        (0.415, "3. ヒープ確保", "vector<uint8_t>\nfile_buf(size)\n※ R/W かつ 実行可", "#FFF3E0", "#EF6C00"),
+        (0.615, "4. クラスタ読込", "while(cluster!=EOC)\nmemcpy(p, sector,\n  copy_bytes)", "#E8F5E9", "#2E7D32"),
+        (0.815, "5. 関数ポインタ呼出", "auto f = (Func*)\n  &file_buf[0];\nf();  // Ring 0!", "#FFEBEE", "#C62828"),
+    ]
+    for idx, (x0, title, body, fc, ec) in enumerate(steps):
+        box = patches.FancyBboxPatch(
+            (x0, 0.28), 0.148, 0.56,
+            boxstyle="round,pad=0.008,rounding_size=0.02",
+            linewidth=1.8, edgecolor=ec, facecolor=fc,
+        )
+        ax_a.add_patch(box)
+        ax_a.text(x0 + 0.074, 0.74, title, ha="center", va="center", fontsize=8.2, fontweight="bold", color=ec)
+        ax_a.text(x0 + 0.074, 0.48, body, ha="center", va="center", fontsize=7.3, color="#263238")
+        if idx < len(steps) - 1:
+            ax_a.annotate(
+                "", xy=(x0 + 0.190, 0.56), xytext=(x0 + 0.158, 0.56),
+                arrowprops=dict(arrowstyle="-|>", color="#37474F", lw=2.2),
+            )
+    ax_a.text(
+        0.50, 0.10,
+        "注目: 見つからない場合は 'no such command: <cmd>\\n'。onlyhlt は hlt ループで永遠に return しないため、file_buf 解放もプロンプト '>' 復帰も起きない。",
+        ha="center", va="center", fontsize=8.0, color="#37474F",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#F8FAFC", edgecolor="#90A4AE", lw=1.0),
+    )
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: IF=0 deadlock vs IF=1 preemptive scheduling timeline
+    ax_b = fig.add_subplot(gs[1])
+    ax_b.set_title("B. sti_after_getmsg 修正の決定的効果: IF=0 (修正前デッドロック) vs IF=1 (修正後プリエンプション継続)", fontsize=10.4, fontweight="bold", color="#1A237E", pad=8)
+
+    # Top lane: IF=0 (frozen)
+    ax_b.broken_barh([(0.0, 1.0), (1.0, 1.0), (2.0, 4.0)], (2.15, 0.62), facecolors=["#90CAF9", "#FFCDD2", "#B71C1C"], edgecolor="#263238", linewidth=0.9)
+    ax_b.text(0.5, 2.46, "cli +\nReceiveMsg", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#0D47A1")
+    ax_b.text(1.5, 2.46, "ExecuteFile\n(IF=0!)", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#B71C1C")
+    ax_b.text(4.0, 2.46, "HLT 永久停止 (LAPIC タイマも無視 → OS 全フリーズ ×)", ha="center", va="center", fontsize=8.4, fontweight="bold", color="#FFFFFF")
+
+    # Bottom lane: IF=1 (healthy)
+    segs_term = [(0.0, 0.8), (0.8, 0.6), (1.8, 0.6), (2.8, 0.6), (3.8, 0.6), (4.8, 0.6), (5.8, 0.2)]
+    cols_term = ["#90CAF9", "#A5D6A7", "#A5D6A7", "#A5D6A7", "#A5D6A7", "#A5D6A7", "#A5D6A7"]
+    ax_b.broken_barh(segs_term, (0.95, 0.56), facecolors=cols_term, edgecolor="#263238", linewidth=0.8)
+    segs_main = [(1.4, 0.4), (2.4, 0.4), (3.4, 0.4), (4.4, 0.4), (5.4, 0.4)]
+    ax_b.broken_barh(segs_main, (0.25, 0.56), facecolors=["#FFE082"] * 5, edgecolor="#263238", linewidth=0.8)
+
+    ax_b.text(0.4, 1.23, "cli/Msg\n+ sti!", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#0D47A1")
+    for x0 in [1.1, 2.1, 3.1, 4.1, 5.1]:
+        ax_b.text(x0, 1.23, "hlt", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#1B5E20")
+        ax_b.axvline(x0 + 0.3, ymin=0.06, ymax=0.52, color="#E65100", linestyle=":", linewidth=1.2)
+    for x0 in [1.6, 2.6, 3.6, 4.6, 5.6]:
+        ax_b.text(x0, 0.53, "GUI", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#E65100")
+
+    ax_b.text(3.0, 1.72, "修正後 (IF=1): LAPIC タイマ割り込み (点線) が HLT を起床させ、マウス/GUI タスクへ定期切替", ha="center", va="center", fontsize=8.0, color="#1B5E20", fontweight="bold")
+    ax_b.set_yticks([0.53, 1.23, 2.46])
+    ax_b.set_yticklabels(["TaskMain/GUI\n(IF=1)", "TaskTerminal\n(IF=1 修正後)", "TaskTerminal\n(IF=0 修正前)"], fontsize=8.4, fontweight="bold")
+    ax_b.set_xticks([0, 1, 2, 3, 4, 5, 6])
+    ax_b.set_xticklabels(["0", "1", "2", "3", "4", "5", "6"], fontsize=8.4)
+    ax_b.set_xlabel("模擬タイマティック (Tick)", fontsize=9.0)
+    ax_b.set_xlim(0, 6.05)
+    ax_b.set_ylim(0.0, 3.05)
+    ax_b.grid(axis="x", linestyle="--", alpha=0.25)
+    ax_b.spines["top"].set_visible(False)
+    ax_b.spines["right"].set_visible(False)
+
+    fig.suptitle(
+        "図 18.5: ExecuteFile() 実行フローと sti_after_getmsg による割り込みデッドロック回避",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.12, right=0.97, top=0.89, bottom=0.07)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_06_wx_violation_and_audit_matrix(output_path: Path | str) -> Path:
+    """Fig 18.6: kernel/paging.cpp 2MiB PDE flags (W^X violation) and A1-A6 audit matrix."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.85, 1.25], hspace=0.30)
+
+    # Panel A: 64-bit Page Directory Entry (0x083)
+    ax_a = fig.add_subplot(gs[0])
+    ax_a.axis("off")
+    ax_a.set_title("A. kernel/paging.cpp の 2 MiB PDE (値 = 0x083): なぜヒープ上の file_buf をそのまま実行できるのか？", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    fields = [
+        (0.020, 0.122, "bit 63", "XD = 0", "実行可!\n(NX 無効)", "#FFCDD2", "#C62828"),
+        (0.156, 0.348, "bits 51..21", "物理フレームベース", "2 MiB 恒等写像\n(0〜64 GiB)", "#ECEFF1", "#455A64"),
+        (0.518, 0.104, "bit 7", "PS = 1", "2 MiB\nページ", "#E3F2FD", "#1565C0"),
+        (0.636, 0.104, "bit 2", "U/S = 0", "Ring 0\n専用", "#F3E5F5", "#6A1B9A"),
+        (0.754, 0.104, "bit 1", "R/W = 1", "書込可!\n(W^X ×)", "#FFF3E0", "#EF6C00"),
+        (0.872, 0.104, "bit 0", "P = 1", "存在有効\n(Present)", "#E8F5E9", "#2E7D32"),
+    ]
+    for x0, w, bit_lbl, val_lbl, desc, fc, ec in fields:
+        box = patches.FancyBboxPatch(
+            (x0, 0.34), w, 0.44,
+            boxstyle="round,pad=0.004,rounding_size=0.015",
+            linewidth=1.8, edgecolor=ec, facecolor=fc,
+        )
+        ax_a.add_patch(box)
+        ax_a.text(x0 + w / 2, 0.82, bit_lbl, ha="center", va="bottom", fontsize=7.5, fontfamily="DejaVu Sans Mono", color="#37474F", fontweight="bold")
+        ax_a.text(x0 + w / 2, 0.63, val_lbl, ha="center", va="center", fontsize=8.4, fontweight="bold", color=ec)
+        ax_a.text(x0 + w / 2, 0.44, desc, ha="center", va="center", fontsize=7.1, color="#263238")
+
+    ax_a.text(
+        0.50, 0.13,
+        "結果: std::vector<uint8_t> file_buf は 書込可 (R/W=1) かつ 実行可 (XD=0) かつ カーネル特権 (U/S=0) → 現代 OS の W^X 保護・Ring 3 隔離は未導入",
+        ha="center", va="center", fontsize=8.2, color="#B71C1C", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.32", facecolor="#FFEBEE", edgecolor="#C62828", lw=1.1),
+    )
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: A1-A6 audit table
+    ax_b = fig.add_subplot(gs[1])
+    ax_b.axis("off")
+    ax_b.set_title("B. osbook_day18b 6 大監査項目・落とし穴マトリクス (A1〜A6)", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    audits = Day18bFirstAppCatalog.audit_pitfalls()
+    col_labels = ["ID", "監査項目", "該当箇所", "現象・リスク", "対策・次章への接続"]
+    cell_text = [[a["id"], a["title"], a["where"], a["symptom"], a["mitigation"]] for a in audits]
+    tbl = ax_b.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        colWidths=[0.04, 0.21, 0.16, 0.28, 0.31],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.02, 0.98, 0.92],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(6.8)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.8)
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 18.6: ページング W^X 違反の仕組み (0x083) と 6 大監査項目 (A1〜A6)",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

@@ -905,6 +905,11 @@ from common.os_sim import (
     generate_ch18_01_day18a_diff_and_fat32_entry_bits,
     generate_ch18_02_cluster_chain_and_find_file,
     generate_ch18_03_cat_pitfalls_and_name_is_equal,
+    Day18bFirstAppCatalog,
+    FirstAppSimulator,
+    generate_ch18_04_day18b_diff_and_onlyhlt_encoding,
+    generate_ch18_05_execute_file_and_sti_deadlock,
+    generate_ch18_06_wx_violation_and_audit_matrix,
 )
 
 __all__ = [
@@ -1812,4 +1817,9 @@ __all__ = [
     "generate_ch18_01_day18a_diff_and_fat32_entry_bits",
     "generate_ch18_02_cluster_chain_and_find_file",
     "generate_ch18_03_cat_pitfalls_and_name_is_equal",
+    "Day18bFirstAppCatalog",
+    "FirstAppSimulator",
+    "generate_ch18_04_day18b_diff_and_onlyhlt_encoding",
+    "generate_ch18_05_execute_file_and_sti_deadlock",
+    "generate_ch18_06_wx_violation_and_audit_matrix",
 ]

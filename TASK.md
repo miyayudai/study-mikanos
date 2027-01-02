@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 18.1 ファイルアロケーションテーブル (`osbook_day18a`) (`18/18.1_Traversing_FAT_Cluster_Chains.ipynb`) (Issue #132)
+- **直前完了タスク**: 18.2 初アプリ (`osbook_day18b`) (`18/18.2_Loading_and_Executing_First_ELF_App.ipynb`) (Issue #133)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -38,7 +38,7 @@
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | 描画スレッド分離、アクティブウィンドウ制御、`Terminal`タスク、部分再描画高速化 | あり | 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
-| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 進行中 (1/5) |
+| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法） | あり | 進行中 (2/5) |
 | **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST（割り込みスタック表）、`LogString`/`PutString`、アプリ終了（`SyscallExit`）、GUI API | あり | 未着手 (0/10) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **131 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **132 / 228 ユニット完了** |
 
 ---
 
@@ -355,8 +355,8 @@
 ### 第18章 アプリケーション (`18/`)
 - [x] **18.1 ファイルアロケーションテーブル (`osbook_day18a`)** (`18/18.1_Traversing_FAT_Cluster_Chains.ipynb`) (Issue #132)
   - `osbook_day17b` → `osbook_day18a` 全3コミット（`1e60d0b`, `6c0262f`, `6cdcc1b`）・5ファイル net `+131/-23`（正味 `+108`）、`fat::bytes_per_cluster` 初期化、`kEndOfClusterchain=0x0ffffffflu`、`NextCluster()`、`FindFile()`（複数クラスタ対応・`#2→#3` 33枠目発見）、`NameIsEqual()`（大文字小文字非区別 8.3 変換）、`cat` コマンド（断片化 `#5→#8→#6`, `2,075 B`, `DrawCursor` 2回バッチ化で `2,075×` 削減）、`Terminal::Print(char)` 抽出、6大監査項目 `C1`〜`C6`（`C1` 28-bitマスク欠落 `0x1000000B` 偽 EOC `1,024 B` vs `1,030 B` / `C2` 引数なし `cat` NULL 逆参照 / `C3` `s[64]` `48 B` 安全上限 vs `linebuf_` `123 B` / `C4` `toupper` 符号付き `char` UB・`"1234567890.TXT"→"12345678TXT"`・`"12345678901.TXT"→"12345678901"`・`"A.B.C"→"A       C  "` / `C5` `0x00`/`0xE5`/`0x0F`/循環未防御 / `C6` `ls` 単一クラスタ継続・乗算型・制御文字）、`src/ch18/os_chapter18_fat_chain.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 1/1 パス）、300 DPI 図版3枚（`fig18_1`〜`fig18_3` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch18_fat_chain.py` (5/5) & 全体 `976/976` パス
-- [ ] **18.2 初アプリ (`osbook_day18b`)** (`18/18.2_Loading_and_Executing_First_ELF_App.ipynb`)
-  - ファイル名検索（`FindFile`）、ELFファイルのメモリ展開とエントリポイント呼び出し
+- [x] **18.2 初アプリ (`osbook_day18b`)** (`18/18.2_Loading_and_Executing_First_ELF_App.ipynb`) (Issue #133)
+  - `osbook_day18a` → `osbook_day18b` 全5コミット（`fd787fa`, `5fe9176`, `703790e`, `c47c6e3`, `ebac74a`）・8ファイル net `+69/-22`（正味 `+47`）、`onlyhlt`（`nasm -f bin` 3 B PIC生バイナリ `F4 EB FD` = `hlt; jmp short -3`、※ELFは `18.3` 導入であることを明記）、`Terminal::ExecuteFile()`（`std::vector<uint8_t>` ヒープ確保＋クラスタチェーン `memcpy`＋`Func*` 直実行）、`sti_after_getmsg`（`IF=0` 全OSフリーズ vs `IF=1` タイマ割り込み起床・プリエンプション継続）、`kernel/paging.cpp` `0x083`（`R/W=1, XD=0, U/S=0` の W^X/NX 違反）、`build.sh`、6大監査項目 `A1`〜`A6`、`src/ch18/os_chapter18_first_app.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 2/2 パス）、300 DPI 図版3枚（`fig18_4`〜`fig18_6` 視覚検収済・`-W error::UserWarning` 警告ゼロ）、Notebook 全13セル（コード8セル）実行エラーゼロ、`tests/test_ch18_first_app.py` (5/5) & Ch18 `10/10` & 全体 `981/981` パス
 - [ ] **18.3 C++で計算機 (`osbook_day18c`)** (`18/18.3_RPN_Calculator_App_in_Cpp.ipynb`)
   - 逆ポーランド記法（RPN）計算機アプリ `rpn` の作成とコマンドライン引数（`argc`, `argv`）のスタック構築
 - [ ] **18.4 標準ライブラリ (`osbook_day18d`)** (`18/18.4_Linking_Standard_Library_to_Apps.ipynb`)
