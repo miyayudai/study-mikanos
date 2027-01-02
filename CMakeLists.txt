@@ -447,6 +447,9 @@ add_test(NAME test_ch19_higher_half COMMAND ch19_higher_half)
 add_executable(ch19_elf_load src/ch19/os_chapter19_elf_load.cpp)
 add_test(NAME test_ch19_elf_load COMMAND ch19_elf_load)
 
+add_executable(ch19_setup_pagemaps src/ch19/os_chapter19_setup_pagemaps.cpp)
+add_test(NAME test_ch19_setup_pagemaps COMMAND ch19_setup_pagemaps)
+
 
 
 

@@ -955,6 +955,11 @@ from common.os_sim import (
     generate_ch19_16_elf_load_segment_mapping,
     generate_ch19_17_page_count_math_and_gap_savings,
     generate_ch19_18_elf_loader_guards_and_audit_matrix,
+    Section19_7SetupPageMapsCatalog,
+    SetupPageMapsSimulator,
+    generate_ch19_19_setup_pagemaps_recursion,
+    generate_ch19_20_boundary_crossing_and_frame_overhead,
+    generate_ch19_21_evolution_guards_and_audit_matrix,
 )
 
 __all__ = [
@@ -1912,4 +1917,9 @@ __all__ = [
     "generate_ch19_16_elf_load_segment_mapping",
     "generate_ch19_17_page_count_math_and_gap_savings",
     "generate_ch19_18_elf_loader_guards_and_audit_matrix",
+    "Section19_7SetupPageMapsCatalog",
+    "SetupPageMapsSimulator",
+    "generate_ch19_19_setup_pagemaps_recursion",
+    "generate_ch19_20_boundary_crossing_and_frame_overhead",
+    "generate_ch19_21_evolution_guards_and_audit_matrix",
 ]

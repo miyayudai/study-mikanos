@@ -81479,3 +81479,557 @@ def generate_ch19_18_elf_loader_guards_and_audit_matrix(output_path: str | Path)
     plt.close(fig)
     return output_path
 
+
+
+# ==============================================================================
+# Chapter 19.7: Implementing SetupPageMaps (osbook_day19a)
+# ==============================================================================
+
+
+class Section19_7SetupPageMapsCatalog:
+    """Reference constants, commit evolution, and S1-S6 audit items for Section 19.7."""
+
+    CONSTANTS: Dict[str, int] = {
+        "kPageSize4K": 4096,
+        "kEntriesPerTable": 512,
+        "kAppImageBase": 0xFFFF_8000_0000_0000,
+        "kPml4LastPage": 0xFFFF_FFFF_FFFF_F000,
+        "kMaxLevel": 4,
+    }
+
+    EVOLUTION_COMMITS: List[Dict[str, str]] = [
+        {
+            "commit": "4c78f4c",
+            "title": "make page table for application",
+            "summary": "Allocate(3) 固定3枠で PDPT/PD/PT を手動設定（最大 2 MiB、複数セグメント非対応）",
+            "lines": "30行",
+        },
+        {
+            "commit": "4702a59",
+            "title": "load ELF according to LOAD segments",
+            "summary": "SetupPDPTable / SetupPageDirectory / SetupPageTable を階層別関数に分離（重複多め）",
+            "lines": "113行",
+        },
+        {
+            "commit": "d8ad9fd",
+            "title": "refactor page table construction",
+            "summary": "NewPageMap / SetNewPageMapIfNotPresent / 再帰 SetupPageMap / SetupPageMaps に統合",
+            "lines": "71行",
+        },
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> List[Dict[str, str]]:
+        return [
+            {
+                "id": "S1",
+                "title": "Level 1 も NewPageMap() でゼロ初期化",
+                "severity": "中",
+                "detail": "葉ページ (level=1) にも 4 KiB ゼロ初期化フレームを割り当てる設計。.bss 安全性は高いが Huge Page や遅延割当には未対応。",
+                "fix": "level=1 を特別扱いすれば遅延割当・外部提供フレームのマップへ拡張可能。",
+            },
+            {
+                "id": "S2",
+                "title": "PML4[511] 到達時のサイレント打ち切り",
+                "severity": "高",
+                "detail": "entry_index==511 で break した際、level=4 でも remain_pages > 0 を検査せず kSuccess を返す。",
+                "fix": "SetupPageMaps で remain_pages > 0 なら kAddressSpaceOverflow を返却・ロールバック。",
+            },
+            {
+                "id": "S3",
+                "title": "繰り上げ時の SetPart(level, 0) 欠落リスク",
+                "severity": "致命",
+                "detail": "上位インデックスを +1 した後、下位レベルを 0 リセットし忘れると階段状の非連続マップになる（例: PT[510] へジャンプ）。",
+                "fix": "for (level = page_map_level - 1; level >= 1; --level) addr.SetPart(level, 0); を維持。",
+            },
+            {
+                "id": "S4",
+                "title": "OOM 時の部分割当フレームリーク",
+                "severity": "高",
+                "detail": "途中で kNoEnoughMemory になっても、既に確保した中間テーブルやデータページを解放せず返却。",
+                "fix": "新規確保した FrameID と元エントリを記録し、エラー時に逆順ロールバック解放。",
+            },
+            {
+                "id": "S5",
+                "title": "CR3 下位 12 bit (PCID/PWT/PCD) 未マスク",
+                "severity": "中",
+                "detail": "GetCR3() をそのまま PageMapEntry* へ変換。PCID やキャッシュ属性ビットが立つと非整列参照でクラッシュ。",
+                "fix": "GetCR3() & ~0xFFFULL で物理ベースアドレスを必ず整列マスク。",
+            },
+            {
+                "id": "S6",
+                "title": "writable=1 無条件上書き / TLB 未無効化",
+                "severity": "中",
+                "detail": "既存エントリの RW=0 を RW=1 へ強制上書き。権限変更を伴う再マップ時の invlpg も未実装（次章 W^X 課題）。",
+                "fix": "新規作成時のみ権限設定するか、ELF p_flags に応じた権限合成＋invlpg を実施。",
+            },
+        ]
+
+
+class SetupPageMapsSimulator:
+    """Pure-Python simulator mirroring osbook_day19a SetupPageMaps and strict guards."""
+
+    PAGE_SIZE = 4096
+    ENTRIES = 512
+    APP_BASE = 0xFFFF_8000_0000_0000
+
+    @staticmethod
+    def split_addr(vaddr: int) -> List[int]:
+        """Return [offset, pt, pd, pdpt, pml4] indexed by level 0..4."""
+        return [
+            vaddr & 0xFFF,
+            (vaddr >> 12) & 0x1FF,
+            (vaddr >> 21) & 0x1FF,
+            (vaddr >> 30) & 0x1FF,
+            (vaddr >> 39) & 0x1FF,
+        ]
+
+    @staticmethod
+    def join_addr(parts: List[int]) -> int:
+        """Reconstruct canonical 48-bit linear address from [offset, pt, pd, pdpt, pml4]."""
+        raw = (
+            ((parts[4] & 0x1FF) << 39)
+            | ((parts[3] & 0x1FF) << 30)
+            | ((parts[2] & 0x1FF) << 21)
+            | ((parts[1] & 0x1FF) << 12)
+            | (parts[0] & 0xFFF)
+        )
+        if parts[4] & 0x100:
+            raw |= 0xFFFF_0000_0000_0000
+        return raw
+
+    @classmethod
+    def closed_form_frames(cls, start_vaddr: int, num_4kpages: int) -> Dict[str, int]:
+        """Exact new frame counts assuming the target PML4 slot starts empty."""
+        if num_4kpages <= 0:
+            return {"data": 0, "pt": 0, "pd": 0, "pdpt": 0, "total": 0}
+        first_pt = start_vaddr >> 12
+        last_pt = first_pt + (num_4kpages - 1)
+        pt = (last_pt >> 9) - (first_pt >> 9) + 1
+        pd = (last_pt >> 18) - (first_pt >> 18) + 1
+        pdpt = (last_pt >> 27) - (first_pt >> 27) + 1
+        return {
+            "data": num_4kpages,
+            "pt": pt,
+            "pd": pd,
+            "pdpt": pdpt,
+            "total": num_4kpages + pt + pd + pdpt,
+        }
+
+    @classmethod
+    def new_arena(cls) -> Dict[str, object]:
+        """Create a simulated page-table arena rooted at PML4."""
+        return {"pml4": {}, "allocated": 0}
+
+    @classmethod
+    def simulate_setup(
+        cls,
+        start_vaddr: int,
+        num_4kpages: int,
+        *,
+        arena: Optional[Dict[str, object]] = None,
+        max_app_frames: Optional[int] = None,
+        reset_lower_parts: bool = True,
+        check_pml4_overflow: bool = False,
+        rollback_on_error: bool = False,
+        mask_cr3_low12: bool = False,
+        cr3_flags: int = 0,
+    ) -> Dict[str, object]:
+        """Run recursive SetupPageMap on a simulated arena and return full diagnostics."""
+        if arena is None:
+            arena = cls.new_arena()
+
+        if (cr3_flags & 0xFFF) != 0 and not mask_cr3_low12:
+            return {
+                "error": "kUnalignedCR3",
+                "remain_pages": num_4kpages,
+                "allocated_frames": 0,
+                "leaked_frames": 0,
+                "reused_entries": 0,
+                "mapped_vaddrs": [],
+                "trace": [],
+            }
+
+        pml4: Dict[int, dict] = arena["pml4"]  # type: ignore[assignment]
+        newly_created: List[Tuple[dict, int]] = []
+        mapped_vaddrs: List[int] = []
+        trace: List[Dict[str, object]] = []
+        stats = {"alloc": 0, "reused": 0}
+
+        def alloc_entry(table: dict, idx: int, level: int, cur_parts: List[int]) -> Optional[dict]:
+            if idx in table:
+                stats["reused"] += 1
+                trace.append({"level": level, "index": idx, "action": "reuse", "vaddr": cls.join_addr(cur_parts)})
+                return table[idx]
+            if max_app_frames is not None and (arena["allocated"] + stats["alloc"]) >= max_app_frames:  # type: ignore[operator]
+                trace.append({"level": level, "index": idx, "action": "oom", "vaddr": cls.join_addr(cur_parts)})
+                return None
+            node: dict = {"present": 1, "writable": 1, "children": {} if level > 1 else None}
+            table[idx] = node
+            newly_created.append((table, idx))
+            stats["alloc"] += 1
+            trace.append({"level": level, "index": idx, "action": "alloc", "vaddr": cls.join_addr(cur_parts)})
+            return node
+
+        def recurse(table: dict, level: int, parts: List[int], rem: int) -> Tuple[int, str]:
+            cur = list(parts)
+            while rem > 0:
+                idx = cur[level]
+                node = alloc_entry(table, idx, level, cur)
+                if node is None:
+                    return rem, "kNoEnoughMemory"
+                if level == 1:
+                    mapped_vaddrs.append(cls.join_addr([0, cur[1], cur[2], cur[3], cur[4]]))
+                    rem -= 1
+                else:
+                    sub_rem, sub_err = recurse(node["children"], level - 1, cur, rem)
+                    if sub_err != "kSuccess":
+                        return rem, sub_err
+                    rem = sub_rem
+                if idx == 511:
+                    break
+                cur[level] = idx + 1
+                if reset_lower_parts:
+                    for lv in range(level - 1, 0, -1):
+                        cur[lv] = 0
+            return rem, "kSuccess"
+
+        parts = cls.split_addr(start_vaddr)
+        remain, err = recurse(pml4, 4, parts, num_4kpages)
+        if err == "kSuccess" and check_pml4_overflow and remain > 0:
+            err = "kAddressSpaceOverflow"
+
+        leaked = 0
+        if err != "kSuccess":
+            if rollback_on_error:
+                for tbl, idx in reversed(newly_created):
+                    del tbl[idx]
+                stats["alloc"] = 0
+                mapped_vaddrs.clear()
+                leaked = 0
+            else:
+                leaked = stats["alloc"]
+                arena["allocated"] = int(arena["allocated"]) + stats["alloc"]  # type: ignore[arg-type]
+        else:
+            arena["allocated"] = int(arena["allocated"]) + stats["alloc"]  # type: ignore[arg-type]
+
+        return {
+            "error": err,
+            "remain_pages": remain,
+            "allocated_frames": stats["alloc"],
+            "leaked_frames": leaked,
+            "reused_entries": stats["reused"],
+            "mapped_vaddrs": mapped_vaddrs,
+            "trace": trace,
+        }
+
+    @classmethod
+    def test_rw_overwrite(cls, preserve_existing_rw: bool) -> Dict[str, int]:
+        """Simulate Audit S6: calling SetupPageMaps over a pre-existing read-only leaf."""
+        writable = 0
+        if not preserve_existing_rw:
+            writable = 1
+        return {"initial_writable": 0, "final_writable": writable}
+
+
+def generate_ch19_19_setup_pagemaps_recursion(output_path: str | Path) -> Path:
+    """Figure 19.19: Recursive SetupPageMap call tree and boundary index reset (rpn 2 pages)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.19: SetupPageMaps 再帰呼び出しツリーと 4 KiB フレーム割当 (例: rpn 2ページ)",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.22, 1.0], wspace=0.14)
+
+    # Left: Recursive 4-level tree
+    ax = fig.add_subplot(gs[0, 0])
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 100)
+    ax.axis("off")
+    ax.set_title("A. SetupPageMap(page_map, level, addr, num_4kpages) の再帰展開",
+                 fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    def box(x: float, y: float, w: float, h: float, title: str, body: str, fc: str, ec: str) -> None:
+        rect = FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.3,rounding_size=1.4",
+                              facecolor=fc, edgecolor=ec, linewidth=1.6)
+        ax.add_patch(rect)
+        ax.text(x + w / 2, y + h * 0.68, title, ha="center", va="center",
+                fontsize=8.2, fontweight="bold", color="#0D1B2A")
+        ax.text(x + w / 2, y + h * 0.30, body, ha="center", va="center",
+                fontsize=7.2, color="#263238")
+
+    box(24, 83, 52, 12, "CR3 → PML4 (level=4)", "addr.Part(4)=256 | 既存PML4枠を利用 (0枠追加)", "#E3F2FD", "#1565C0")
+    box(24, 63, 52, 12, "PDPT (level=3)  [新規枠 #1]", "SetNewPageMapIfNotPresent → idx=0, RW=1", "#E8F5E9", "#2E7D32")
+    box(24, 43, 52, 12, "PD (level=2)    [新規枠 #2]", "SetNewPageMapIfNotPresent → idx=0, RW=1", "#FFF3E0", "#EF6C00")
+    box(24, 23, 52, 12, "PT (level=1)    [新規枠 #3]", "while (num_4kpages > 0): 葉ページを2回確保", "#F3E5F5", "#6A1B9A")
+    box(7, 4, 38, 12, "データページ #0 [新規枠 #4]", "PT[0] | 0xFFFF_8000_0000_0000", "#FFEBEE", "#C62828")
+    box(55, 4, 38, 12, "データページ #1 [新規枠 #5]", "PT[1] | 0xFFFF_8000_0000_1000", "#FFEBEE", "#C62828")
+
+    for y1, y2, lbl in [
+        (83, 75, "再帰 level=3, rem=2"),
+        (63, 55, "再帰 level=2, rem=2"),
+        (43, 35, "再帰 level=1, rem=2"),
+    ]:
+        ax.annotate("", xy=(50, y2), xytext=(50, y1),
+                    arrowprops=dict(arrowstyle="-|>", lw=1.6, color="#37474F"))
+        ax.text(52.5, (y1 + y2) / 2, lbl, va="center", fontsize=6.9, color="#37474F", fontweight="bold")
+
+    ax.annotate("", xy=(26, 16), xytext=(41, 23), arrowprops=dict(arrowstyle="-|>", lw=1.6, color="#C62828"))
+    ax.annotate("", xy=(74, 16), xytext=(59, 23), arrowprops=dict(arrowstyle="-|>", lw=1.6, color="#C62828"))
+    ax.text(21, 20.5, "rem: 2→1", fontsize=6.9, color="#C62828", fontweight="bold", ha="center")
+    ax.text(79, 20.5, "rem: 1→0", fontsize=6.9, color="#C62828", fontweight="bold", ha="center")
+
+    # Right: Helper flow and loop invariants
+    ax_r = fig.add_subplot(gs[0, 1])
+    ax_r.set_xlim(0, 100)
+    ax_r.set_ylim(0, 100)
+    ax_r.axis("off")
+    ax_r.set_title("B. 1回の while ループにおける状態遷移と不変条件",
+                   fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    steps = [
+        ("1. インデックス抽出", "entry_index = addr.Part(page_map_level)\n(level 4→1 で 9 bit ずつ切出し)", "#E3F2FD", "#1565C0"),
+        ("2. 存在検査・新規割当", "SetNewPageMapIfNotPresent(page_map[idx])\n未設定なら NewPageMap() で 4 KiB ゼロ初期化", "#E8F5E9", "#2E7D32"),
+        ("3. 書き込み属性設定", "page_map[idx].bits.writable = 1\n※ 既存 RO エントリも上書き (監査 S6)", "#FFF8E1", "#F57F17"),
+        ("4. 基底ケース / 再帰", "level == 1: --num_4kpages\nlevel > 1: SetupPageMap(child, level-1, ...)", "#F3E5F5", "#6A1B9A"),
+        ("5. 511 境界で打ち切り", "if (entry_index == 511) break;\n残りページ数を呼び出し元 (上位階層) へ返却", "#FFEBEE", "#C62828"),
+        ("6. 繰り上げ・下位ゼロクリア", "addr.SetPart(level, idx + 1)\n下位 level-1..1 をすべて 0 にリセット (監査 S3)", "#E0F7FA", "#00695C"),
+    ]
+    y_top = 83
+    for i, (t, b, fc, ec) in enumerate(steps):
+        yc = y_top - i * 14.8
+        rect = FancyBboxPatch((6, yc), 88, 11.4, boxstyle="round,pad=0.25,rounding_size=1.2",
+                              facecolor=fc, edgecolor=ec, linewidth=1.35)
+        ax_r.add_patch(rect)
+        ax_r.text(9, yc + 7.7, t, ha="left", va="center", fontsize=8.0, fontweight="bold", color="#0D1B2A")
+        ax_r.text(9, yc + 3.4, b, ha="left", va="center", fontsize=6.8, color="#37474F")
+        if i < len(steps) - 1:
+            ax_r.annotate("", xy=(50, yc - 3.3), xytext=(50, yc),
+                          arrowprops=dict(arrowstyle="-|>", lw=1.3, color="#546E7A"))
+
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_20_boundary_crossing_and_frame_overhead(output_path: str | Path) -> Path:
+    """Figure 19.20: Frame allocation breakdown across workloads & S3 missing-reset bug."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.20: 管理テーブルのフレーム数内訳と 2 MiB 境界繰り上げ (監査 S3)",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 1.15], wspace=0.22)
+
+    # Left: Stacked bar chart of data vs management frames
+    ax1 = fig.add_subplot(gs[0, 0])
+    labels = ["rpn\n(2 pages)", "PD境界跨ぎ\n(4 pages)", "PDPT境界跨ぎ\n(3 pages)", "apps/large\n(768 pages)", "16 MiB\n(4096 pages)"]
+    sim = SetupPageMapsSimulator
+    base = sim.APP_BASE
+    workloads = [
+        (base, 2),
+        (base + 0x001F_E000, 4),
+        (base + 0x3FFF_F000, 3),
+        (base, 768),
+        (base, 4096),
+    ]
+    breakdowns = [sim.closed_form_frames(v, p) for v, p in workloads]
+    data_vals = [b["data"] for b in breakdowns]
+    mgmt_vals = [b["pt"] + b["pd"] + b["pdpt"] for b in breakdowns]
+    totals = [b["total"] for b in breakdowns]
+
+    x = np.arange(len(labels))
+    ax1.bar(x, data_vals, width=0.58, color="#42A5F5", edgecolor="#1565C0", label="データページ (4 KiB)")
+    ax1.bar(x, mgmt_vals, width=0.58, bottom=data_vals, color="#FFB74D", edgecolor="#E65100", label="管理テーブル (PT+PD+PDPT)")
+    ax1.set_yscale("log")
+    ax1.set_ylim(1, 14000)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels, fontsize=7.8)
+    ax1.set_ylabel("新規確保 4 KiB フレーム数 (対数軸)", fontsize=9.0, fontweight="bold")
+    ax1.set_title("A. ワークロード別データ枠 vs 管理枠 (閉形式と一致)",
+                  fontsize=10.1, fontweight="bold", color="#1A237E", pad=8)
+    ax1.grid(axis="y", linestyle="--", alpha=0.35)
+    ax1.legend(loc="upper left", fontsize=7.6)
+
+    for i, (b, tot) in enumerate(zip(breakdowns, totals)):
+        mgmt = b["pt"] + b["pd"] + b["pdpt"]
+        ax1.text(i, tot * 1.18, f"計 {tot}\n(管理 {mgmt})", ha="center", va="bottom",
+                 fontsize=7.0, fontweight="bold", color="#0D47A1")
+
+    # Right: Visual comparison of correct reset vs Audit S3 missing SetPart(level, 0)
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.set_xlim(0, 100)
+    ax2.set_ylim(0, 100)
+    ax2.axis("off")
+    ax2.set_title("B. 2 MiB 境界 (PD[0]/PT[510] から 4 ページ) における下位 0 リセット",
+                  fontsize=10.1, fontweight="bold", color="#1A237E", pad=8)
+
+    # Normal panel
+    ax2.add_patch(FancyBboxPatch((3, 53), 94, 41, boxstyle="round,pad=0.3,rounding_size=1.5",
+                                 facecolor="#E8F5E9", edgecolor="#2E7D32", linewidth=1.5))
+    ax2.text(6, 89, "正常: SetPart(level, 0) あり (osbook_day19a)", fontsize=8.4, fontweight="bold", color="#1B5E20")
+    boxes_ok = [
+        (6, 62, 19, 19, "PD[0]\nPT[510]", "page #0\n+0x0000"),
+        (28, 62, 19, 19, "PD[0]\nPT[511]", "page #1\n+0x1000"),
+        (53, 62, 19, 19, "PD[1]\nPT[0]", "page #2\n+0x2000"),
+        (75, 62, 19, 19, "PD[1]\nPT[1]", "page #3\n+0x3000"),
+    ]
+    for bx, by, bw, bh, t, sub in boxes_ok:
+        ax2.add_patch(FancyBboxPatch((bx, by), bw, bh, boxstyle="round,pad=0.2,rounding_size=1.0",
+                                     facecolor="#FFFFFF", edgecolor="#2E7D32", linewidth=1.3))
+        ax2.text(bx + bw / 2, by + bh * 0.66, t, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1B5E20")
+        ax2.text(bx + bw / 2, by + bh * 0.25, sub, ha="center", va="center", fontsize=6.6, color="#37474F")
+    ax2.annotate("", xy=(53, 71.5), xytext=(47, 71.5), arrowprops=dict(arrowstyle="-|>", lw=1.6, color="#1B5E20"))
+    ax2.text(50, 57, "PT を 0 にリセット → 連続 16 KiB を正確にマップ (合計 8 枠)", ha="center", fontsize=7.2, color="#1B5E20", fontweight="bold")
+
+    # Buggy panel (S3)
+    ax2.add_patch(FancyBboxPatch((3, 5), 94, 41, boxstyle="round,pad=0.3,rounding_size=1.5",
+                                 facecolor="#FFEBEE", edgecolor="#C62828", linewidth=1.5))
+    ax2.text(6, 41, "バグ再現 (監査 S3): SetPart(level, 0) を忘れた場合", fontsize=8.4, fontweight="bold", color="#B71C1C")
+    boxes_ng = [
+        (6, 14, 17, 19, "PD[0]\nPT[510]", "page #0\nOK"),
+        (25, 14, 17, 19, "PD[0]\nPT[511]", "page #1\nOK"),
+        (45, 14, 16, 19, "欠落!\n510枠", "2,040 KiB\n#PF!"),
+        (63, 14, 15, 19, "PD[1]\nPT[510]", "page #2\nズレ"),
+        (80, 14, 15, 19, "PD[1]\nPT[511]", "page #3\nズレ"),
+    ]
+    for idx_b, (bx, by, bw, bh, t, sub) in enumerate(boxes_ng):
+        fc = "#FFCDD2" if idx_b == 2 else "#FFFFFF"
+        ec = "#B71C1C" if idx_b >= 2 else "#2E7D32"
+        ls = "--" if idx_b == 2 else "-"
+        ax2.add_patch(FancyBboxPatch((bx, by), bw, bh, boxstyle="round,pad=0.2,rounding_size=1.0",
+                                     facecolor=fc, edgecolor=ec, linewidth=1.3, linestyle=ls))
+        ax2.text(bx + bw / 2, by + bh * 0.66, t, ha="center", va="center", fontsize=6.9, fontweight="bold", color=ec)
+        ax2.text(bx + bw / 2, by + bh * 0.25, sub, ha="center", va="center", fontsize=6.2, color="#37474F")
+    ax2.text(50, 9, "PT=510 が残留 → PD[1]/PT[0..509] が未マップとなりコピー時に即 #PF!", ha="center", fontsize=7.2, color="#B71C1C", fontweight="bold")
+
+    fig.subplots_adjust(left=0.07, right=0.98, top=0.88, bottom=0.11)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_21_evolution_guards_and_audit_matrix(output_path: str | Path) -> Path:
+    """Figure 19.21: 3-commit refactoring evolution and Section 19.7 audit matrix (S1-S6)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(14.0, 7.6), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.21: SetupPageMaps の進化 (3コミット) と監査マトリクス (S1〜S6)",
+        fontsize=13.2, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.78, 1.32], hspace=0.26)
+
+    # Top: Evolution table
+    ax_e = fig.add_subplot(gs[0, 0])
+    ax_e.axis("off")
+    ax_e.set_title("A. osbook_day18d → osbook_day19a におけるページテーブル構築関数の進化",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=4)
+
+    e_cols = ["コミット", "構成 / 手法", "主な制約・改善点", "規模感", "評価"]
+    e_rows = [
+        ["4c78f4c", "Allocate(3) 固定3枠・直書き", "1 PDPT / 1 PD / 1 PT 固定（最大 2 MiB、複数セグメント不可）", "約 30 行", "試作"],
+        ["4702a59", "階層別 3 関数 (PDP/PD/PT)", "2 MiB 超過に対応したが 3 階層がほぼ同じループで重複", "約 113 行", "冗長"],
+        ["d8ad9fd", "再帰 SetupPageMap + Helper", "Part/SetPart と Pointer/SetPointer で全4階層を統一", "約 71 行", "採用"],
+    ]
+    tbl_e = ax_e.table(
+        cellText=e_rows,
+        colLabels=e_cols,
+        colWidths=[0.11, 0.25, 0.44, 0.11, 0.09],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl_e.auto_set_font_size(False)
+    tbl_e.set_fontsize(7.3)
+    tbl_e.scale(1.0, 1.75)
+    for (r, c), cell in tbl_e.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#283593")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 2:
+                cell.set_text_props(ha="left", fontsize=7.1)
+                cell.get_text().set_x(0.02)
+            elif c == 4:
+                tag = e_rows[r - 1][4]
+                if tag == "採用":
+                    cell.set_facecolor("#E8F5E9")
+                    cell.set_text_props(color="#1B5E20", fontweight="bold")
+                else:
+                    cell.set_facecolor("#FFF8E1")
+                    cell.set_text_props(color="#E65100", fontweight="bold")
+
+    # Bottom: Audit matrix S1-S6
+    ax_a = fig.add_subplot(gs[1, 0])
+    ax_a.axis("off")
+    ax_a.set_title("B. 第19.7節 監査マトリクス (S1〜S6)",
+                   fontsize=10.3, fontweight="bold", color="#1A237E", pad=4)
+
+    a_cols = ["ID", "監査項目", "重要度", "原因・リスク詳細", "対策 / 改善方針"]
+    wrapped_details = {
+        "S1": "葉ページ (level=1) にも NewPageMap() を呼んで 4 KiB ゼロ初期化。\n.bss 安全性は高いが Huge Page や遅延割当には非対応",
+        "S2": "PML4[511] 到達時の break 後、level=4 でも remain_pages > 0 を\n検査せず kSuccess を返却し残ページをサイレント破棄",
+        "S3": "上位繰り上げ後に下位レベルを 0 リセットし忘れると\nPD[1]/PT[0] が欠落し PT[510] へジャンプして #PF",
+        "S4": "途中 OOM 発生時、既に確保した中間テーブルと\nデータページを解放せず返却しフレームリーク発生",
+        "S5": "GetCR3() を無マスクで PageMapEntry* へ変換。\nPCID/PWT/PCD ビットが立つと非整列テーブル参照",
+        "S6": "既存エントリの writable=0 を無条件に 1 へ上書き。\n再マップ時の invlpg 未実施（W^X 保護は次章課題）",
+    }
+    wrapped_fixes = {
+        "S1": "level=1 を分離し遅延割当や\n外部フレーム供給に対応",
+        "S2": "remain_pages > 0 を検査し\nkAddressSpaceOverflow 返却",
+        "S3": "level-1..1 を必ず 0 に戻す\n(単体テストで境界検証)",
+        "S4": "新規割当ログと元エントリを\n保持しエラー時に逆順解放",
+        "S5": "GetCR3() & ~0xFFFULL で\n下位 12 bit を必ずマスク",
+        "S6": "新規時のみ RW 設定 / p_flags 反映\nおよび権限変更時の invlpg",
+    }
+    a_rows = [[p["id"], p["title"], p["severity"], wrapped_details[p["id"]], wrapped_fixes[p["id"]]]
+              for p in Section19_7SetupPageMapsCatalog.audit_pitfalls()]
+    tbl_a = ax_a.table(
+        cellText=a_rows,
+        colLabels=a_cols,
+        colWidths=[0.05, 0.23, 0.08, 0.37, 0.27],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl_a.auto_set_font_size(False)
+    tbl_a.set_fontsize(6.9)
+    tbl_a.scale(1.0, 2.25)
+    for (r, c), cell in tbl_a.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=6.9)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = a_rows[r - 1][2]
+                col = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=col, fontweight="bold")
+            elif c in (3, 4):
+                cell.set_text_props(ha="left", fontsize=6.8)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.90, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
