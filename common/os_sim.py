@@ -76419,3 +76419,580 @@ def generate_ch18_09_raw_vs_ptload_and_audit_matrix(output_path: Path | str) -> 
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+class Day18dStdlibLinkCatalog:
+    """Exact metadata for vendor/mikanos osbook_day18c..osbook_day18d (Section 18.4)."""
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "eeac256",
+            "title": "add null check for first_arg in MakeArgVector",
+            "date": "2020-04-30",
+            "files": 1,
+            "add": 3,
+            "del": 0,
+            "note": "MakeArgVector() に if (!first_arg) return argv; を追加 (18.3 R1 解消)",
+        },
+        {
+            "sha": "88322d2",
+            "title": "remove review tags",
+            "date": "2019-10-28",
+            "files": 1,
+            "add": 0,
+            "del": 6,
+            "note": "kernel/terminal.cpp から #@@range_begin/end コメント 6 行を削除",
+        },
+        {
+            "sha": "1e9c636",
+            "title": "link stdlib for strcmp & atol",
+            "date": "2019-10-28",
+            "files": 2,
+            "add": 7,
+            "del": 18,
+            "note": "Makefile に -lc -lc++ -lc++abi 追加、rpn.cpp を <cstring>/<cstdlib> へ置換",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "apps/rpn/rpn.cpp", "add": 4, "del": 17},
+        {"path": "kernel/terminal.cpp", "add": 3, "del": 6},
+        {"path": "apps/rpn/Makefile", "add": 3, "del": 1},
+    ]
+
+    KERNEL_STUBS: list[dict[str, str]] = [
+        {"symbol": "sbrk", "file": "newlib_support.c", "role": "ヒープ拡張 (malloc/printf)"},
+        {"symbol": "write", "file": "newlib_support.c", "role": "標準出力・FD 書き込み"},
+        {"symbol": "read", "file": "newlib_support.c", "role": "標準入力・FD 読み込み"},
+        {"symbol": "close", "file": "newlib_support.c", "role": "FD クローズ"},
+        {"symbol": "lseek", "file": "newlib_support.c", "role": "FD オフセット移動"},
+        {"symbol": "fstat", "file": "newlib_support.c", "role": "ファイル種別照会"},
+        {"symbol": "isatty", "file": "newlib_support.c", "role": "端末判定 (バッファ戦略)"},
+        {"symbol": "_exit", "file": "newlib_support.c", "role": "プロセス終了 (exit/abort)"},
+        {"symbol": "getpid", "file": "newlib_support.c", "role": "プロセス ID 取得"},
+        {"symbol": "kill", "file": "newlib_support.c", "role": "シグナル送信 (abort)"},
+        {"symbol": "get_new_handler", "file": "libcxx_support.cpp", "role": "new 失敗時ハンドラ"},
+        {"symbol": "posix_memalign", "file": "libcxx_support.cpp", "role": "アライメント付き確保"},
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return [
+            {
+                "id": "S1",
+                "title": "絶対アドレス依存 (_impure_ptr)",
+                "where": "strtol.o / --image-base 0",
+                "symptom": "Newlib の _impure_ptr 等が 0 基準の絶対参照を持ち、ヒープ直実行で崩壊し得る",
+                "mitigation": "19章で 4 階層ページング・仮想空間 0xffff8000ffff0000 へ PT_LOAD 配置",
+            },
+            {
+                "id": "S2",
+                "title": ".bss 未確保・未ゼロ初期化",
+                "where": "rpn.cpp / libc .bss",
+                "symptom": "stack[100] や libc 内部静的変数が file_buf 外に配置され未初期化リスク",
+                "mitigation": "LoadELF() で p_memsz 分を確保し [p_filesz, p_memsz) を 0 クリア",
+            },
+            {
+                "id": "S3",
+                "title": "OS スタブ不在の暗黙地雷",
+                "where": "apps/rpn/Makefile",
+                "symptom": "malloc/printf/exit を 1 行足すと sbrk/write/_exit 未定義でリンク失敗",
+                "mitigation": "20〜21章で SYSCALL 経由の newlib_support.c をアプリへ共通リンク",
+            },
+            {
+                "id": "S4",
+                "title": "MakeArgVector 残存リスク (R2)",
+                "where": "kernel/terminal.cpp",
+                "symptom": "eeac256 で R1 は解消。ただし isspace(char) UB と argv[argc]=nullptr 欠落が残存",
+                "mitigation": "static_cast<unsigned char>(*p) と末尾 nullptr 終端を明示付与",
+            },
+            {
+                "id": "S5",
+                "title": "ELF 境界・atol 入力検証不足",
+                "where": "ExecuteFile() / rpn.cpp",
+                "symptom": "3 B 'ELF' 断片・atol(\"abc\")==0 誤受理・オーバーフロー UB・スタック上下限欠如",
+                "mitigation": "size>=64 / e_entry<size 検査・strtol+endptr+ERANGE・0<=sp<100 検査",
+            },
+            {
+                "id": "S6",
+                "title": "リンク順序 & 不要ライブラリ",
+                "where": "ld.lld -lc -lc++ -lc++abi",
+                "symptom": "単一パス GNU ld では逆順依存で解決失敗。rpn 単体には -lc++/-lc++abi は過剰",
+                "mitigation": "依存順 -lc++abi -lc++ -lc または --start-group/--end-group を理解",
+            },
+        ]
+
+
+class StdlibLinkerSimulator:
+    """Host-side simulator for static archive (.a) resolution, strcmp/atol, and MakeArgVector."""
+
+    ARCHIVE_MEMBERS: list[dict[str, object]] = [
+        {"lib": "-lc", "obj": "strcmp.o", "provides": ["strcmp"], "requires": [], "bytes": 96, "abs_ptr": False},
+        {"lib": "-lc", "obj": "atol.o", "provides": ["atol"], "requires": ["strtol"], "bytes": 24, "abs_ptr": False},
+        {"lib": "-lc", "obj": "strtol.o", "provides": ["strtol"], "requires": ["_impure_ptr", "__ctype_ptr__"], "bytes": 640, "abs_ptr": True},
+        {"lib": "-lc", "obj": "impure.o", "provides": ["_impure_ptr"], "requires": [], "bytes": 1024, "abs_ptr": True},
+        {"lib": "-lc", "obj": "ctype_.o", "provides": ["__ctype_ptr__"], "requires": [], "bytes": 256, "abs_ptr": True},
+        {"lib": "-lc", "obj": "malloc.o", "provides": ["malloc", "free"], "requires": ["sbrk", "_impure_ptr"], "bytes": 2800, "abs_ptr": True},
+        {"lib": "-lc", "obj": "printf.o", "provides": ["printf"], "requires": ["write", "fstat", "isatty", "sbrk", "_impure_ptr"], "bytes": 4200, "abs_ptr": True},
+        {"lib": "-lc", "obj": "sprintf.o", "provides": ["sprintf"], "requires": ["_impure_ptr", "sbrk"], "bytes": 3600, "abs_ptr": True},
+        {"lib": "-lc", "obj": "exit.o", "provides": ["exit"], "requires": ["_exit", "_impure_ptr"], "bytes": 220, "abs_ptr": True},
+        {"lib": "-lc++", "obj": "new.o", "provides": ["_Znwm", "_ZdlPv"], "requires": ["malloc", "free", "_ZSt15get_new_handlerv"], "bytes": 310, "abs_ptr": False},
+        {"lib": "-lc++", "obj": "iostream.o", "provides": ["_ZSt4cout"], "requires": ["write", "fstat", "isatty", "_Znwm"], "bytes": 12400, "abs_ptr": True},
+        {"lib": "-lc++abi", "obj": "cxa_pure.o", "provides": ["__cxa_pure_virtual"], "requires": ["abort"], "bytes": 64, "abs_ptr": False},
+        {"lib": "-lc", "obj": "abort.o", "provides": ["abort"], "requires": ["_exit", "kill", "getpid"], "bytes": 110, "abs_ptr": False},
+    ]
+
+    KERNEL_STUBS = {
+        "sbrk", "write", "read", "close", "lseek", "fstat", "isatty",
+        "_exit", "getpid", "kill", "_ZSt15get_new_handlerv", "posix_memalign",
+    }
+
+    @classmethod
+    def strcmp_signed(cls, a: bytes, b: bytes) -> int:
+        n = min(len(a), len(b))
+        for i in range(n):
+            if a[i] != b[i]:
+                sa = a[i] - 256 if a[i] >= 128 else a[i]
+                sb = b[i] - 256 if b[i] >= 128 else b[i]
+                return sa - sb
+        if len(a) == len(b):
+            return 0
+        if len(a) > len(b):
+            sa = a[n] - 256 if a[n] >= 128 else a[n]
+            return sa
+        sb = b[n] - 256 if b[n] >= 128 else b[n]
+        return -sb
+
+    @classmethod
+    def strcmp_unsigned(cls, a: bytes, b: bytes) -> int:
+        n = min(len(a), len(b))
+        for i in range(n):
+            if a[i] != b[i]:
+                return a[i] - b[i]
+        if len(a) == len(b):
+            return 0
+        return a[n] if len(a) > len(b) else -b[n]
+
+    @classmethod
+    def atol_raw(cls, s: str) -> int:
+        v = 0
+        for ch in s:
+            v = v * 10 + (ord(ch) - ord("0"))
+        return v
+
+    @classmethod
+    def atol_standard(cls, s: str) -> int:
+        t = s.lstrip()
+        if not t:
+            return 0
+        sign = 1
+        if t[0] in "+-":
+            sign = -1 if t[0] == "-" else 1
+            t = t[1:]
+        digits = []
+        for ch in t:
+            if ch.isdigit():
+                digits.append(ch)
+            else:
+                break
+        if not digits:
+            return 0
+        return sign * int("".join(digits), 10)
+
+    @classmethod
+    def parse_long_strict(cls, s: str) -> dict[str, object]:
+        t = s.lstrip()
+        if not t:
+            return {"ok": False, "value": 0, "status": "empty"}
+        sign = 1
+        idx = 0
+        if t[0] in "+-":
+            sign = -1 if t[0] == "-" else 1
+            idx = 1
+        start = idx
+        while idx < len(t) and t[idx].isdigit():
+            idx += 1
+        if idx == start:
+            return {"ok": False, "value": 0, "status": "no_digits"}
+        if idx != len(t):
+            return {"ok": False, "value": 0, "status": "trailing_garbage"}
+        val = sign * int(t[start:idx], 10)
+        if val < -(1 << 63) or val > (1 << 63) - 1:
+            return {"ok": False, "value": 0, "status": "overflow"}
+        return {"ok": True, "value": val, "status": "ok"}
+
+    @classmethod
+    def simulate_link(
+        cls,
+        initial_undefs: list[str],
+        lib_order: list[str] | None = None,
+        provided_stubs: set[str] | None = None,
+        single_pass: bool = False,
+    ) -> dict[str, object]:
+        if lib_order is None:
+            lib_order = ["-lc", "-lc++", "-lc++abi"]
+        defined = set(provided_stubs) if provided_stubs is not None else set()
+        undef = {sym for sym in initial_undefs if sym not in defined}
+        pulled: list[str] = []
+        pulled_idx: set[int] = set()
+        total_bytes = 0
+        abs_ptr_hazard = False
+        passes = 0
+        max_passes = 1 if single_pass else 16
+
+        for _ in range(max_passes):
+            passes += 1
+            pass_changed = False
+            for lib in lib_order:
+                lib_changed = True
+                while lib_changed:
+                    lib_changed = False
+                    for idx, m in enumerate(cls.ARCHIVE_MEMBERS):
+                        if idx in pulled_idx or m["lib"] != lib:
+                            continue
+                        provides = list(m["provides"])  # type: ignore[arg-type]
+                        if not any(p in undef for p in provides):
+                            continue
+                        pulled_idx.add(idx)
+                        pulled.append(f"{lib}:{m['obj']}")
+                        total_bytes += int(m["bytes"])
+                        if m["abs_ptr"]:
+                            abs_ptr_hazard = True
+                        for p in provides:
+                            defined.add(p)
+                            undef.discard(p)
+                        for r in list(m["requires"]):  # type: ignore[arg-type]
+                            if r not in defined:
+                                undef.add(r)
+                        lib_changed = True
+                        pass_changed = True
+            if not pass_changed or not undef:
+                break
+
+        return {
+            "ok": len(undef) == 0,
+            "pulled": pulled,
+            "undefined": sorted(undef),
+            "total_bytes": total_bytes,
+            "abs_ptr_hazard": abs_ptr_hazard,
+            "passes": passes,
+        }
+
+
+def generate_ch18_10_day18d_diff_and_archive_resolution(output_path: Path | str) -> Path:
+    """Fig 18.10: osbook_day18c..day18d diff (3 files / 3 commits) and demand-driven archive extraction."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.5), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.15], width_ratios=[1.02, 1.18], hspace=0.36, wspace=0.18)
+
+    # Panel A: 3-file diff
+    ax_a = fig.add_subplot(gs[0, 0])
+    files = list(reversed(Day18dStdlibLinkCatalog.DIFF_FILES))
+    labels = [str(f["path"]) for f in files]
+    adds = [int(f["add"]) for f in files]
+    dels = [-int(f["del"]) for f in files]
+    y = list(range(len(files)))
+    ax_a.barh(y, adds, color="#2E7D32", alpha=0.88, height=0.52, label="追加 (+10 行)")
+    ax_a.barh(y, dels, color="#C62828", alpha=0.88, height=0.52, label="削除 (-24 行)")
+    ax_a.axvline(0, color="#37474F", linewidth=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        ax_a.text(a + 0.6, i, f"+{a}", va="center", ha="left", fontsize=8.0, color="#1B5E20", fontweight="bold")
+        ax_a.text(d - 0.6, i, f"{d}", va="center", ha="right", fontsize=8.0, color="#B71C1C", fontweight="bold")
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=8.2, fontfamily="DejaVu Sans Mono")
+    ax_a.set_xlim(-22, 10)
+    ax_a.set_xlabel("差分行数 (net -14 行: 自前実装の純減!)", fontsize=8.5)
+    ax_a.set_title("A. osbook_day18c -> day18d ファイル別差分 (3 ファイル)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="lower left", fontsize=7.6, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 3-commit timeline
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. 3 コミット進化 (eeac256 は 2020-04-30 のバックポート修正)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    c_colors = ["#00897B", "#546E7A", "#1565C0"]
+    for idx, (commit, col) in enumerate(zip(Day18dStdlibLinkCatalog.COMMITS, c_colors)):
+        y0 = 0.67 - idx * 0.29
+        rect = patches.FancyBboxPatch(
+            (0.02, y0), 0.96, 0.22,
+            boxstyle="round,pad=0.01,rounding_size=0.02",
+            linewidth=1.6, edgecolor=col, facecolor="#F8FAFC",
+        )
+        ax_b.add_patch(rect)
+        badge = patches.FancyBboxPatch(
+            (0.04, y0 + 0.055), 0.15, 0.11,
+            boxstyle="round,pad=0.006,rounding_size=0.014",
+            linewidth=0, facecolor=col,
+        )
+        ax_b.add_patch(badge)
+        ax_b.text(0.115, y0 + 0.11, str(commit["sha"]), ha="center", va="center", color="#FFFFFF", fontsize=8.0, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_b.text(0.215, y0 + 0.148, f"{commit['title']}  ({commit['date']})", ha="left", va="center", color="#1A237E", fontsize=7.9, fontweight="bold")
+        ax_b.text(0.215, y0 + 0.068, f"{commit['files']} file(s), +{commit['add']}/-{commit['del']} — {commit['note']}", ha="left", va="center", color="#37474F", fontsize=7.1)
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: Static archive demand-driven extraction diagram
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. 静的アーカイブ (.a) オンデマンド抽出: なぜ rpn は OS スタブ無しでリンク成功するのか?", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    def _draw_node(x: float, y_pos: float, w: float, h: float, title: str, sub: str, fc: str, ec: str, tc: str = "#1A237E") -> None:
+        box = patches.FancyBboxPatch(
+            (x, y_pos), w, h,
+            boxstyle="round,pad=0.006,rounding_size=0.018",
+            linewidth=1.6, edgecolor=ec, facecolor=fc,
+        )
+        ax_c.add_patch(box)
+        ax_c.text(x + w / 2, y_pos + h * 0.65, title, ha="center", va="center", fontsize=8.1, fontweight="bold", color=tc)
+        ax_c.text(x + w / 2, y_pos + h * 0.28, sub, ha="center", va="center", fontsize=6.9, color="#37474F")
+
+    # Top row: Safe path (rpn)
+    _draw_node(0.02, 0.56, 0.14, 0.28, "rpn.o", "U = {strcmp, atol}", "#E3F2FD", "#1565C0", "#0D47A1")
+    _draw_node(0.22, 0.56, 0.15, 0.28, "strcmp.o", "96 B / 依存なし", "#E8F5E9", "#2E7D32", "#1B5E20")
+    _draw_node(0.42, 0.56, 0.16, 0.28, "atol.o -> strtol.o", "24 B + 640 B", "#E8F5E9", "#2E7D32", "#1B5E20")
+    _draw_node(0.64, 0.56, 0.17, 0.28, "impure.o / ctype_.o", "1,280 B (絶対参照S1!)", "#FFF3E0", "#EF6C00", "#E65100")
+    _draw_node(0.85, 0.56, 0.13, 0.28, "○ リンク成功", "計 5 obj / 2,040 B\nOS スタブ不要", "#E8F5E9", "#2E7D32", "#1B5E20")
+    for x1, x2 in [(0.162, 0.218), (0.372, 0.418), (0.582, 0.638), (0.812, 0.848)]:
+        ax_c.annotate("", xy=(x2, 0.70), xytext=(x1, 0.70), arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.8))
+
+    # Bottom row: Blocked path (malloc/printf/exit)
+    _draw_node(0.02, 0.14, 0.14, 0.28, "将来アプリ (21章)", "malloc/printf/exit", "#F3E5F5", "#6A1B9A", "#4A148C")
+    _draw_node(0.22, 0.14, 0.15, 0.28, "malloc.o / printf.o", "2.8 KB / 4.2 KB", "#FFF3E0", "#EF6C00", "#E65100")
+    _draw_node(0.42, 0.14, 0.16, 0.28, "exit.o / abort.o", "220 B / 110 B", "#FFF3E0", "#EF6C00", "#E65100")
+    _draw_node(0.64, 0.14, 0.17, 0.28, "sbrk / write / _exit", "fstat / isatty / kill", "#FFEBEE", "#C62828", "#B71C1C")
+    _draw_node(0.85, 0.14, 0.13, 0.28, "× リンク失敗", "undefined symbol\nスタブ不在 (S3)", "#FFEBEE", "#C62828", "#B71C1C")
+    for x1, x2 in [(0.162, 0.218), (0.372, 0.418), (0.582, 0.638), (0.812, 0.848)]:
+        ax_c.annotate("", xy=(x2, 0.28), xytext=(x1, 0.28), arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.8))
+
+    # Divider label
+    ax_c.plot([0.02, 0.98], [0.48, 0.48], linestyle=":", color="#90A4AE", linewidth=1.2)
+    ax_c.text(0.50, 0.495, "未定義シンボル集合 U から到達可能なメンバのみが .a から抽出される (不動点反復)", ha="center", va="bottom", fontsize=7.6, color="#455A64", fontweight="bold")
+    ax_c.text(0.50, 0.05, "注: バイナリサイズは教育用モデルの代表値。実機 Newlib の strtol 系は _impure_ptr 等への絶対アドレス参照 (S1) を持ち得る点に要注意。", ha="center", va="center", fontsize=7.2, color="#546E7A")
+    ax_c.set_xlim(0, 1)
+    ax_c.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 18.10: osbook_day18d 実差分と静的アーカイブ (.a) オンデマンド抽出の仕組み",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.13, right=0.97, top=0.89, bottom=0.06)
+    pos_c = ax_c.get_position()
+    ax_c.set_position([0.035, pos_c.y0, 0.935, pos_c.height])
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_11_strcmp_atol_behavior_and_link_order(output_path: Path | str) -> Path:
+    """Fig 18.11: strcmp/atol hand-rolled vs ISO C standard and GNU ld vs ld.lld link order."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.05], width_ratios=[1.05, 1.05], hspace=0.38, wspace=0.18)
+
+    # Panel A: atol comparison table
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. atol() 比較: 18.3 自前実装 vs 18.4 標準 vs strtol", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    samples = ["-5", "  42", "+17", "12abc", "abc"]
+    rows = []
+    for s in samples:
+        raw_v = StdlibLinkerSimulator.atol_raw(s)
+        std_v = StdlibLinkerSimulator.atol_standard(s)
+        strict = StdlibLinkerSimulator.parse_long_strict(s)
+        rows.append([repr(s), str(raw_v), str(std_v), str(strict["status"])])
+    tbl_a = ax_a.table(
+        cellText=rows,
+        colLabels=["入力", "18.3 自前", "18.4 std::atol", "厳密 strtol"],
+        colWidths=[0.20, 0.22, 0.24, 0.34],
+        loc="center",
+        cellLoc="center",
+        bbox=[0.01, 0.06, 0.98, 0.84],
+    )
+    tbl_a.auto_set_font_size(False)
+    tbl_a.set_fontsize(8.0)
+    for (r, c), cell in tbl_a.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif r >= 1 and c == 1 and rows[r - 1][1] != rows[r - 1][2]:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        elif r >= 1 and c == 3:
+            is_ok = rows[r - 1][3] == "ok"
+            cell.set_facecolor("#E8F5E9" if is_ok else "#FFF3E0")
+            cell.set_text_props(color="#1B5E20" if is_ok else "#E65100", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    # Panel B: strcmp signed vs unsigned
+    ax_b = fig.add_subplot(gs[0, 1])
+    cases = [
+        ("0x80 vs 0x7F", b"\x80", b"\x7f"),
+        ("0xFF vs 0x01", b"\xff", b"\x01"),
+        ("\"+\" vs \"-\"", b"+", b"-"),
+        ("\"a\" vs \"b\"", b"a", b"b"),
+    ]
+    x = list(range(len(cases)))
+    signed_vals = [StdlibLinkerSimulator.strcmp_signed(a, b) for _, a, b in cases]
+    unsigned_vals = [StdlibLinkerSimulator.strcmp_unsigned(a, b) for _, a, b in cases]
+    w = 0.34
+    ax_b.bar([i - w / 2 for i in x], signed_vals, width=w, color="#C62828", alpha=0.88, label="18.3 自前 (signed char 差分)")
+    ax_b.bar([i + w / 2 for i in x], unsigned_vals, width=w, color="#1565C0", alpha=0.88, label="18.4 標準 (unsigned char 比較)")
+    ax_b.axhline(0, color="#37474F", linewidth=1.0)
+    for i, (sv, uv) in enumerate(zip(signed_vals, unsigned_vals)):
+        ax_b.text(i - w / 2, sv + (12 if sv >= 0 else -18), str(sv), ha="center", va="bottom" if sv >= 0 else "top", fontsize=7.5, color="#B71C1C", fontweight="bold")
+        ax_b.text(i + w / 2, uv + (12 if uv >= 0 else -18), str(uv), ha="center", va="bottom" if uv >= 0 else "top", fontsize=7.5, color="#0D47A1", fontweight="bold")
+    ax_b.set_xticks(x)
+    ax_b.set_xticklabels([c[0] for c in cases], fontsize=8.0)
+    ax_b.set_ylim(-300, 310)
+    ax_b.set_ylabel("戻り値 (符号で大小判定)", fontsize=8.5)
+    ax_b.set_title("B. strcmp() 符号反転バグ: 0x80〜0xFF での差異", fontsize=10.0, fontweight="bold", color="#1A237E", pad=8)
+    ax_b.grid(axis="y", linestyle="--", alpha=0.35)
+    ax_b.legend(loc="upper right", fontsize=7.4, frameon=True)
+    ax_b.spines["top"].set_visible(False)
+    ax_b.spines["right"].set_visible(False)
+
+    # Panel C: Linker order matrix (GNU ld single-pass vs ld.lld multi-pass)
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. 3 ライブラリ (-lc / -lc++ / -lc++abi) のリンク順序とリンカ挙動 (new 呼び出し時)", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    scenarios = [
+        ("rpn (strcmp, atol)", ["-lc", "-lc++", "-lc++abi"], set(), True),
+        ("new + GNU ld (1パス・逆順)", ["-lc", "-lc++", "-lc++abi"], StdlibLinkerSimulator.KERNEL_STUBS, True),
+        ("new + GNU ld (1パス・依存順)", ["-lc++abi", "-lc++", "-lc"], StdlibLinkerSimulator.KERNEL_STUBS, True),
+        ("new + ld.lld (再スキャン)", ["-lc", "-lc++", "-lc++abi"], StdlibLinkerSimulator.KERNEL_STUBS, False),
+        ("printf (スタブなし)", ["-lc", "-lc++", "-lc++abi"], set(), False),
+    ]
+    mat_rows = []
+    mat_ok = []
+    for label, order, stubs, single in scenarios:
+        undefs = ["strcmp", "atol"] if "rpn" in label else (["printf"] if "printf" in label else ["_Znwm"])
+        rep = StdlibLinkerSimulator.simulate_link(undefs, order, stubs, single_pass=single)
+        mat_ok.append(bool(rep["ok"]))
+        res_txt = "○ 成功" if rep["ok"] else "× 失敗"
+        undef_txt = "なし" if not rep["undefined"] else ", ".join(rep["undefined"])
+        mat_rows.append([label, " ".join(order), str(rep["passes"]), res_txt, undef_txt])
+
+    tbl_c = ax_c.table(
+        cellText=mat_rows,
+        colLabels=["シナリオ", "指定リンク順序", "パス数", "判定", "未解決シンボル"],
+        colWidths=[0.24, 0.22, 0.08, 0.10, 0.36],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.08, 0.98, 0.80],
+    )
+    tbl_c.auto_set_font_size(False)
+    tbl_c.set_fontsize(7.9)
+    for (r, c), cell in tbl_c.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 3:
+            ok = mat_ok[r - 1]
+            cell.set_facecolor("#E8F5E9" if ok else "#FFEBEE")
+            cell.set_text_props(color="#1B5E20" if ok else "#B71C1C", fontweight="bold")
+        elif c == 2:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+            cell.set_text_props(ha="center")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 18.11: 標準ライブラリ化による strcmp / atol 改善とリンク順序・再スキャン挙動",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.05, right=0.97, top=0.89, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch18_12_stub_dependency_and_audit_matrix(output_path: Path | str) -> Path:
+    """Fig 18.12: Undefined OS stub counts by stdlib API and 6 audit items (S1..S6)."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.6, 9.4), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.95, 1.25], hspace=0.34)
+
+    # Panel A: Pulled bytes & undefined OS stubs per API (without newlib_support.c)
+    ax_a = fig.add_subplot(gs[0, 0])
+    apis = [
+        ("strcmp + atol\n(day18d rpn)", ["strcmp", "atol"]),
+        ("exit(0)", ["exit"]),
+        ("sprintf()", ["sprintf"]),
+        ("__cxa_pure_virtual", ["__cxa_pure_virtual"]),
+        ("malloc()", ["malloc"]),
+        ("printf()", ["printf"]),
+        ("std::cout", ["_ZSt4cout"]),
+    ]
+    labels = [a[0] for a in apis]
+    undef_counts = []
+    kb_sizes = []
+    for _, syms in apis:
+        rep = StdlibLinkerSimulator.simulate_link(syms, ["-lc", "-lc++", "-lc++abi"], set(), single_pass=False)
+        undef_counts.append(len(rep["undefined"]))
+        kb_sizes.append(float(rep["total_bytes"]) / 1024.0)
+
+    x = list(range(len(apis)))
+    colors = ["#2E7D32" if u == 0 else "#C62828" for u in undef_counts]
+    bars = ax_a.bar(x, undef_counts, width=0.52, color=colors, alpha=0.88, edgecolor="#263238", linewidth=0.7)
+    for i, (u, kb) in enumerate(zip(undef_counts, kb_sizes)):
+        tag = f"{u} 個 (リンクOK)" if u == 0 else f"{u} 個不足"
+        ax_a.text(i, u + 0.14, f"{tag}\n({kb:.1f} KB 抽出)", ha="center", va="bottom", fontsize=7.6, color="#1B5E20" if u == 0 else "#B71C1C", fontweight="bold")
+    ax_a.set_xticks(x)
+    ax_a.set_xticklabels(labels, fontsize=8.3)
+    ax_a.set_ylim(0, max(undef_counts) + 1.8)
+    ax_a.set_ylabel("不足する OS スタブ数 (個)", fontsize=8.8)
+    ax_a.set_title("A. 標準ライブラリ API 別の未定義 OS スタブ数 (newlib_support.c / libcxx_support.cpp なし時)", fontsize=10.3, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="y", linestyle="--", alpha=0.35)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 6 audit pitfalls S1..S6
+    ax_b = fig.add_subplot(gs[1, 0])
+    ax_b.axis("off")
+    ax_b.set_title("B. osbook_day18d の 6 大監査項目 (S1〜S6) と次章 (19〜21章) での根本対策", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+    audits = Day18dStdlibLinkCatalog.audit_pitfalls()
+    cell_text = [[a["id"], a["title"], a["where"], a["symptom"], a["mitigation"]] for a in audits]
+    tbl = ax_b.table(
+        cellText=cell_text,
+        colLabels=["ID", "監査項目", "該当箇所", "現象・リスク", "対策・次章への接続"],
+        colWidths=[0.04, 0.21, 0.17, 0.29, 0.29],
+        loc="center",
+        cellLoc="left",
+        bbox=[0.01, 0.02, 0.98, 0.92],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.0)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#0D47A1")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.9)
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 18.12: 標準ライブラリ API の OS スタブ依存と 6 大監査項目 (S1〜S6)",
+        fontsize=13.0, fontweight="bold", color="#0D47A1", y=0.968,
+    )
+    plt.subplots_adjust(left=0.06, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

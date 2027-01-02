@@ -2,8 +2,8 @@
 
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20Python%203.10%2B-blue.svg)
 ![Architecture](https://img.shields.io/badge/Target-x86__64%20%7C%20UEFI-orange.svg)
-![Tests](https://img.shields.io/badge/tests-986%20passed%20(ch18%2015%2F15)-brightgreen.svg)
-![Progress](https://img.shields.io/badge/curriculum-58.3%25%20(133%2F228)-yellow.svg)
+![Tests](https://img.shields.io/badge/tests-991%20passed%20(ch18%2020%2F20)-brightgreen.svg)
+![Progress](https://img.shields.io/badge/curriculum-58.8%25%20(134%2F228)-yellow.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ---
@@ -105,7 +105,7 @@ cmake --build build
 | **第15章** | ターミナル | 4 | `day15a`–`15d` | メインタスク描画集約、アクティブウィンドウ、`Terminal`、部分再描画高速化 | [`15_Exercises.ipynb`](15/15_Exercises.ipynb) | `[x]` 完了 (5/5) |
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キー配送、`echo`/`clear`/`lspci`、コマンド履歴、省電力化 | [`16_Exercises.ipynb`](16/16_Exercises.ipynb) | `[x]` 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT構造、BPB、ディレクトリエントリ、`ls`コマンド | [`17_Exercises.ipynb`](17/17_Exercises.ipynb) | `[x]` 完了 (6/6) |
-| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機 | `18_Exercises.ipynb` | `[-]` 進行中 (3/5) |
+| **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン、ELFアプリ実行、逆ポーランド計算機、標準ライブラリ | `18_Exercises.ipynb` | `[-]` 進行中 (4/5) |
 | **第19章** | ページング | 8 | `day19a` | 48bit仮想アドレス、4階層ページング構築と解放 | `19_Exercises.ipynb` | `[ ]` 未着手 (0/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | Ring 0/3分離、TSS、CPU例外ハンドラ、`SYSCALL`/`SYSRET` | `20_Exercises.ipynb` | `[ ]` 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST、`PutString`、`SyscallExit`、スタック復帰、ウィンドウ生成API | `21_Exercises.ipynb` | `[ ]` 未着手 (0/10) |
@@ -351,6 +351,7 @@ cmake --build build
 | [`18.1_Traversing_FAT_Cluster_Chains.ipynb`](18/18.1_Traversing_FAT_Cluster_Chains.ipynb) | 18.1 ファイルアロケーションテーブル（`osbook_day18a`・3コミット `1e60d0b`/`6c0262f`/`6cdcc1b` 5ファイル `+131/-23`・`bytes_per_cluster`・`kEndOfClusterchain=0x0ffffffflu`・`NextCluster()`・複数クラスタ `FindFile()` `#2→#3`・`NameIsEqual()`・`cat` コマンド＆`Print(char)` 分離・`DrawCursor` `2,075×` 削減・6大監査項目 `C1`〜`C6`（28-bitマスク欠落/NULL逆参照/`s[64]` `48 B`境界/`toupper` UB・8.3エッジケース/`0x00`/`0xE5`/`0x0F`/循環未防御/`ls`単一枠継続）・C++20/ASan/UBSan/CMake/`ctest` 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/18/18.1_Traversing_FAT_Cluster_Chains.ipynb) |
 | [`18.2_Loading_and_Executing_First_ELF_App.ipynb`](18/18.2_Loading_and_Executing_First_ELF_App.ipynb) | 18.2 初アプリ（`osbook_day18b`・5コミット `fd787fa`/`5fe9176`/`703790e`/`c47c6e3`/`ebac74a` 8ファイル `+69/-22`・`onlyhlt` 3 B PIC生バイナリ `F4 EB FD`（※ELFは18.3導入）・`Terminal::ExecuteFile()`・`sti_after_getmsg`（`IF=0` デッドロック vs `IF=1` 起床）・`paging.cpp` `0x083` W^X/NX 違反・`build.sh`・6大監査項目 `A1`〜`A6`・C++20/ASan/UBSan/CMake/`ctest` 2/2 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/18/18.2_Loading_and_Executing_First_ELF_App.ipynb) |
 | [`18.3_RPN_Calculator_App_in_Cpp.ipynb`](18/18.3_RPN_Calculator_App_in_Cpp.ipynb) | 18.3 C++で計算機（`osbook_day18c`・3コミット `3a83b01`/`44746cd`/`85ddd34` 5ファイル `+132/-12`・`apps/rpn/`（freestanding C++17 RPN 計算機・`--image-base 0`）・`MakeArgVector()`（`linebuf_` インプレース分割・System V ABI）・`Elf64_Ehdr` 判定＆`onlyhlt` 後方互換・6大監査項目 `R1`〜`R6`（NULL 参照/`isspace` UB/`.bss` 未確保/`\x7fEL` 範囲外/`PT_LOAD` 無視/`atol("-5")=-25`）・C++20/ASan/UBSan/CMake/`ctest` 3/3 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/18/18.3_RPN_Calculator_App_in_Cpp.ipynb) |
+| [`18.4_Linking_Standard_Library_to_Apps.ipynb`](18/18.4_Linking_Standard_Library_to_Apps.ipynb) | 18.4 標準ライブラリ（`osbook_day18d`・3コミット `eeac256`/`88322d2`/`1e9c636` 3ファイル `+10/-24`・`-lc -lc++ -lc++abi` リンク・`<cstring>`/`<cstdlib>` 置換・`eeac256` R1 解消・静的アーカイブ (`.a`) オンデマンド抽出・OS スタブ境界（`sbrk`/`write`/`_exit`/`fstat`/`isatty`）・`strcmp` 符号反転＆`atol("-5")` 修正・GNU `ld` vs `ld.lld` リンク順序・6大監査項目 `S1`〜`S6`・C++20/ASan/UBSan/CMake/`ctest` 4/4 警告ゼロ・300 DPI 図版3枚・`pytest` 5/5） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/miyayudai/study-mikanos/blob/main/18/18.4_Linking_Standard_Library_to_Apps.ipynb) |
 
 
 

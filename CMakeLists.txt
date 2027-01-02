@@ -422,6 +422,9 @@ add_test(NAME test_ch18_first_app COMMAND ch18_first_app)
 add_executable(ch18_rpn_app src/ch18/os_chapter18_rpn_app.cpp)
 add_test(NAME test_ch18_rpn_app COMMAND ch18_rpn_app)
 
+add_executable(ch18_stdlib_link src/ch18/os_chapter18_stdlib_link.cpp)
+add_test(NAME test_ch18_stdlib_link COMMAND ch18_stdlib_link)
+
 
 
 

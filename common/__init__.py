@@ -915,6 +915,11 @@ from common.os_sim import (
     generate_ch18_07_day18c_diff_and_elf64_ehdr,
     generate_ch18_08_make_arg_vector_and_rpn_stack,
     generate_ch18_09_raw_vs_ptload_and_audit_matrix,
+    Day18dStdlibLinkCatalog,
+    StdlibLinkerSimulator,
+    generate_ch18_10_day18d_diff_and_archive_resolution,
+    generate_ch18_11_strcmp_atol_behavior_and_link_order,
+    generate_ch18_12_stub_dependency_and_audit_matrix,
 )
 
 __all__ = [
@@ -1832,4 +1837,9 @@ __all__ = [
     "generate_ch18_07_day18c_diff_and_elf64_ehdr",
     "generate_ch18_08_make_arg_vector_and_rpn_stack",
     "generate_ch18_09_raw_vs_ptload_and_audit_matrix",
+    "Day18dStdlibLinkCatalog",
+    "StdlibLinkerSimulator",
+    "generate_ch18_10_day18d_diff_and_archive_resolution",
+    "generate_ch18_11_strcmp_atol_behavior_and_link_order",
+    "generate_ch18_12_stub_dependency_and_audit_matrix",
 ]
