@@ -77601,3 +77601,668 @@ def plot_chapter18_mastery_radar(
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19 Section 19.1: Executable Files & Memory Addresses (No Paging)
+# ==============================================================================
+
+
+class Section19_1AddrCollisionCatalog:
+    """Authoritative osbook_day18d baseline and osbook_day19a bridge facts for Section 19.1."""
+
+    DAY18D_CONSTANTS: dict[str, int | str] = {
+        "kPageSize4K": 4096,
+        "kPageSize2M": 512 * 4096,
+        "kPageSize1G": 512 * 512 * 4096,
+        "kPageDirectoryCount": 64,
+        "identity_mapped_gib": 64,
+        "kernel_image_base": 0x0010_0000,
+        "rpn_day18d_image_base": 0x0000_0000,
+        "app_day19a_image_base": 0xFFFF_8000_0000_0000,
+        "large_bss_bytes": 3 * 1024 * 1024,
+        "large_bss_frames_4k": 768,
+        "rpn_stack_elements": 100,
+        "rpn_stack_bytes": 800,
+        "rpn_stack_ptr_bytes": 4,
+        "onlyhlt_bytes": 3,
+    }
+
+    DAY19A_PREVIEW_COMMITS: tuple[dict[str, str | int], ...] = (
+        {"sha": "6b78867", "summary": "remove review tags", "role": "cleanup"},
+        {"sha": "4c78f4c", "summary": "make page table for application", "role": "paging"},
+        {"sha": "4702a59", "summary": "load ELF according to LOAD segments", "role": "loader"},
+        {"sha": "d8ad9fd", "summary": "refactor page table construction", "role": "paging"},
+        {"sha": "f419146", "summary": "add large footprint application", "role": "test"},
+        {"sha": "203151c", "summary": "use -std=c++17 in apps", "role": "build"},
+        {"sha": "aecec2d", "summary": "refactor address calculation", "role": "paging"},
+        {"sha": "89b6e0c", "summary": "refactor pagetable cleaner", "role": "cleanup"},
+        {"sha": "a303187", "summary": "fix a bug", "role": "fix"},
+        {"sha": "d496eb8", "summary": "remove offset parameter from LoadFile", "role": "fat"},
+        {"sha": "c0513ac", "summary": "add review tag", "role": "tag"},
+    )
+
+    ADDRESSING_MODES: tuple[dict[str, str | bool], ...] = (
+        {
+            "id": "abs",
+            "name": "絶対アドレス (固定リンク)",
+            "example": "--image-base 0x100000 / 0x0",
+            "relocatable": False,
+            "code_mutated": False,
+            "text_shareable": True,
+            "memory_isolation": False,
+            "verdict": "× 衝突不可避",
+        },
+        {
+            "id": "reloc",
+            "name": "再配置パッチ (.rela / BaseReloc)",
+            "example": "R_X86_64_RELATIVE 書き換え",
+            "relocatable": True,
+            "code_mutated": True,
+            "text_shareable": False,
+            "memory_isolation": False,
+            "verdict": "△ 保護不能",
+        },
+        {
+            "id": "pic",
+            "name": "RIP相対 / PIC・PIE",
+            "example": "lea rdi, [rip + disp32] (-fPIE)",
+            "relocatable": True,
+            "code_mutated": False,
+            "text_shareable": True,
+            "memory_isolation": False,
+            "verdict": "△ 保護不能",
+        },
+        {
+            "id": "paging",
+            "name": "MMU ページング (19.2〜)",
+            "example": "仮想 0xffff800000000000 → 任意物理",
+            "relocatable": True,
+            "code_mutated": False,
+            "text_shareable": True,
+            "memory_isolation": True,
+            "verdict": "○ 根本解決",
+        },
+    )
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        """Return P1-P6 pitfall catalog for Section 19.1."""
+        return [
+            {
+                "id": "P1",
+                "title": "file_buf + e_entry 生実行ズレ",
+                "cause": "PT_LOAD の p_offset / p_vaddr 差と .bss (p_memsz > p_filesz) を無視",
+                "day18d": "× 潜在バグ",
+                "paging_fix": "19.6 LoadELF + CopyLoadSegments",
+            },
+            {
+                "id": "P2",
+                "title": "固定 --image-base の上書き衝突",
+                "cause": "同一物理アドレスへ 2 つのアプリを同時ロード不可",
+                "day18d": "× 同時実行不可",
+                "paging_fix": "19.3/19.7 アプリ専用ページテーブル",
+            },
+            {
+                "id": "P3",
+                "title": "--image-base 0 による低位領域衝突",
+                "cause": "NULL ページ・IVT・低位予約領域と p_vaddr=0 が重なる",
+                "day18d": "× 危険設計",
+                "paging_fix": "19.5 0xffff800000000000 配置",
+            },
+            {
+                "id": "P4",
+                "title": "大規模 .bss の連続物理フレーム圧迫",
+                "cause": "外部断片化で合計空き >= 3 MiB でも 768 連続枠確保失敗",
+                "day18d": "× 断片化耐性なし",
+                "paging_fix": "19.7 4KiB 単位の非連続割当",
+            },
+            {
+                "id": "P5",
+                "title": "越境アクセス・カーネル破壊",
+                "cause": "全コードが同一 64 GiB 恒等マップ空間を無防備に共有",
+                "day18d": "× 隔離ゼロ",
+                "paging_fix": "19.5/Ch20 空間分離 + Ring 3",
+            },
+            {
+                "id": "P6",
+                "title": "PIC / 再配置だけでは保護不可",
+                "cause": "ソフト的再配置は同一仮想アドレスや不正参照を防げない",
+                "day18d": "× ハード保護なし",
+                "paging_fix": "19.2/19.4 MMU + 4階層ページング",
+            },
+        ]
+
+
+class AddrCollisionSimulator:
+    """Quantitative simulator for flat physical address collisions without paging."""
+
+    @staticmethod
+    def overlap_bytes(start_a: int, size_a: int, start_b: int, size_b: int) -> int:
+        """Compute exact overlap in bytes between half-open intervals [start, start+size)."""
+        if size_a < 0 or size_b < 0:
+            raise ValueError("segment sizes must be non-negative")
+        end_a = start_a + size_a
+        end_b = start_b + size_b
+        lo = max(start_a, start_b)
+        hi = min(end_a, end_b)
+        return max(0, hi - lo)
+
+    @classmethod
+    def default_segments(cls) -> list[tuple[str, int, int]]:
+        """Return representative flat-space segments illustrating osbook_day18d hazards."""
+        return [
+            ("Low/NULL (0x0)", 0x0000_0000, 0x0010_00),
+            ("kernel.elf (0x100000)", 0x0010_0000, 0x0800_00),
+            ("AppA (0x400000)", 0x0040_0000, 0x0200_00),
+            ("AppB (0x400000)", 0x0040_0000, 0x0200_00),
+            ("AppC (0x410000)", 0x0041_0000, 0x0200_00),
+            ("large 3MiB (0x400000)", 0x0040_0000, 3 * 1024 * 1024),
+        ]
+
+    @classmethod
+    def collision_matrix(
+        cls, segments: list[tuple[str, int, int]] | None = None
+    ) -> np.ndarray:
+        """Return NxN symmetric matrix of overlapping bytes between segments."""
+        segs = segments if segments is not None else cls.default_segments()
+        n = len(segs)
+        mat = np.zeros((n, n), dtype=np.int64)
+        for i in range(n):
+            for j in range(n):
+                if i != j:
+                    mat[i, j] = cls.overlap_bytes(
+                        segs[i][1], segs[i][2], segs[j][1], segs[j][2]
+                    )
+        return mat
+
+    @staticmethod
+    def audit_raw_elf_execution(
+        p_offset: int,
+        p_vaddr: int,
+        p_filesz: int,
+        p_memsz: int,
+        e_entry: int,
+    ) -> dict[str, int | bool]:
+        """Compare day18d ExecuteFile(file_buf + e_entry) against real PT_LOAD layout."""
+        raw_entry_off = e_entry
+        expected_entry_off = p_offset + (e_entry - p_vaddr)
+        bss_missing = max(0, p_memsz - p_filesz)
+        return {
+            "raw_entry_off": raw_entry_off,
+            "expected_entry_off": expected_entry_off,
+            "entry_misaligned": raw_entry_off != expected_entry_off,
+            "bss_missing_bytes": bss_missing,
+            "bss_missing": bss_missing > 0,
+        }
+
+    @staticmethod
+    def resolve_reference(
+        mode: str, link_base: int, load_base: int, sym_offset: int
+    ) -> dict[str, int | bool]:
+        """Simulate data reference resolution under absolute, reloc, and RIP-relative modes."""
+        expected = load_base + sym_offset
+        if mode == "abs":
+            resolved = link_base + sym_offset
+            return {
+                "resolved": resolved,
+                "expected": expected,
+                "ok": resolved == expected,
+                "code_modified": False,
+                "isolates_other_apps": False,
+            }
+        if mode == "reloc":
+            delta = load_base - link_base
+            resolved = (link_base + sym_offset) + delta
+            return {
+                "resolved": resolved,
+                "expected": expected,
+                "ok": resolved == expected,
+                "code_modified": delta != 0,
+                "isolates_other_apps": False,
+            }
+        if mode == "pic":
+            resolved = load_base + sym_offset
+            return {
+                "resolved": resolved,
+                "expected": expected,
+                "ok": resolved == expected,
+                "code_modified": False,
+                "isolates_other_apps": False,
+            }
+        raise ValueError(f"Unsupported addressing mode: {mode}")
+
+    @staticmethod
+    def analyze_fragmentation(
+        allocated_mask: list[bool], needed_frames: int
+    ) -> dict[str, int | bool]:
+        """Compare contiguous flat allocation vs paged non-contiguous allocation."""
+        total_free = 0
+        cur_run = 0
+        max_run = 0
+        for busy in allocated_mask:
+            if not busy:
+                total_free += 1
+                cur_run += 1
+                if cur_run > max_run:
+                    max_run = cur_run
+            else:
+                cur_run = 0
+        return {
+            "total_free_frames": total_free,
+            "max_contiguous_free": max_run,
+            "needed_frames": needed_frames,
+            "contiguous_alloc_ok": max_run >= needed_frames,
+            "paged_alloc_ok": total_free >= needed_frames,
+        }
+
+    @staticmethod
+    def check_rpn_stack_oob(stack_ptr: int, capacity: int = 100) -> dict[str, int | bool | str]:
+        """Inspect whether an rpn stack index hits adjacent flat memory."""
+        if stack_ptr < 0:
+            return {
+                "oob": True,
+                "region": "underflow (preceding .bss / kernel data)",
+                "byte_offset_from_stack": stack_ptr * 8,
+            }
+        if stack_ptr >= capacity:
+            return {
+                "oob": True,
+                "region": "overflow (trailing .bss / heap data)",
+                "byte_offset_from_stack": stack_ptr * 8,
+            }
+        return {
+            "oob": False,
+            "region": "in_bounds",
+            "byte_offset_from_stack": stack_ptr * 8,
+        }
+
+
+def generate_ch19_01_day18d_memory_map_and_collision(output_path: str | Path) -> Path:
+    """Generate Fig 19.1: day18d 64 GiB flat identity map & fixed-address collision matrix."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.4, 7.6), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.1節 (1) osbook_day18d フラット恒等マッピングと固定アドレス衝突マトリクス",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left panel: Flat physical memory map (conceptual vertical blocks, not linear to 64GiB)
+    ax1 = fig.add_subplot(1, 2, 1)
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title(
+        "恒等マッピング (仮想 == 物理, 64 GiB) の構造と衝突リスク",
+        fontsize=10.6,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    blocks = [
+        (0.45, 0.85, 8.7, 1.0, "#FFEBEE", "#C62828", "0x0000_0000 .. 0x0000_0FFF", "Low / NULL / IVT 領域 (rpn day18d --image-base 0 の衝突先)"),
+        (0.45, 2.05, 8.7, 1.35, "#E3F2FD", "#1565C0", "0x0010_0000 (1 MiB) ..", "kernel.elf (--image-base 0x100000 --static)  [特権隔離なし]"),
+        (0.45, 3.60, 3.95, 1.75, "#FFF3E0", "#EF6C00", "0x0040_0000 .. 0x0041_FFFF", "App A (固定リンク)\nPT_LOAD / .data / .bss"),
+        (5.15, 3.60, 4.00, 1.75, "#FCE4EC", "#AD1457", "0x0040_0000 .. 0x0041_FFFF", "App B (同一アドレス)\n× 128 KiB 全面上書き衝突"),
+        (0.45, 5.55, 8.7, 1.30, "#F3E5F5", "#6A1B9A", "Heap (file_buf) / contiguous frames", "std::vector<uint8_t> file_buf(remain_bytes) に ELF を生ロード"),
+        (0.45, 7.05, 8.7, 1.15, "#E8F5E9", "#2E7D32", ".. 0x0000_000F_FFFF_FFFF (64 GiB)", "kPageDirectoryCount=64 × 1 GiB (2 MiB Huge Page, flags=0x083)"),
+    ]
+    for x, y, w, h, fc, ec, addr_txt, desc_txt in blocks:
+        rect = FancyBboxPatch(
+            (x, y), w, h,
+            boxstyle="round,pad=0.04,rounding_size=0.14",
+            facecolor=fc, edgecolor=ec, linewidth=1.6,
+        )
+        ax1.add_patch(rect)
+        ax1.text(x + 0.18, y + h - 0.28, addr_txt, fontsize=8.0, fontweight="bold",
+                 color=ec, va="top", ha="left", family="DejaVu Sans Mono")
+        ax1.text(x + 0.18, y + h - 0.62, desc_txt, fontsize=8.0, color="#263238",
+                 va="top", ha="left")
+
+    # Collision arrow between App A and App B
+    ax1.annotate(
+        "",
+        xy=(5.12, 4.48), xytext=(4.43, 4.48),
+        arrowprops=dict(arrowstyle="<->", color="#D32F2F", lw=2.4),
+    )
+    ax1.text(4.78, 4.78, "衝突", fontsize=7.6, fontweight="bold", color="#D32F2F", ha="center", va="bottom")
+    ax1.text(
+        4.80, 9.05,
+        "※ 第19章以降の目標: 各アプリに 0xffff8000_0000_0000 を与えつつ物理フレームを完全分離",
+        fontsize=8.3, fontweight="bold", color="#1B5E20", ha="center", va="center",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.1),
+    )
+
+    # Right panel: Collision overlap heatmap (KiB)
+    ax2 = fig.add_subplot(1, 2, 2)
+    ax2.set_facecolor("#FFFFFF")
+    segs = AddrCollisionSimulator.default_segments()
+    mat_kib = AddrCollisionSimulator.collision_matrix(segs) / 1024.0
+    short_labels = [
+        "Low/NULL\n(0x0)",
+        "kernel.elf\n(0x100000)",
+        "AppA\n(0x400000)",
+        "AppB\n(0x400000)",
+        "AppC\n(0x410000)",
+        "large 3MiB\n(0x400000)",
+    ]
+
+    im = ax2.imshow(np.log1p(mat_kib), cmap="YlOrRd", aspect="auto", vmin=0, vmax=np.log1p(3072.0))
+    ax2.set_xticks(range(len(short_labels)))
+    ax2.set_yticks(range(len(short_labels)))
+    ax2.set_xticklabels(short_labels, fontsize=7.9, color="#263238", rotation=20, ha="right")
+    ax2.set_yticklabels(short_labels, fontsize=8.0, color="#263238")
+    ax2.grid(False)
+    ax2.set_title(
+        "セグメント衝突マトリクス (重複サイズ, KiB / 対角線は自身)",
+        fontsize=10.6,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    for i in range(len(segs)):
+        for j in range(len(segs)):
+            if i == j:
+                txt = "—"
+                col = "#78909C"
+            else:
+                val = int(round(mat_kib[i, j]))
+                txt = f"{val} KiB" if val > 0 else "0"
+                col = "#FFFFFF" if val >= 128 else "#263238"
+            ax2.text(j, i, txt, ha="center", va="center", fontsize=8.1, fontweight="bold", color=col)
+
+    cbar = fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.04)
+    cbar.set_label("log(1 + 重複 KiB)", fontsize=8.5, color="#37474F")
+    cbar.ax.tick_params(labelsize=7.8)
+
+    fig.subplots_adjust(left=0.03, right=0.95, top=0.84, bottom=0.14, wspace=0.28)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_02_addressing_modes_and_execute_file(output_path: str | Path) -> Path:
+    """Generate Fig 19.2: raw file_buf+e_entry vs PT_LOAD+.bss and 3 addressing modes comparison."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.4, 7.6), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.1節 (2) day18d 生実行の破綻 (P1) と実行ファイル内アドレッシング方式の比較",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    # Left panel: Raw file_buf + e_entry vs proper PT_LOAD + .bss expansion
+    ax1 = fig.add_subplot(1, 2, 1)
+    ax1.set_facecolor("#FFFFFF")
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    ax1.axis("off")
+    ax1.set_title(
+        "day18d ExecuteFile() 生ジャンプ vs 本来の ELF PT_LOAD 展開",
+        fontsize=10.4,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    # Top box: day18d file_buf raw layout
+    ax1.text(0.4, 9.25, "A. day18d: file_buf + e_entry (誤った前提)", fontsize=9.0, fontweight="bold", color="#C62828")
+    raw_parts = [
+        (0.4, 7.1, 2.1, 1.75, "#FFCDD2", "#C62828", "ELF Header\n+ Phdr\n0x0000..0x0FFF"),
+        (2.5, 7.1, 3.6, 1.75, "#FFE0B2", "#E65100", ".text / .rodata / .data\np_offset = 0x1000\np_filesz = 0x0800"),
+        (6.1, 7.1, 3.2, 1.75, "#ECEFF1", "#90A4AE", "× .bss 未確保\nstack_ptr (4B)\n+ stack[100] (800B)"),
+    ]
+    for x, y, w, h, fc, ec, lbl in raw_parts:
+        ax1.add_patch(Rectangle((x, y), w, h, facecolor=fc, edgecolor=ec, linewidth=1.5, linestyle="--" if "×" in lbl else "-"))
+        ax1.text(x + w / 2, y + h / 2, lbl, ha="center", va="center", fontsize=7.6, color="#263238", fontweight="bold")
+    ax1.annotate(
+        "× e_entry=0x0020 が\nELFヘッダ内部を指す",
+        xy=(0.85, 7.1), xytext=(1.6, 5.75),
+        fontsize=7.8, fontweight="bold", color="#C62828", ha="center",
+        arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.8),
+    )
+
+    # Bottom box: Proper PT_LOAD + .bss
+    ax1.text(0.4, 4.45, "B. 本来の ELF64 PT_LOAD 展開 (19.6 CopyLoadSegments)", fontsize=9.0, fontweight="bold", color="#1B5E20")
+    load_parts = [
+        (0.4, 2.3, 4.7, 1.75, "#BBDEFB", "#1565C0", "memcpy(p_vaddr, ehdr + p_offset, p_filesz)\n0x0000..0x07FF (コード + 初期値ありデータ)"),
+        (5.1, 2.3, 4.2, 1.75, "#C8E6C9", "#2E7D32", "memset(p_vaddr + p_filesz, 0, bss)\n0x0800..0x0B23 (804 B ゼロクリア済 .bss)"),
+    ]
+    for x, y, w, h, fc, ec, lbl in load_parts:
+        ax1.add_patch(Rectangle((x, y), w, h, facecolor=fc, edgecolor=ec, linewidth=1.6))
+        ax1.text(x + w / 2, y + h / 2, lbl, ha="center", va="center", fontsize=7.6, color="#263238", fontweight="bold")
+    ax1.annotate(
+        "○ p_vaddr + 0x0020\n正当なエントリ命令",
+        xy=(0.95, 2.3), xytext=(2.2, 0.95),
+        fontsize=7.8, fontweight="bold", color="#1B5E20", ha="center",
+        arrowprops=dict(arrowstyle="->", color="#2E7D32", lw=1.8),
+    )
+    ax1.text(
+        6.8, 1.15,
+        "p_memsz (0x0B24) - p_filesz (0x0800)\n= 0x0324 (804 B) の .bss を必ず確保",
+        fontsize=7.8, color="#2E7D32", ha="center", va="center",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.0),
+    )
+
+    # Right panel: Comparison table of 4 approaches (abs / reloc / pic / paging)
+    ax2 = fig.add_subplot(1, 2, 2)
+    ax2.set_facecolor("#FAFAFA")
+    ax2.axis("off")
+    ax2.set_title(
+        "アドレッシング方式とページングの比較 (link=0x0 → load=0x01234000)",
+        fontsize=10.4,
+        fontweight="bold",
+        color="#0D47A1",
+        pad=10,
+    )
+
+    cols = ["方式", "任意ロード", "コード書換", "物理保護/隔離", "総合評価"]
+    rows = []
+    for m in Section19_1AddrCollisionCatalog.ADDRESSING_MODES:
+        rows.append([
+            str(m["name"]),
+            "○ 可能" if m["relocatable"] else "× 不可",
+            "× あり" if m["code_mutated"] else "○ なし",
+            "○ あり" if m["memory_isolation"] else "× なし",
+            str(m["verdict"]),
+        ])
+
+    tbl = ax2.table(
+        cellText=rows,
+        colLabels=cols,
+        cellLoc="center",
+        loc="upper center",
+        bbox=[0.0, 0.34, 1.0, 0.58],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(8.3)
+    col_widths = [0.34, 0.16, 0.16, 0.17, 0.17]
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_width(col_widths[c])
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=8.5)
+        elif r == 4:
+            cell.set_facecolor("#E8F5E9")
+            cell.set_text_props(color="#1B5E20", fontweight="bold")
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if "×" in cell.get_text().get_text():
+                cell.set_text_props(color="#C62828", fontweight="bold")
+            elif "△" in cell.get_text().get_text():
+                cell.set_text_props(color="#E65100", fontweight="bold")
+            elif "○" in cell.get_text().get_text():
+                cell.set_text_props(color="#2E7D32", fontweight="bold")
+
+    # Summary callout below table
+    callout_text = (
+        "定量検証 (sym_offset = 0x2000, expected = 0x01236000):\n"
+        "• 絶対アドレス (--image-base 0): resolved = 0x00002000  → × 参照先ズレ\n"
+        "• 再配置パッチ: resolved = 0x01236000  → △ テキスト書換が発生・隔離なし\n"
+        "• RIP相対 / PIC: resolved = 0x01236000  → △ 同一仮想アドレス不可・隔離なし\n"
+        "• MMUページング: 仮想 0xffff800000000000 を個別物理枠へ変換 → ○ 隔離と単純さを両立"
+    )
+    ax2.text(
+        0.5, 0.15, callout_text,
+        transform=ax2.transAxes,
+        ha="center", va="center",
+        fontsize=8.1, color="#263238", linespacing=1.55,
+        bbox=dict(boxstyle="round,pad=0.55", facecolor="#E3F2FD", edgecolor="#1976D2", lw=1.2),
+    )
+
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.84, bottom=0.07, wspace=0.14)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_03_fragmentation_oob_and_audit_matrix(output_path: str | Path) -> Path:
+    """Generate Fig 19.3: external fragmentation (P4), rpn OOB corruption (P5), and P1-P6 audit matrix."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_plot_style()
+
+    fig = plt.figure(figsize=(15.6, 8.2), dpi=300, facecolor="#FAFAFA")
+    fig.suptitle(
+        "第19.1節 (3) 外部断片化 (P4)・境界外破壊 (P5)・6大監査項目マトリクス (P1〜P6)",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#1A237E",
+        y=0.955,
+    )
+
+    gs = GridSpec(2, 2, figure=fig, width_ratios=[1.05, 1.15], height_ratios=[1.0, 0.92],
+                  left=0.05, right=0.97, top=0.86, bottom=0.08, wspace=0.18, hspace=0.38)
+
+    # Top-Left: External fragmentation bar (1280 frames = 5 MiB split by 4 busy frames)
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.set_facecolor("#FFFFFF")
+    # Visualize 1280 frames as 1 row of colored spans
+    segments = [
+        (0, 256, "#A5D6A7", "Free\n256"),
+        (256, 1, "#D32F2F", ""),
+        (257, 255, "#A5D6A7", "Free\n255"),
+        (512, 1, "#D32F2F", ""),
+        (513, 255, "#A5D6A7", "Free\n255"),
+        (768, 1, "#D32F2F", ""),
+        (769, 255, "#A5D6A7", "Free\n255"),
+        (1024, 1, "#D32F2F", ""),
+        (1025, 255, "#A5D6A7", "Free\n255"),
+    ]
+    for s, w, c, lbl in segments:
+        if w == 1:
+            ax1.barh(1.0, 10, left=s - 5, height=0.50, color="#D32F2F", edgecolor="#B71C1C", linewidth=0.5, zorder=3)
+        else:
+            ax1.barh(1.0, w, left=s, height=0.48, color=c, edgecolor="#37474F", linewidth=0.6, zorder=2)
+        if lbl:
+            ax1.text(s + w / 2, 1.0, lbl, ha="center", va="center", fontsize=7.4, fontweight="bold", color="#1B5E20", zorder=4)
+    ax1.text(640, 1.36, "赤線 = 使用中 1 フレーム (#256, #512, #768, #1024)", ha="center", va="center",
+             fontsize=7.3, fontweight="bold", color="#B71C1C")
+    # Required 768 contiguous block comparison
+    ax1.barh(0.32, 768, left=0, height=0.36, color="#FFCDD2", edgecolor="#C62828", linewidth=1.3, hatch="//")
+    ax1.text(384, 0.32, "必要連続領域: large (3 MiB = 768 枠)  → × 確保失敗 (最大連続 256)",
+             ha="center", va="center", fontsize=7.3, fontweight="bold", color="#B71C1C",
+             bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFFFFF", edgecolor="#C62828", alpha=0.92, lw=0.8), zorder=5)
+    ax1.text(1024, 0.32, "合計空き 1,276 枠\n(ページングなら ○)", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1B5E20")
+    ax1.set_yticks([0.32, 1.0])
+    ax1.set_yticklabels(["要求サイズ", "物理メモリ"], fontsize=8.5, fontweight="bold")
+    ax1.set_xlim(0, 1280)
+    ax1.set_ylim(-0.05, 1.48)
+    ax1.set_xlabel("4 KiB 物理フレーム番号 (0 〜 1279 = 5 MiB)", fontsize=8.6)
+    ax1.set_title("P4: 外部断片化による連続確保失敗 (apps/large 3 MiB 例)", fontsize=10.0, fontweight="bold", color="#0D47A1", pad=8)
+    ax1.grid(axis="x", linestyle="--", alpha=0.4)
+
+    # Bottom-Left: rpn stack_ptr OOB corruption onto adjacent memory in flat space
+    ax2 = fig.add_subplot(gs[1, 0])
+    ax2.set_facecolor("#FFFFFF")
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 4.2)
+    ax2.axis("off")
+    ax2.set_title("P5: フラット空間での rpn stack[100] 境界外破壊", fontsize=10.0, fontweight="bold", color="#0D47A1", pad=8)
+
+    mem_boxes = [
+        (0.3, 1.5, 2.2, 1.45, "#FFCDD2", "#C62828", "隣接カーネル/他データ\n(64 B カナリア)\n0xA5 → 破壊!"),
+        (2.5, 1.5, 5.0, 1.45, "#E3F2FD", "#1565C0", "rpn::stack[100]\n(800 B, index 0..99)\n※ 境界チェックなし"),
+        (7.5, 1.5, 2.2, 1.45, "#FFCDD2", "#C62828", "後続 .bss / ヒープ\n(64 B カナリア)\n0xA5 → 破壊!"),
+    ]
+    for x, y, w, h, fc, ec, lbl in mem_boxes:
+        ax2.add_patch(Rectangle((x, y), w, h, facecolor=fc, edgecolor=ec, linewidth=1.6))
+        ax2.text(x + w / 2, y + h / 2, lbl, ha="center", va="center", fontsize=7.8, fontweight="bold", color="#263238")
+
+    ax2.annotate("stack_ptr = -1\n(8 B アンダーフロー)", xy=(1.8, 1.5), xytext=(1.55, 0.45),
+                 fontsize=7.6, fontweight="bold", color="#C62828", ha="center",
+                 arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.8))
+    ax2.annotate("stack_ptr = 100\n(8 B オーバーフロー)", xy=(8.2, 1.5), xytext=(8.45, 0.45),
+                 fontsize=7.6, fontweight="bold", color="#C62828", ha="center",
+                 arrowprops=dict(arrowstyle="->", color="#C62828", lw=1.8))
+    ax2.text(5.0, 3.55, "ページング・保護ビットなし → 合計 16 B が隣接領域をサイレント破壊",
+             ha="center", va="center", fontsize=8.0, fontweight="bold", color="#B71C1C",
+             bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFEBEE", edgecolor="#E53935", lw=1.0))
+
+    # Right: P1-P6 Audit Matrix spanning both rows
+    ax3 = fig.add_subplot(gs[:, 1])
+    ax3.set_facecolor("#FAFAFA")
+    ax3.axis("off")
+    ax3.set_title("第19.1節 6大監査項目マトリクス (P1〜P6) とページングによる解決先", fontsize=10.2, fontweight="bold", color="#0D47A1", pad=8)
+
+    pitfalls = Section19_1AddrCollisionCatalog.audit_pitfalls()
+    cols = ["ID", "破綻・課題", "day18d 状態", "解決節"]
+    rows = [[p["id"], p["title"], p["day18d"], p["paging_fix"]] for p in pitfalls]
+
+    tbl = ax3.table(
+        cellText=rows,
+        colLabels=cols,
+        cellLoc="center",
+        loc="upper center",
+        bbox=[0.0, 0.24, 1.0, 0.72],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.9)
+    widths = [0.09, 0.39, 0.21, 0.31]
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_width(widths[c])
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=8.3)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 2:
+                cell.set_text_props(color="#C62828", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontsize=7.6)
+                cell.get_text().set_x(0.05)
+
+    bridge = (
+        "次節 (19.2〜19.8, osbook_day19a) へのロードマップ:\n"
+        "• 19.2: MMU アドレス変換と正規アドレス (Canonical Address)\n"
+        "• 19.3〜19.5: アプリ空間 0xffff8000_0000_0000 分離と 4 階層構造\n"
+        "• 19.6〜19.8: CopyLoadSegments / SetupPageMaps / CleanPageMaps"
+    )
+    ax3.text(
+        0.5, 0.11, bridge,
+        transform=ax3.transAxes, ha="center", va="center",
+        fontsize=8.0, color="#1B5E20", linespacing=1.55,
+        bbox=dict(boxstyle="round,pad=0.5", facecolor="#E8F5E9", edgecolor="#43A047", lw=1.2),
+    )
+
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path

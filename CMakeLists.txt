@@ -428,6 +428,10 @@ add_test(NAME test_ch18_stdlib_link COMMAND ch18_stdlib_link)
 add_executable(ch18_os_chapter18_exercises src/ch18/os_chapter18_exercises.cpp)
 add_test(NAME test_ch18_os_chapter18_exercises COMMAND ch18_os_chapter18_exercises)
 
+# Chapter 19
+add_executable(ch19_addr_collision src/ch19/os_chapter19_addr_collision.cpp)
+add_test(NAME test_ch19_addr_collision COMMAND ch19_addr_collision)
+
 
 
 

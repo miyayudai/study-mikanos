@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 第18章 演習問題 (`18/18_Exercises.ipynb`) (Issue #136)
+- **直前完了タスク**: 19.1 実行ファイルとメモリアドレス (`19/19.1_Address_Collision_Problem_without_Paging.ipynb`) (Issue #137)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -39,7 +39,7 @@
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法）、標準ライブラリリンク | あり | 完了 (5/5) |
-| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 未着手 (0/9) |
+| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 進行中 (1/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST（割り込みスタック表）、`LogString`/`PutString`、アプリ終了（`SyscallExit`）、GUI API | あり | 未着手 (0/10) |
 | **第22章** | グラフィックとイベント(1) | 7 | `day22a`–`22g` | `exit()`対応、点・線描画API（ブレゼンハムアルゴリズム）、`ReadEvent`によるキー入力待機 | あり | 未着手 (0/8) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **135 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **136 / 228 ユニット完了** |
 
 ---
 
@@ -365,8 +365,8 @@
   - 第18章 18.1〜18.4（`osbook_day17b` → `day18a`〜`18d`、全14コミット・12ファイル `+289/-28`・24監査項目 `C1`〜`C6`/`A1`〜`A6`/`R1`〜`R6`/`S1`〜`S6`）総合演習：FAT32 28-bit マスク (`C1` `0x1000000B`)・複数クラスタ `FindFile`・`Print(char)` カーソル `4,150→2` 回 (`2,075×` 削減)・`NameIsEqual` `C4`、`onlyhlt` 3 B PIC 生バイナリ (`F4 EB FD`, `rel8=-3`)・`sti_after_getmsg` (`A1` `IF=0` 永久停止防止)・`paging.cpp` `0x083` W^X 違反/Ring 0 (`A2`)、`Elf64_Ehdr` 64 B・`--image-base 0`・`MakeArgVector` (System V ABI `RDI`/`RSI`/`EAX`, `R1`/`R2`)・RPN (`R4` `\x7fEL` / `R6` `atol("-5")=-25`・64→32bit 切捨て)、`-lc -lc++ -lc++abi` オンデマンド抽出 (`rpn` 5 obj/0 OS スタブ)・`strcmp` (`-255→+1`)・`atol` (`-25→-5`)・GNU `ld` vs `ld.lld`・`eeac256` `if (!first_arg) return argv;` (`R1` 解消)、`src/ch18/os_chapter18_exercises.cpp`（GCC `-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` & `ctest` `ch18` 5/5 パス）、300 DPI 図版2枚（`fig18_ex1`/`fig18_ex2` 視覚検収済・警告ゼロ）、Notebook 全20セル実行エラーゼロ、12問自己採点テスト (100%)・4軸レーダーチャート、`tests/test_ch18_exercises.py` (6/6) & Ch18 `26/26` & 全体 `997/997` パス
 
 ### 第19章 ページング (`19/`)
-- [ ] **19.1 実行ファイルとメモリアドレス** (`19/19.1_Address_Collision_Problem_without_Paging.ipynb`)
-  - 物理アドレス直指定での複数アプリ実行や不正メモリアクセスの問題点
+- [x] **19.1 実行ファイルとメモリアドレス** (`19/19.1_Address_Collision_Problem_without_Paging.ipynb`) (Issue #137)
+  - `osbook_day18d` 恒等マッピング（64 GiB, 2 MiB Huge Page `0x083`）の限界、`--image-base 0x100000` / `0x0` 衝突数理（6衝突ペア）、`ExecuteFile()` 生ジャンプ（`P1`: `0x0020` vs `0x1020`, `.bss` 804 B 欠落）、絶対/再配置/RIP相対（PIC）3方式比較（`P6`）、`apps/large` 3 MiB 外部断片化（`P4`: 1,276空き/最大連続256枠）、`rpn::stack[100]` 境界外破壊（`P5`: 16 B 破壊）を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`・Python・300 DPI 図版 3 枚（視覚検収済）・Notebook 全13セル実行エラーゼロ・`pytest` 全 1,003 件パスで完了
 - [ ] **19.2 アドレス変換 (含 コラム19.1: 事実上のアドレス)** (`19/19.2_Virtual_to_Physical_Address_Translation.ipynb`)
   - MMU（Memory Management Unit）による仮想アドレスから物理アドレスへの変換原理と正規アドレス（Canonical Address）
 - [ ] **19.3 アプリのロードと実行 (`osbook_day19a`)** (`19/19.3_Overview_of_App_Paging_Execution.ipynb`)
