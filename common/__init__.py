@@ -945,6 +945,11 @@ from common.os_sim import (
     generate_ch19_10_linear_address_4level_bits,
     generate_ch19_11_pagemap_entry_and_4level_walk,
     generate_ch19_12_permissions_errors_and_audit_matrix,
+    Section19_5HigherHalfCatalog,
+    HigherHalfSpaceSimulator,
+    generate_ch19_13_canonical_split_and_layout,
+    generate_ch19_14_mcmodel_and_relocation_range,
+    generate_ch19_15_higher_half_guards_and_audit_matrix,
 )
 
 __all__ = [
@@ -1892,4 +1897,9 @@ __all__ = [
     "generate_ch19_10_linear_address_4level_bits",
     "generate_ch19_11_pagemap_entry_and_4level_walk",
     "generate_ch19_12_permissions_errors_and_audit_matrix",
+    "Section19_5HigherHalfCatalog",
+    "HigherHalfSpaceSimulator",
+    "generate_ch19_13_canonical_split_and_layout",
+    "generate_ch19_14_mcmodel_and_relocation_range",
+    "generate_ch19_15_higher_half_guards_and_audit_matrix",
 ]

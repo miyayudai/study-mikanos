@@ -11,7 +11,7 @@
 - **現在実行中のタスク**: なし (アイドル / Standby)
 - **担当セクション**: なし
 - **ステータス**: アイドル (Standby / ロック解除中)
-- **直前完了タスク**: 19.4 仮想アドレスと4階層ページング (`19/19.4_4_Level_Paging_Bit_Structure.ipynb`) (Issue #140)
+- **直前完了タスク**: 19.5 アプリケーションを後半で動かす (`19/19.5_Canonical_Higher_Half_Address_Space.ipynb`) (Issue #141)
 ※作業を開始する際は、まずこのセクションを更新し、対象タスクを `- [-]` に変更してから着手してください。
 
 ---
@@ -39,7 +39,7 @@
 | **第16章** | コマンド | 6 | `day16a`–`16f` | キーイベント配送、`echo` / `clear` / `lspci` コマンド実装、コマンド履歴リングバッファ、省電力化（`TaskB` 削除） | あり | 完了 (7/7) |
 | **第17章** | ファイルシステム | 5 | `day17a`–`17b` | FAT16/32構造、BPB（BIOS Parameter Block）、ディレクトリエントリ解析、`ls`コマンド | あり | 完了 (6/6) |
 | **第18章** | アプリケーション | 4 | `day18a`–`18d` | FATクラスタチェーン追跡、ELFアプリロードと実行、C++計算機アプリ（逆ポーランド記法）、標準ライブラリリンク | あり | 完了 (5/5) |
-| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 進行中 (4/9) |
+| **第19章** | ページング | 8 | `day19a` | 48ビット仮想アドレスと4階層ページング（PML4/PDP/PD/PT）、アプリ空間分離とクリーンアップ | あり | 進行中 (5/9) |
 | **第20章** | システムコール | 7 | `day20a`–`20e` | 特権レベル（Ring 0 / Ring 3）、TSS、例外ハンドラ、`SYSCALL`/`SYSRET`命令とMSR設定 | あり | 未着手 (0/8) |
 | **第21章** | アプリからウィンドウ | 9 | `day21a`–`21f` | IST（割り込みスタック表）、`LogString`/`PutString`、アプリ終了（`SyscallExit`）、GUI API | あり | 未着手 (0/10) |
 | **第22章** | グラフィックとイベント(1) | 7 | `day22a`–`22g` | `exit()`対応、点・線描画API（ブレゼンハムアルゴリズム）、`ReadEvent`によるキー入力待機 | あり | 未着手 (0/8) |
@@ -52,7 +52,7 @@
 | **第29章** | アプリ間通信 | 9 | `day29a`–`29d` | 終了コード、パイプ（`PipeDescriptor`と`|`）、`sort`コマンド、共有メモリ | あり | 未着手 (0/10) |
 | **第30章** | おまけアプリ | 6 | `day30a`–`30f` | `PATH`解決、`more`/`cat`コマンド、閉じるボタン、テキストビューア（`tview`）、画像表示（`gview`） | あり | 未着手 (0/7) |
 | **第31章・付録** | これからの道 & 付録 A〜F | 7 | `v1.0` | OS自作の発展テーマ、QEMU/WSL環境、Git差分調査、EDK II構成、C++テンプレート、iPXE起動 | なし | 未着手 (0/7) |
-| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **139 / 228 ユニット完了** |
+| **合計** | **全32章構成 (0〜31章+付録)** | **197節** | **`day02a`–`day30f`** | **64-bit UEFI GUI マルチタスクOS 完全網羅** | **全31章分** | **140 / 228 ユニット完了** |
 
 ---
 
@@ -373,8 +373,8 @@
   - `osbook_day18d` → `osbook_day19a` 全11コミット・15ファイル差分（`+346 / -41`, 正味 `+305`）、実コード基準 `--image-base 0xffff800000000000` & `-mcmodel=large`（書籍参考例 `0xffff8000ffff0000` も同一 `PML4[256]` 槽・`d496eb8` `LoadFile` offset撤去・`apps/large` 3 MiB `.bss` 768ページ）、7段階 E2E フロー（`ExecuteLine`→`fat::LoadFile`→非ELF互換→`MakeArgVector`→`LoadELF`/`SetupPageMaps`/`.bss`ゼロクリア→`e_entry`直呼出→`CleanPageMaps`）、`Error::kInvalidFormat(23)`/`kFrameTooSmall(24)`/`kLastOfCode(25)`、管理フレーム試算（`rpn`: 5枠 / `large`: 772枠 / 16 MiB: 4,106枠）、監査項目 `E1`〜`E6`（`E2` 途中失敗131枠リーク・`E4` 2段目`PT_LOAD`すり抜け）を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `3/3`）・Python・300 DPI図版3枚（`fig19_7`〜`fig19_9`, 視覚検収済・警告ゼロ）・Notebook全13セル（コード8セル）実行エラーゼロ・`pytest` Ch19 `16/16` パスで完了
 - [x] **19.4 仮想アドレスと4階層ページング** (`19/19.4_4_Level_Paging_Bit_Structure.ipynb`) (Issue #140)
   - `kernel/paging.hpp`（`d8ad9fd` / `a303187`）の `LinearAddress4Level`（48-bit `9+9+9+9+12` ビット分解・`Part(level)`・`bits[63:48]` 符号拡張・`LA57` 比較）と `PageMapEntry`（8 B × 512 = 4 KiB、`addr` 40-bit `>>12`/`<<12`、bit 7 `PS`/`PAT` 階層別意味、bit 63 `XD`/`NX`）、`CR3` 下位 12 bit マスクと 4 KiB / 2 MiB (`0x083`) / 1 GiB ページウォーク、階層間権限合成（`RW`/`US` AND, `XD` OR）、`#GP(0)` vs `#PF` エラーコード復号（`0x00`/`0x05`/`0x07`/`0x09`/`0x11`）、監査項目 `B1`〜`B6` を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `4/4`）・Python・300 DPI図版3枚（`fig19_10`〜`fig19_12`, 視覚検収済・`-W error::UserWarning` 警告ゼロ）・Notebook全13セル（コード7セル）実行エラーゼロ・`pytest` 全 `1,018` 件（Ch19 `21/21`）パスで完了
-- [ ] **19.5 アプリケーションを後半で動かす** (`19/19.5_Canonical_Higher_Half_Address_Space.ipynb`)
-  - カーネル空間（前半 `0x0000...`）とアプリケーション空間（後半 `0xffff8000...`）の分離設計
+- [x] **19.5 アプリケーションを後半で動かす** (`19/19.5_Canonical_Higher_Half_Address_Space.ipynb`) (Issue #141)
+  - 48-bit 正規アドレス空間の前後2分割（Lower-Half 128 TiB `PML4[0..255]` / 非正規の穴 $2^{64}-2^{48}$ B `#GP(0)` / Higher-Half 128 TiB `PML4[256..511]`）、MikanOS 逆配置の必然性（UEFI 64 GiB 恒等 `PML4[0]` 維持）vs Linux/Windows、`osbook_day19a`（`4c78f4c`, `f419146`, `203151c`）`apps/Makefile.elfapp`（`--image-base 0xffff800000000000` / `-mcmodel=large` / `-std=c++2a`→`-std=c++17`）、x86-64 コードモデル 4 種比較（`-128 TiB` が `R_X86_64_32S` 上限 2 GiB を 65,536× 超過・`movabs` 10 B vs `lea` 7 B）、書籍例 `0xffff8000ffff0000` 対比、`apps/large` 3 MiB `.bss` (`PD[0..1]`, 772枠)、`day19a` 簡易検査 vs 厳密検査、監査項目 `H1`〜`H6` を C++20/ASan/UBSan/`-Werror`/CMake/`ctest`（Ch19 `5/5`）・Python・300 DPI 図版 3 枚（`fig19_13`〜`fig19_15`, 視覚検収済・`-W error::UserWarning` 警告ゼロ）・Notebook 全13セル（コード7セル）実行エラーゼロ・`pytest` 全 `1,023` 件（Ch19 `26/26`）パスで完了
 - [ ] **19.6 アプリケーションのロード** (`19/19.6_Loading_ELF_with_Dynamic_Page_Allocation.ipynb`)
   - ELF `PT_LOAD` セグメント範囲の計算とオンデマンドなページテーブル・物理フレーム割り当て
 - [ ] **19.7 階層ページング構造の設定** (`19/19.7_Implementing_SetupPageMaps.ipynb`)

@@ -80388,3 +80388,566 @@ def generate_ch19_12_permissions_errors_and_audit_matrix(output_path: str | Path
     fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
     plt.close(fig)
     return output_path
+
+
+# ==============================================================================
+# Chapter 19.5: Canonical Higher-Half Address Space (osbook_day19a)
+# ==============================================================================
+
+
+class Section19_5HigherHalfCatalog:
+    """Constants, code models, and audit pitfalls (H1-H6) for Section 19.5."""
+
+    CONSTANTS: dict[str, int] = {
+        "kKernelIdentityStart": 0x0000_0000_0000_0000,
+        "kKernelIdentityEnd": 0x0000_000F_FFFF_FFFF,     # 64 GiB (PML4[0])
+        "kCanonicalLowerEnd": 0x0000_7FFF_FFFF_FFFF,     # 128 TiB end
+        "kNonCanonicalStart": 0x0000_8000_0000_0000,     # Hole start
+        "kNonCanonicalEnd": 0xFFFF_7FFF_FFFF_FFFF,       # Hole end
+        "kAppImageBase": 0xFFFF_8000_0000_0000,          # osbook_day19a actual
+        "kBookExampleBase": 0xFFFF_8000_FFFF_0000,       # textbook example
+        "kKernelCodeModelStart": 0xFFFF_FFFF_8000_0000,  # -2 GiB (PML4[511])
+        "kCanonicalHigherEnd": 0xFFFF_FFFF_FFFF_FFFF,
+        "kLargeBssBytes": 3 * 1024 * 1024,               # apps/large 3 MiB
+        "kSlotSize512G": 512 * 1024 * 1024 * 1024,
+    }
+
+    CODE_MODELS: list[dict[str, object]] = [
+        {
+            "name": "small (既定)",
+            "range": "[0, 2 GiB)",
+            "reloc": "R_X86_64_32 / PC32",
+            "imm_bytes": 7,
+            "example_asm": "lea rdi, [rip + disp32]",
+            "app_ok": False,
+            "note": "0xFFFF_8000_0000_0000 は ±2 GiB 超でリンクエラー",
+        },
+        {
+            "name": "medium",
+            "range": "code [0, 2 GiB) / 64-bit data",
+            "reloc": "R_X86_64_32 + 64-bit data",
+            "imm_bytes": 7,
+            "example_asm": "lea rdi, [rip + disp32] / movabs",
+            "app_ok": False,
+            "note": "コード領域が前半 2 GiB 制約のまま",
+        },
+        {
+            "name": "kernel",
+            "range": "[-2 GiB, 0) (PML4[511])",
+            "reloc": "R_X86_64_32S",
+            "imm_bytes": 7,
+            "example_asm": "mov rdi, -0x7fff0000",
+            "app_ok": False,
+            "note": "Linux 採用。0xFFFF_8000_0000_0000 (-128 TiB) は範囲外",
+        },
+        {
+            "name": "large (MikanOS)",
+            "range": "任意 64-bit アドレス",
+            "reloc": "R_X86_64_64",
+            "imm_bytes": 10,
+            "example_asm": "movabs rax, 0xffff800000000000",
+            "app_ok": True,
+            "note": "命令長増 (+3 B) と引換に PML4[256] で確実に動作",
+        },
+    ]
+
+    AUDIT_PITFALLS: list[dict[str, str]] = [
+        {
+            "id": "H1",
+            "title": "small/kernel モデルでのリンク失敗",
+            "severity": "高",
+            "detail": "0xFFFF_8000_0000_0000 (-128 TiB) は 32-bit 符号付き変位 [-2 GiB, +2 GiB) を超過",
+            "fix": "-mcmodel=large 指定",
+        },
+        {
+            "id": "H2",
+            "title": "非正規境界と uint64 ラップアラウンド",
+            "severity": "高",
+            "detail": "0x0000_7FFF_FFFF_FFFF → 0x0000_8000_0000_0000 は #GP(0)、末尾加算溢れも危険",
+            "fix": "加算前オーバフロー検査",
+        },
+        {
+            "id": "H3",
+            "title": "2段目以降の PT_LOAD 未検査",
+            "severity": "致命",
+            "detail": "day19a は先頭 PT_LOAD だけ >= 0xFFFF_8000_0000_0000 を判定し前半上書きが素通り",
+            "fix": "全 PT_LOAD & e_entry 検査",
+        },
+        {
+            "id": "H4",
+            "title": "共有 PML4 / Ring 0 (U/S=0) 実行",
+            "severity": "致命",
+            "detail": "アドレスを後半へ離しても特権・PML4 共有のままでは前半カーネルへ直接書込可能",
+            "fix": "ch20 Ring3 / ch24 PML4分離",
+        },
+        {
+            "id": "H5",
+            "title": "large モデルの命令膨張・規約揺れ",
+            "severity": "中",
+            "detail": "movabs (10 B) は RIP 相対 (7 B) 比で +3 B/参照。f419146 の c++2a は 203151c で戻す",
+            "fix": "I-Cache 評価と c++17 統一",
+        },
+        {
+            "id": "H6",
+            "title": "large 引数なし NULL & 複数起動衝突",
+            "severity": "中",
+            "detail": "apps/large は argv[1] 未検査。単一固定ベースのため複数アプリ同時ロード不可",
+            "fix": "argc 検査 / タスク別 PML4",
+        },
+    ]
+
+    @classmethod
+    def audit_pitfalls(cls) -> list[dict[str, str]]:
+        return list(cls.AUDIT_PITFALLS)
+
+
+class HigherHalfSpaceSimulator:
+    """Host simulator for 48-bit canonical higher-half layout and ELF guards."""
+
+    LOWER_END = 0x0000_7FFF_FFFF_FFFF
+    NON_CANON_START = 0x0000_8000_0000_0000
+    NON_CANON_END = 0xFFFF_7FFF_FFFF_FFFF
+    HIGHER_START = 0xFFFF_8000_0000_0000
+    HIGHER_END = 0xFFFF_FFFF_FFFF_FFFF
+    KERNEL_MODEL_START = 0xFFFF_FFFF_8000_0000
+    BIT47 = 1 << 47
+    UPPER_MASK = 0xFFFF_0000_0000_0000
+
+    @classmethod
+    def is_canonical48(cls, addr: int) -> bool:
+        addr &= (1 << 64) - 1
+        upper = addr & cls.UPPER_MASK
+        return (upper == cls.UPPER_MASK) if (addr & cls.BIT47) else (upper == 0)
+
+    @classmethod
+    def classify_address(cls, addr: int) -> str:
+        if not cls.is_canonical48(addr):
+            return "non_canonical"
+        return "higher_half" if (addr & cls.BIT47) else "lower_half"
+
+    @staticmethod
+    def non_canonical_hole_bytes() -> int:
+        return (1 << 64) - (1 << 48)
+
+    @staticmethod
+    def pml4_index(addr: int) -> int:
+        return (addr >> 39) & 0x1FF
+
+    @staticmethod
+    def to_signed64(addr: int) -> int:
+        val = addr & ((1 << 64) - 1)
+        return val - (1 << 64) if (val & (1 << 63)) else val
+
+    @classmethod
+    def fits_signed32(cls, addr: int) -> bool:
+        s = cls.to_signed64(addr)
+        return -(1 << 31) <= s <= (1 << 31) - 1
+
+    @staticmethod
+    def fits_unsigned32(addr: int) -> bool:
+        return 0 <= addr <= 0xFFFF_FFFF
+
+    @classmethod
+    def check_code_model(cls, model: str, base_addr: int) -> dict[str, object]:
+        if not cls.is_canonical48(base_addr):
+            return {"link_ok": False, "reloc": "NON_CANONICAL", "imm_bytes": 0}
+        if model == "small":
+            return {
+                "link_ok": cls.fits_signed32(base_addr) and cls.fits_unsigned32(base_addr),
+                "reloc": "R_X86_64_32 / PC32",
+                "imm_bytes": 7,
+            }
+        if model == "medium":
+            return {
+                "link_ok": cls.fits_unsigned32(base_addr) and base_addr < 0x8000_0000,
+                "reloc": "R_X86_64_32 + 64-bit data",
+                "imm_bytes": 7,
+            }
+        if model == "kernel":
+            return {
+                "link_ok": base_addr >= cls.KERNEL_MODEL_START,
+                "reloc": "R_X86_64_32S",
+                "imm_bytes": 7,
+            }
+        if model == "large":
+            return {
+                "link_ok": True,
+                "reloc": "R_X86_64_64 (movabs)",
+                "imm_bytes": 10,
+            }
+        raise ValueError(f"Unknown code model: {model}")
+
+    @staticmethod
+    def code_size_overhead(num_refs: int) -> int:
+        return num_refs * (10 - 7)
+
+    @classmethod
+    def validate_day19a_naive(cls, segs: list[dict[str, object]], e_entry: int) -> str:
+        _ = e_entry
+        if not segs:
+            return "reject_invalid_format"
+        if int(segs[0]["vaddr"]) < cls.HIGHER_START:
+            return "reject_invalid_format"
+        return "accepted"
+
+    @classmethod
+    def validate_strict(cls, segs: list[dict[str, object]], e_entry: int) -> str:
+        if not segs:
+            return "reject_invalid_format"
+        if cls.classify_address(e_entry) != "higher_half":
+            return "reject_non_canonical"
+        for seg in segs:
+            vaddr = int(seg["vaddr"])
+            memsz = int(seg["memsz"])
+            if memsz == 0:
+                continue
+            if vaddr > cls.HIGHER_END - (memsz - 1):
+                return "reject_overflow"
+            seg_end = vaddr + memsz - 1
+            if (
+                cls.classify_address(vaddr) != "higher_half"
+                or cls.classify_address(seg_end) != "higher_half"
+            ):
+                return "reject_lower_half_bypass"
+        return "accepted"
+
+
+def generate_ch19_13_canonical_split_and_layout(output_path: str | Path) -> Path:
+    """Figure 19.13: 48-bit canonical split (MikanOS vs Linux) and PML4[0] vs PML4[256] map."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.13: 48-bit 正規アドレス空間の前後2分割と MikanOS の後半アプリ配置",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.12, 1.0], wspace=0.20)
+
+    # Panel A: Canonical space comparison (MikanOS vs Linux/Windows)
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.set_xlim(0, 10)
+    ax_a.set_ylim(0, 10)
+    ax_a.axis("off")
+    ax_a.set_title("A. 64-bit 仮想アドレス空間の分割対比 (MikanOS vs 一般OS)", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    # Column labels
+    ax_a.text(2.9, 9.25, "MikanOS (osbook_day19a)", ha="center", va="center", fontsize=9.2, fontweight="bold", color="#0D47A1")
+    ax_a.text(7.2, 9.25, "一般商用OS (Linux / Windows)", ha="center", va="center", fontsize=9.2, fontweight="bold", color="#37474F")
+
+    # MikanOS stack (bottom = 0x0000..., top = 0xFFFF...)
+    blocks_mikan = [
+        (0.8, 2.7, "#E3F2FD", "#1565C0", "前半 (Lower-Half) 128 TiB\nPML4[0..255]  bit47=0\nカーネル 64 GiB 恒等 (PML4[0])"),
+        (3.65, 2.35, "#EEEEEE", "#9E9E9E", "非正規の穴 (Non-Canonical Hole)\n16 EiB - 256 TiB\nアクセスすると #GP(0) vec 13"),
+        (6.15, 2.7, "#FFF3E0", "#EF6C00", "後半 (Higher-Half) 128 TiB\nPML4[256..511]  bit47=1\nアプリケーション (PML4[256])"),
+    ]
+    for y, h, fc, ec, txt in blocks_mikan:
+        ax_a.add_patch(FancyBboxPatch((1.15, y), 3.5, h, boxstyle="round,pad=0.06,rounding_size=0.14",
+                                      facecolor=fc, edgecolor=ec, linewidth=1.6))
+        ax_a.text(2.9, y + h / 2, txt, ha="center", va="center", fontsize=7.6,
+                  fontweight="bold", color="#212121", linespacing=1.42)
+
+    # Linux stack
+    blocks_linux = [
+        (0.8, 2.7, "#E8F5E9", "#2E7D32", "前半 (Lower-Half) 128 TiB\nPML4[0..255]  bit47=0\nユーザー空間アプリ"),
+        (3.65, 2.35, "#EEEEEE", "#9E9E9E", "非正規の穴 (Non-Canonical Hole)\n16 EiB - 256 TiB\nハードウェア強制禁止"),
+        (6.15, 2.7, "#FCE4EC", "#C2185B", "後半 (Higher-Half) 128 TiB\nPML4[256..511]  bit47=1\nカーネル空間 (-mcmodel=kernel)"),
+    ]
+    for y, h, fc, ec, txt in blocks_linux:
+        ax_a.add_patch(FancyBboxPatch((5.45, y), 3.5, h, boxstyle="round,pad=0.06,rounding_size=0.14",
+                                      facecolor=fc, edgecolor=ec, linewidth=1.6))
+        ax_a.text(7.2, y + h / 2, txt, ha="center", va="center", fontsize=7.6,
+                  fontweight="bold", color="#212121", linespacing=1.42)
+
+    # Boundary address ticks on far left
+    ticks = [
+        (0.8, "0x0000_0000_0000_0000"),
+        (3.5, "0x0000_7FFF_FFFF_FFFF"),
+        (6.15, "0xFFFF_8000_0000_0000"),
+        (8.85, "0xFFFF_FFFF_FFFF_FFFF"),
+    ]
+    for y, label in ticks:
+        ax_a.text(1.05, y, label, ha="right", va="center", fontsize=5.9,
+                  family="DejaVu Sans Mono", color="#455A64")
+    ax_a.set_xlim(-0.95, 9.25)
+
+    # Reason callout at bottom
+    ax_a.add_patch(FancyBboxPatch((0.35, 0.05), 8.65, 0.55, boxstyle="round,pad=0.04,rounding_size=0.10",
+                                  facecolor="#E8EAF6", edgecolor="#3F51B5", linewidth=1.1))
+    ax_a.text(4.675, 0.32, "MikanOS が逆配置を採る理由: UEFI 起動直後の物理メモリ恒等マップ (PML4[0]) をそのまま維持できるため",
+              ha="center", va="center", fontsize=6.9, fontweight="bold", color="#1A237E")
+
+    # Panel B: Detailed PML4[0] vs PML4[256] slot zoom
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.set_xlim(0, 10)
+    ax_b.set_ylim(0, 10)
+    ax_b.axis("off")
+    ax_b.set_title("B. PML4[0] (カーネル) と PML4[256] (アプリ) の詳細マップ", fontsize=10.3, fontweight="bold", color="#1A237E", pad=6)
+
+    # PML4[256] card
+    ax_b.add_patch(FancyBboxPatch((0.4, 5.15), 9.2, 3.85, boxstyle="round,pad=0.08,rounding_size=0.16",
+                                  facecolor="#FFF8E1", edgecolor="#EF6C00", linewidth=1.6))
+    ax_b.text(0.75, 8.58, "PML4[256] — アプリ空間 (512 GiB 槽: 0xFFFF_8000_...〜0xFFFF_807F_...)",
+              fontsize=8.2, fontweight="bold", color="#BF360C")
+
+    app_items = [
+        (0.8, 7.25, 8.4, 0.92, "#FFFFFF", "#FB8C00",
+         "0xFFFF_8000_0000_0000 (実コード day19a / 4c78f4c)",
+         "PDP[0] PD[0] PT[0] — rpn (8 KiB, 5枠) / apps/large (3 MiB .bss, PD[0..1], 772枠)"),
+        (0.8, 6.08, 8.4, 0.92, "#F3E5F5", "#8E24AA",
+         "0xFFFF_8000_FFFF_0000 (書籍参考例)",
+         "PDP[3] PD[511] PT[496] — 実コードとは別オフセットだが同じ PML4[256] 槽"),
+        (0.8, 5.36, 8.4, 0.50, "#FFEBEE", "#C62828",
+         "CleanPageMaps(PML4[256]): 終了時に槽丸ごと解放 (複数同時起動は第24章)", ""),
+    ]
+    for x, y, w, h, fc, ec, title, sub in app_items:
+        ax_b.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.10",
+                                      facecolor=fc, edgecolor=ec, linewidth=1.1))
+        if sub:
+            ax_b.text(x + 0.25, y + h * 0.66, title, fontsize=7.3, fontweight="bold",
+                      color="#212121", va="center")
+            ax_b.text(x + 0.25, y + h * 0.26, sub, fontsize=6.8, color="#424242", va="center")
+        else:
+            ax_b.text(x + w / 2, y + h / 2, title, fontsize=7.0, fontweight="bold",
+                      color="#B71C1C", ha="center", va="center")
+
+    # Separator arrow
+    ax_b.text(5.0, 4.72, "仮想空間では 128 TiB 以上離れているためアドレス衝突ゼロ (※物理フレームは独立確保)",
+              ha="center", va="center", fontsize=7.5, fontweight="bold", color="#2E7D32")
+
+    # PML4[0] card
+    ax_b.add_patch(FancyBboxPatch((0.4, 0.75), 9.2, 3.55, boxstyle="round,pad=0.08,rounding_size=0.16",
+                                  facecolor="#E3F2FD", edgecolor="#1565C0", linewidth=1.6))
+    ax_b.text(0.75, 3.88, "PML4[0] — カーネル恒等マップ (512 GiB 槽のうち先頭 64 GiB 使用)",
+              fontsize=8.2, fontweight="bold", color="#0D47A1")
+
+    kern_items = [
+        (0.8, 2.75, 8.4, 0.82, "#FFFFFF", "#1E88E5",
+         "0x0000_0000_0010_0000 : カーネル本体 (.text/.data/.bss, スタック 1 MiB)",
+         "2 MiB Huge Page (0x083: P=1, R/W=1, U/S=0, PS=1) × 32,768 エントリ"),
+        (0.8, 1.72, 8.4, 0.80, "#FFFFFF", "#1E88E5",
+         "0x0000_0000_0000_0000〜0x0000_000F_FFFF_FFFF : MMIO / VRAM / FAT 領域",
+         "PDP[0..63] × PD[0..511] = 64 GiB すべて物理アドレス = 仮想アドレス"),
+        (0.8, 0.98, 8.4, 0.52, "#FFF3E0", "#E65100",
+         "注意: day19a は U/S=0 共有 PML4 のため Ring 3 保護は第20章・分離は第24章", ""),
+    ]
+    for x, y, w, h, fc, ec, title, sub in kern_items:
+        ax_b.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.10",
+                                      facecolor=fc, edgecolor=ec, linewidth=1.1))
+        if sub:
+            ax_b.text(x + 0.25, y + h * 0.65, title, fontsize=7.0, fontweight="bold",
+                      color="#0D47A1", va="center")
+            ax_b.text(x + 0.25, y + h * 0.25, sub, fontsize=6.8, color="#424242", va="center")
+        else:
+            ax_b.text(x + w / 2, y + h / 2, title, fontsize=7.0, fontweight="bold",
+                      color="#BF360C", ha="center", va="center")
+
+    fig.subplots_adjust(left=0.03, right=0.98, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_14_mcmodel_and_relocation_range(output_path: str | Path) -> Path:
+    """Figure 19.14: x86-64 code models, R_X86_64_32S range check, and movabs cost."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 6.8), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.14: なぜ -mcmodel=large が必須か？ x86-64 コードモデルと命令長比較",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.12, 1.0], width_ratios=[1.18, 1.0], hspace=0.38, wspace=0.22)
+
+    # Top spanning: Code model comparison table
+    ax_tbl = fig.add_subplot(gs[0, :])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("A. x86-64 コードモデル 4 種の比較 (apps/Makefile.elfapp: --image-base 0xffff800000000000)",
+                     fontsize=10.3, fontweight="bold", color="#1A237E", pad=4)
+
+    rows = []
+    for m in Section19_5HigherHalfCatalog.CODE_MODELS:
+        ok_str = "○ リンク可" if m["app_ok"] else "× 範囲外"
+        rows.append([
+            str(m["name"]),
+            str(m["range"]),
+            str(m["reloc"]),
+            str(m["example_asm"]),
+            ok_str,
+            str(m["note"]),
+        ])
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["コードモデル", "想定アドレス範囲", "主な再配置", "代表命令", "day19a可否", "設計上の要点"],
+        colWidths=[0.12, 0.16, 0.15, 0.20, 0.08, 0.29],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.0)
+    tbl.scale(1.0, 1.88)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            is_large = (r == 4)
+            cell.set_facecolor("#E8F5E9" if is_large else ("#FFFFFF" if r % 2 == 1 else "#F5F7FA"))
+            if c == 0:
+                cell.set_text_props(fontweight="bold", color="#1B5E20" if is_large else "#263238")
+            elif c in (2, 3):
+                cell.set_text_props(family="DejaVu Sans Mono", fontsize=6.6, color="#0D47A1")
+            elif c == 4:
+                cell.set_text_props(fontweight="bold", color="#2E7D32" if is_large else "#C62828")
+            elif c == 5:
+                cell.set_text_props(ha="left", fontsize=6.8)
+                cell.get_text().set_x(0.02)
+
+    # Bottom-left: Signed 32-bit displacement distance bar (log scale)
+    ax_bar = fig.add_subplot(gs[1, 0])
+    labels = ["INT32_MAX\n(small上限)", "Linux kernel\n(0xFFFF_FFFF_8000_0000)", "MikanOS day19a\n(0xFFFF_8000_0000_0000)"]
+    mags = [2.0, 2.0, 128.0 * 1024.0]  # in GiB
+    colors = ["#43A047", "#1E88E5", "#E53935"]
+    bars = ax_bar.barh(labels, mags, color=colors, height=0.56, edgecolor="#37474F", linewidth=0.8)
+    ax_bar.set_xscale("log")
+    ax_bar.axvline(2.0, color="#C62828", linestyle="--", linewidth=1.4, label="R_X86_64_32S 限界 (2 GiB)")
+    ax_bar.set_xlim(0.5, 4.0e5)
+    ax_bar.set_xlabel("0 からの絶対距離 |signed64(addr)| [GiB, 対数軸]", fontsize=8.8, fontweight="bold")
+    ax_bar.set_title("B. 32-bit 符号付き変位の限界と -128 TiB 超過", fontsize=10.0, fontweight="bold", color="#1A237E", pad=6)
+    ax_bar.grid(axis="x", linestyle=":", alpha=0.6)
+    ax_bar.legend(loc="lower right", fontsize=7.6)
+    for b, mag, tag in zip(bars, mags, ["2 GiB (OK)", "2 GiB (OK)", "131,072 GiB (65,536× 超過!)"]):
+        if mag > 2:
+            ax_bar.text(300.0, b.get_y() + b.get_height() / 2, tag, va="center", ha="center",
+                        fontsize=7.6, fontweight="bold", color="#FFFFFF")
+        else:
+            ax_bar.text(mag * 1.25, b.get_y() + b.get_height() / 2, tag, va="center", ha="left",
+                        fontsize=7.3, fontweight="bold", color="#1B5E20")
+
+    # Bottom-right: Code size overhead comparison (movabs 10 B vs lea RIP-rel 7 B)
+    ax_sz = fig.add_subplot(gs[1, 1])
+    refs = np.array([10, 50, 100, 250, 500])
+    rip_bytes = refs * 7
+    movabs_bytes = refs * 10
+    ax_sz.plot(refs, rip_bytes, marker="o", color="#1E88E5", linewidth=2.0, label="RIP 相対 (lea: 7 B / 参照)")
+    ax_sz.plot(refs, movabs_bytes, marker="s", color="#EF6C00", linewidth=2.0, label="-mcmodel=large (movabs: 10 B / 参照)")
+    ax_sz.fill_between(refs, rip_bytes, movabs_bytes, color="#FFE0B2", alpha=0.55, label="増分 (+3 B / 参照)")
+    ax_sz.set_xlabel("グローバル/関数シンボル参照回数", fontsize=8.8, fontweight="bold")
+    ax_sz.set_ylabel("合計命令バイト数 [B]", fontsize=8.8, fontweight="bold")
+    ax_sz.set_title("C. -mcmodel=large の命令サイズ増分 (+42.9%)", fontsize=10.0, fontweight="bold", color="#1A237E", pad=6)
+    ax_sz.grid(True, linestyle=":", alpha=0.6)
+    ax_sz.legend(loc="upper left", fontsize=7.4)
+    ax_sz.annotate("+300 B\n(100参照)", xy=(100, 1000), xytext=(30, 2250),
+                   arrowprops={"arrowstyle": "->", "color": "#BF360C", "lw": 1.2},
+                   fontsize=7.4, fontweight="bold", color="#BF360C")
+
+    fig.subplots_adjust(left=0.14, right=0.97, top=0.88, bottom=0.10)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch19_15_higher_half_guards_and_audit_matrix(output_path: str | Path) -> Path:
+    """Figure 19.15: PT_LOAD guard matrix and Section 19.5 audit matrix (H1-H6)."""
+    setup_plot_style()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(13.8, 7.2), facecolor="#FAFAFA")
+    fig.suptitle(
+        "図19.15: 後半アドレス検証ガードの比較と監査マトリクス (H1〜H6)",
+        fontsize=13.4, fontweight="bold", color="#0D47A1", y=0.97,
+    )
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.95, 1.18], hspace=0.28)
+
+    # Top: Validation guard comparison table
+    ax_g = fig.add_subplot(gs[0, 0])
+    ax_g.axis("off")
+    ax_g.set_title("A. ELF ロード時の後半アドレス検証: day19a 簡易検査 vs 厳密検査",
+                   fontsize=10.4, fontweight="bold", color="#1A237E", pad=4)
+
+    g_rows = [
+        ["正常 rpn (8 KiB)", "0xFFFF_8000_0000_0000", "0xFFFF_8000_0000_0100", "○ 許可", "○ 許可", "正常実行 (5枠)"],
+        ["書籍例ベース", "0xFFFF_8000_FFFF_0000", "0xFFFF_8000_FFFF_0040", "○ 許可", "○ 許可", "同じ PML4[256]"],
+        ["前半カーネル衝突", "0x0000_0000_0010_0000", "0x0000_0000_0010_0000", "× 拒否", "× 拒否", "kInvalidFormat(23)"],
+        ["2段目 PT_LOAD 迂回", "0xFFFF_8000... + 0x100000", "0xFFFF_8000_0000_0020", "○ 素通り!", "× 拒否", "監査 H3 (致命)"],
+        ["uint64 ラップアラウンド", "0xFFFF_FFFF_FFFF_FEFF +0x1000", "0xFFFF_FFFF_FFFF_FEFF", "○ 素通り!", "× 拒否", "監査 H2 (溢れ)"],
+        ["非正規 e_entry", "0xFFFF_8000_0000_0000", "0x0000_8000_0000_0000", "○ 素通り!", "× 拒否", "実行時 #GP(0)"],
+    ]
+    tg = ax_g.table(
+        cellText=g_rows,
+        colLabels=["テストケース", "PT_LOAD vaddr", "e_entry", "day19a 検査", "厳密検査", "備考 / 影響"],
+        colWidths=[0.18, 0.25, 0.19, 0.11, 0.10, 0.17],
+        loc="center",
+        cellLoc="center",
+    )
+    tg.auto_set_font_size(False)
+    tg.set_fontsize(7.1)
+    tg.scale(1.0, 1.62)
+    for (r, c), cell in tg.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#37474F")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.6)
+        else:
+            bypass = r in (4, 5, 6)
+            cell.set_facecolor("#FFF3E0" if (bypass and c == 3) else ("#FFFFFF" if r % 2 == 1 else "#F5F7FA"))
+            if c in (1, 2):
+                cell.set_text_props(family="DejaVu Sans Mono", fontsize=6.4, color="#0D47A1")
+            elif c == 3:
+                col = "#C62828" if bypass else ("#2E7D32" if "許可" in g_rows[r - 1][3] else "#37474F")
+                cell.set_text_props(fontweight="bold", color=col)
+            elif c == 4:
+                col = "#2E7D32" if "許可" in g_rows[r - 1][4] else "#1565C0"
+                cell.set_text_props(fontweight="bold", color=col)
+            elif c == 0:
+                cell.set_text_props(fontweight="bold", fontsize=7.0)
+
+    # Bottom: Audit matrix H1-H6
+    ax_tbl = fig.add_subplot(gs[1, 0])
+    ax_tbl.axis("off")
+    ax_tbl.set_title("B. 後半アドレス配置・ビルド設定 監査マトリクス (H1〜H6)",
+                     fontsize=10.4, fontweight="bold", color="#1A237E", pad=4)
+
+    rows = [
+        [p["id"], p["title"], p["severity"], p["detail"], p["fix"]]
+        for p in Section19_5HigherHalfCatalog.AUDIT_PITFALLS
+    ]
+    tbl = ax_tbl.table(
+        cellText=rows,
+        colLabels=["ID", "監査項目", "重要度", "設計上の落とし穴・リスク", "対策"],
+        colWidths=[0.05, 0.25, 0.08, 0.44, 0.18],
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.2)
+    tbl.scale(1.0, 1.66)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CFD8DC")
+        if r == 0:
+            cell.set_facecolor("#1565C0")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold", fontsize=7.8)
+        else:
+            cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F5F7FA")
+            if c == 0:
+                cell.set_text_props(color="#0D47A1", fontweight="bold")
+            elif c == 1:
+                cell.set_text_props(ha="left", fontweight="bold", fontsize=7.0)
+                cell.get_text().set_x(0.03)
+            elif c == 2:
+                sev = rows[r - 1][2]
+                col = "#B71C1C" if sev == "致命" else ("#C62828" if sev == "高" else "#E65100")
+                cell.set_text_props(color=col, fontweight="bold")
+            elif c == 3:
+                cell.set_text_props(ha="left", fontsize=6.9)
+                cell.get_text().set_x(0.02)
+
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.89, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FAFAFA")
+    plt.close(fig)
+    return output_path
