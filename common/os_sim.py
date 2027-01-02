@@ -73216,3 +73216,645 @@ def generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls(output_path: Pat
     fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
     plt.close(fig)
     return output_path
+
+
+# =============================================================================
+# Chapter 17.5: ls Command (osbook_day17b)
+# =============================================================================
+
+
+class Day17bLsCatalog:
+    """Exact metadata for vendor/mikanos osbook_day17a..osbook_day17b and L1-L6 audit."""
+
+    COMMITS: list[dict[str, object]] = [
+        {
+            "sha": "c48f58f",
+            "title": "remove review tags",
+            "files": 3,
+            "add": 0,
+            "del": 18,
+            "note": "day17a の #@range 削除",
+        },
+        {
+            "sha": "befe970",
+            "title": "implement ls command",
+            "files": 5,
+            "add": 168,
+            "del": 16,
+            "note": "fat.hpp/cpp 新設 + ls 実装 (void*)",
+        },
+        {
+            "sha": "58face1",
+            "title": "templatize GetSectorByCluster",
+            "files": 3,
+            "add": 19,
+            "del": 8,
+            "note": "GetClusterAddr 分離 + template<class T>",
+        },
+    ]
+
+    DIFF_FILES: list[dict[str, object]] = [
+        {"path": "kernel/fat.hpp", "add": 104, "del": 0, "lines": 104},
+        {"path": "kernel/fat.cpp", "add": 42, "del": 0, "lines": 42},
+        {"path": "kernel/terminal.cpp", "add": 28, "del": 0, "lines": 269},
+        {"path": "kernel/main.cpp", "add": 4, "del": 20, "lines": 240},
+        {"path": "kernel/Makefile", "add": 1, "del": 0, "lines": 61},
+        {"path": "MikanLoaderPkg/Main.c", "add": 0, "del": 12, "lines": 0},
+        {"path": "MikanLoaderPkg/Loader.inf", "add": 0, "del": 2, "lines": 0},
+    ]
+
+    @staticmethod
+    def audit_pitfalls() -> list[dict[str, str]]:
+        return [
+            {
+                "id": "L1",
+                "title": "cluster < 2 符号なしアンダーフロー",
+                "cause": "(cluster - 2) が unsigned long でラップ\n(0 -> 0xFFFFFFFFFFFFFFFE)",
+                "fix": "cluster >= 2 を事前検証し\n範囲外は nullptr / エラー返却",
+            },
+            {
+                "id": "L2",
+                "title": "kVolumeID 混入・Dir 区別なし",
+                "cause": "kLongName (0x0F) のみ除外し\nkVolumeID (0x08) が ls に出力",
+                "fix": "(attr & kVolumeID) を除外し\nディレクトリは末尾 '/' で識別",
+            },
+            {
+                "id": "L3",
+                "title": "単一クラスタ走査の打ち切り",
+                "cause": "root_cluster の先頭 1 クラスタ\n(spc=2 で 32 枠) のみ走査",
+                "fix": "18.1 (day18a) の NextCluster() で\nFAT32 クラスタチェーンを追跡",
+            },
+            {
+                "id": "L4",
+                "title": "signed char 0xE5 罠 / 0x05 未復号",
+                "cause": "char 符号付き環境では '\\xe5' が\n-27 となり 0xE5 と不一致",
+                "fix": "static_cast<uint8_t>(base[0]) == 0xe5\n(さらに 0x05 -> 0xE5 を復号)",
+            },
+            {
+                "id": "L5",
+                "title": "BPB 未検証・FAT32 固定仮定",
+                "cause": "boot_volume_image==nullptr や\nFAT12/16 (fat_size_16) を未考慮",
+                "fix": "Initialize 検証と fat_size_32!=0\n確認、bps==0 除算回避",
+            },
+            {
+                "id": "L6",
+                "title": "バッファ長・ADL・<cstdio> 依存",
+                "cause": "base[9]/ext[4] 必須。ReadName は\nADL 解決。<cstdio> は推移 include",
+                "fix": "明示的 #include <cstdio> と\nfat::ReadName、snprintf 使用",
+            },
+        ]
+
+
+class LsCommandSimulator:
+    """Faithful Python model of osbook_day17b fat.cpp and Terminal::ExecuteLine('ls')."""
+
+    ATTR_READ_ONLY = 0x01
+    ATTR_HIDDEN = 0x02
+    ATTR_SYSTEM = 0x04
+    ATTR_VOLUME_ID = 0x08
+    ATTR_DIRECTORY = 0x10
+    ATTR_ARCHIVE = 0x20
+    ATTR_LONG_NAME = 0x0F
+
+    @staticmethod
+    def cluster_sector_and_offset(
+        cluster: int,
+        *,
+        bytes_per_sector: int = 512,
+        sectors_per_cluster: int = 2,
+        reserved_sector_count: int = 32,
+        num_fats: int = 2,
+        fat_size_32: int = 1588,
+    ) -> dict[str, int]:
+        if cluster < 2:
+            raise ValueError(f"cluster must be >= 2 (got {cluster})")
+        first_data_sector = reserved_sector_count + num_fats * fat_size_32
+        sector_num = first_data_sector + (cluster - 2) * sectors_per_cluster
+        byte_offset = sector_num * bytes_per_sector
+        return {
+            "first_data_sector": first_data_sector,
+            "sector_num": sector_num,
+            "byte_offset": byte_offset,
+        }
+
+    @staticmethod
+    def buggy_unsigned_underflow(cluster: int) -> int:
+        """Simulate 64-bit unsigned long wrap for (cluster - 2)."""
+        return (cluster - 2) & ((1 << 64) - 1)
+
+    @staticmethod
+    def read_name(raw_name_11: bytes) -> tuple[str, str]:
+        if len(raw_name_11) != 11:
+            raise ValueError("raw_name_11 must be exactly 11 bytes")
+        base_b = bytearray(raw_name_11[:8])
+        while base_b and base_b[-1] == 0x20:
+            base_b.pop()
+        ext_b = bytearray(raw_name_11[8:11])
+        while ext_b and ext_b[-1] == 0x20:
+            ext_b.pop()
+        return base_b.decode("latin-1"), ext_b.decode("latin-1")
+
+    @classmethod
+    def build_demo_root_entries(cls) -> list[dict[str, object]]:
+        """Realistic 32-slot FAT32 root cluster #2 matching our C++20 verification."""
+        specs: list[dict[str, object]] = [
+            {"raw": b"MIKAN OS   ", "attr": cls.ATTR_VOLUME_ID, "cluster": 0, "size": 0, "kind": "volume"},
+            {"raw": b"\xe5LDFILE TXT", "attr": cls.ATTR_ARCHIVE, "cluster": 12, "size": 512, "kind": "deleted"},
+            {"raw": b"\x42l\x00o\x00n\x00g\x00.\x00", "attr": cls.ATTR_LONG_NAME, "cluster": 0, "size": 0, "kind": "lfn"},
+            {"raw": b"\x01h\x00e\x00l\x00l\x00o\x00", "attr": cls.ATTR_LONG_NAME, "cluster": 0, "size": 0, "kind": "lfn"},
+            {"raw": b"HELLOW~1TXT", "attr": cls.ATTR_ARCHIVE, "cluster": 14, "size": 128, "kind": "file"},
+            {"raw": b"KERNEL  ELF", "attr": cls.ATTR_ARCHIVE, "cluster": 5, "size": 294912, "kind": "file"},
+            {"raw": b"EFI        ", "attr": cls.ATTR_DIRECTORY, "cluster": 3, "size": 0, "kind": "dir"},
+            {"raw": b"APPS       ", "attr": cls.ATTR_DIRECTORY, "cluster": 10, "size": 0, "kind": "dir"},
+            {"raw": b"MAKEFILE   ", "attr": cls.ATTR_ARCHIVE, "cluster": 22, "size": 1024, "kind": "file"},
+            {"raw": b"README  TXT", "attr": cls.ATTR_ARCHIVE, "cluster": 25, "size": 2048, "kind": "file"},
+            {"raw": b"RPN        ", "attr": cls.ATTR_ARCHIVE, "cluster": 30, "size": 8192, "kind": "file"},
+            {"raw": b"\x00" + b"\x00" * 10, "attr": 0, "cluster": 0, "size": 0, "kind": "end"},
+        ]
+        while len(specs) < 32:
+            specs.append({"raw": b"\x00" * 11, "attr": 0, "cluster": 0, "size": 0, "kind": "unused"})
+        return specs
+
+    @classmethod
+    def simulate_ls(
+        cls,
+        entries: list[dict[str, object]],
+        *,
+        bytes_per_sector: int = 512,
+        sectors_per_cluster: int = 2,
+        filter_volume_id: bool = False,
+        mark_dirs: bool = False,
+        buggy_signed_e5: bool = False,
+        follow_chain: bool = False,
+        chain_entries: list[list[dict[str, object]]] | None = None,
+    ) -> dict[str, object]:
+        entries_per_cluster = (bytes_per_sector // 32) * sectors_per_cluster
+        clusters = [entries[:entries_per_cluster]]
+        if follow_chain and chain_entries:
+            clusters.extend(c[:entries_per_cluster] for c in chain_entries)
+
+        lines: list[str] = []
+        scanned = 0
+        skipped_deleted = 0
+        skipped_lfn = 0
+        skipped_volume_id = 0
+        hit_end_marker = False
+
+        for cluster_slots in clusters:
+            for entry in cluster_slots:
+                scanned += 1
+                raw = bytes(entry["raw"])  # type: ignore[arg-type]
+                attr = int(entry["attr"])  # type: ignore[arg-type]
+                base, ext = cls.read_name(raw)
+                first_byte = raw[0]
+                if first_byte == 0x00:
+                    hit_end_marker = True
+                    break
+                if not buggy_signed_e5 and first_byte == 0xE5:
+                    skipped_deleted += 1
+                    continue
+                if buggy_signed_e5:
+                    signed_val = first_byte - 256 if first_byte >= 128 else first_byte
+                    if signed_val == 0xE5:
+                        skipped_deleted += 1
+                        continue
+                if attr == cls.ATTR_LONG_NAME:
+                    skipped_lfn += 1
+                    continue
+                if filter_volume_id and attr == cls.ATTR_VOLUME_ID:
+                    skipped_volume_id += 1
+                    continue
+
+                if ext:
+                    lines.append(f"{base}.{ext}")
+                elif mark_dirs and attr == cls.ATTR_DIRECTORY:
+                    lines.append(f"{base}/")
+                else:
+                    lines.append(base)
+            if hit_end_marker:
+                break
+
+        return {
+            "entries_per_cluster": entries_per_cluster,
+            "lines": lines,
+            "scanned": scanned,
+            "skipped_deleted": skipped_deleted,
+            "skipped_lfn": skipped_lfn,
+            "skipped_volume_id": skipped_volume_id,
+            "hit_end_marker": hit_end_marker,
+        }
+
+    @staticmethod
+    def simulate_mikan_term_screen(
+        output_lines: list[str], *, command: str = "ls", rows: int = 15, cols: int = 60
+    ) -> dict[str, object]:
+        buffer: list[str] = [f">{command}"[:cols]]
+        scrolls = 0
+        for line in output_lines:
+            clipped = line[:cols]
+            if len(buffer) < rows:
+                buffer.append(clipped)
+            else:
+                buffer.pop(0)
+                buffer.append(clipped)
+                scrolls += 1
+        # Final prompt row after ExecuteLine() returns
+        if len(buffer) < rows:
+            buffer.append(">")
+        else:
+            buffer.pop(0)
+            buffer.append(">")
+            scrolls += 1
+        out_scrolls = max(0, 1 + len(output_lines) - rows)
+        return {
+            "visible_lines": buffer,
+            "cursor_y": len(buffer) - 1,
+            "cursor_x": 1,
+            "scrolls_during_output": out_scrolls,
+            "total_scrolls_with_prompt": scrolls,
+            "draw_cursor_calls": 2 * len(output_lines),
+        }
+
+
+def generate_ch17_13_day17b_diff_and_fat_pipeline(output_path: Path | str) -> Path:
+    """Fig 17.13: osbook_day17a..day17b commits/file diff and fat.hpp/cpp template pipeline."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.95, 1.12], width_ratios=[1.06, 1.12], hspace=0.32, wspace=0.18)
+
+    # Panel A: 7-file net diff bar chart (+179 / -34)
+    ax_a = fig.add_subplot(gs[0, 0])
+    files = list(reversed(Day17bLsCatalog.DIFF_FILES))
+    labels = [f["path"] for f in files]
+    adds = [int(f["add"]) for f in files]
+    dels = [-int(f["del"]) for f in files]
+    y = list(range(len(files)))
+    ax_a.barh(y, adds, color="#2E7D32", alpha=0.88, height=0.58, label="追加 (+179 行)")
+    ax_a.barh(y, dels, color="#C62828", alpha=0.88, height=0.58, label="削除 (-34 行)")
+    ax_a.axvline(0, color="#37474F", linewidth=1.0)
+    for i, (a, d) in enumerate(zip(adds, dels)):
+        if a > 0:
+            ax_a.text(a + 2, i, f"+{a}", va="center", ha="left", fontsize=7.5, color="#1B5E20", fontweight="bold")
+        if d < 0:
+            ax_a.text(d - 2, i, f"{d}", va="center", ha="right", fontsize=7.5, color="#B71C1C", fontweight="bold")
+    ax_a.set_yticks(y)
+    ax_a.set_yticklabels(labels, fontsize=7.6, fontfamily="DejaVu Sans Mono")
+    ax_a.set_xlim(-35, 126)
+    ax_a.set_xlabel("差分行数 (net +145 行)", fontsize=8.5)
+    ax_a.set_title("A. osbook_day17a -> day17b ファイル別差分 (7 ファイル)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="lower right", fontsize=7.8, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: 3-commit evolution timeline
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. 3 コミット進化タイムライン (c48f58f -> befe970 -> 58face1)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    c_colors = ["#546E7A", "#1565C0", "#6A1B9A"]
+    for idx, (commit, col) in enumerate(zip(Day17bLsCatalog.COMMITS, c_colors)):
+        y0 = 0.67 - idx * 0.31
+        rect = patches.FancyBboxPatch(
+            (0.02, y0), 0.96, 0.24,
+            boxstyle="round,pad=0.015,rounding_size=0.02",
+            linewidth=1.5, edgecolor=col, facecolor="#F8FAFC",
+        )
+        ax_b.add_patch(rect)
+        badge = patches.FancyBboxPatch(
+            (0.04, y0 + 0.06), 0.16, 0.12,
+            boxstyle="round,pad=0.008,rounding_size=0.015",
+            linewidth=0, facecolor=col,
+        )
+        ax_b.add_patch(badge)
+        ax_b.text(0.12, y0 + 0.12, str(commit["sha"]), ha="center", va="center", color="#FFFFFF", fontsize=8.0, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_b.text(0.23, y0 + 0.155, str(commit["title"]), ha="left", va="center", color="#1A237E", fontsize=8.6, fontweight="bold")
+        ax_b.text(
+            0.23, y0 + 0.065,
+            f"{commit['files']} files  (+{commit['add']} / -{commit['del']})  |  {commit['note']}",
+            ha="left", va="center", color="#37474F", fontsize=7.6,
+        )
+        if idx < 2:
+            ax_b.annotate(
+                "", xy=(0.50, y0 - 0.06), xytext=(0.50, y0 - 0.005),
+                arrowprops=dict(arrowstyle="-|>", color="#455A64", lw=1.6),
+            )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: Runtime Call Pipeline (bottom spanning both columns)
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. FAT 初期化から ls 出力までの実行パイプラインとテンプレート化 (58face1)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+
+    steps = [
+        ("1. main.cpp:139", "fat::Initialize(volume_image)", "boot_volume_image に\nBPB* を保存\n(hex ダンプ撤去)", "#E3F2FD", "#1565C0"),
+        ("2. terminal.cpp:136", "GetSectorByCluster<DirectoryEntry>(...)", "cluster #2 の先頭を\n型安全ポインタへ変換\n(reinterpret_cast 不要)", "#EDE7F6", "#6A1B9A"),
+        ("3. fat.cpp:16", "GetClusterAddr(cluster)", "sector = rsv + N*fatSz\n+ (c - 2) * spc\naddr = base + sector*bps", "#E8F5E9", "#2E7D32"),
+        ("4. fat.cpp:27", "ReadName(entry, base, ext)", "8 B + 3 B を複製\n末尾 0x20 削除 + NUL\n(ADL で呼出)", "#FFF8E1", "#F57F17"),
+        ("5. terminal.cpp:145", "フィルタ & Print(s)", "0x00: break\n0xE5 / 0x0F: continue\n%s.%s\\n / %s\\n", "#FCE4EC", "#AD1457"),
+    ]
+    x_positions = [0.015, 0.213, 0.411, 0.609, 0.807]
+    widths = [0.166, 0.166, 0.166, 0.166, 0.166]
+    for i, ((hdr, fn, desc, bg, ec), x0, w) in enumerate(zip(steps, x_positions, widths)):
+        box = patches.FancyBboxPatch(
+            (x0, 0.46), w, 0.43,
+            boxstyle="round,pad=0.005,rounding_size=0.02",
+            linewidth=1.6, edgecolor=ec, facecolor=bg,
+        )
+        ax_c.add_patch(box)
+        ax_c.text(x0 + w / 2, 0.82, hdr, ha="center", va="center", fontsize=7.5, color=ec, fontweight="bold", fontfamily="DejaVu Sans Mono")
+        ax_c.text(x0 + w / 2, 0.70, fn, ha="center", va="center", fontsize=6.4, color="#263238", fontweight="bold")
+        ax_c.text(x0 + w / 2, 0.555, desc, ha="center", va="center", fontsize=7.1, color="#37474F", linespacing=1.35)
+        if i < len(steps) - 1:
+            ax_c.annotate(
+                "", xy=(x_positions[i + 1] - 0.006, 0.675), xytext=(x0 + w + 0.006, 0.675),
+                arrowprops=dict(arrowstyle="-|>", color="#37474F", lw=1.8),
+            )
+
+    # Bottom comparison: befe970 vs 58face1
+    before_box = patches.FancyBboxPatch(
+        (0.015, 0.05), 0.465, 0.31,
+        boxstyle="round,pad=0.012,rounding_size=0.02",
+        linewidth=1.3, edgecolor="#B71C1C", facecolor="#FFEBEE",
+    )
+    ax_c.add_patch(before_box)
+    ax_c.text(0.035, 0.305, "× befe970 (旧: void* 返却 + 呼び出し側キャスト)", ha="left", va="center", fontsize=8.3, color="#B71C1C", fontweight="bold")
+    ax_c.text(
+        0.035, 0.165,
+        "void* GetSectorByCluster(unsigned long cluster);\n"
+        "auto root_dir_entries = reinterpret_cast<fat::DirectoryEntry*>(\n"
+        "    fat::GetSectorByCluster(fat::boot_volume_image->root_cluster));",
+        ha="left", va="center", fontsize=7.1, color="#263238", fontfamily="DejaVu Sans Mono", linespacing=1.45,
+    )
+
+    after_box = patches.FancyBboxPatch(
+        (0.515, 0.05), 0.465, 0.31,
+        boxstyle="round,pad=0.012,rounding_size=0.02",
+        linewidth=1.3, edgecolor="#1B5E20", facecolor="#E8F5E9",
+    )
+    ax_c.add_patch(after_box)
+    ax_c.text(0.535, 0.305, "○ 58face1 (新: template <class T> + GetClusterAddr 分離)", ha="left", va="center", fontsize=8.3, color="#1B5E20", fontweight="bold")
+    ax_c.text(
+        0.535, 0.165,
+        "uintptr_t GetClusterAddr(unsigned long cluster); // fat.cpp\n"
+        "template <class T> T* GetSectorByCluster(unsigned long cluster);\n"
+        "auto root_dir_entries = fat::GetSectorByCluster<fat::DirectoryEntry>(...);",
+        ha="left", va="center", fontsize=6.9, color="#263238", fontfamily="DejaVu Sans Mono", linespacing=1.45,
+    )
+    ax_c.set_xlim(0, 1)
+    ax_c.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 17.13: osbook_day17a -> day17b 差分構造・FAT 初期化パイプライン・GetSectorByCluster テンプレート化",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.14, right=0.97, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_14_ls_cluster_scan_and_mikan_term(output_path: Path | str) -> Path:
+    """Fig 17.14: Root directory cluster #2 32-slot walk and MikanTerm 60x15 ls reproduction."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    entries = LsCommandSimulator.build_demo_root_entries()
+    ls_res = LsCommandSimulator.simulate_ls(entries)
+    term = LsCommandSimulator.simulate_mikan_term_screen(ls_res["lines"])  # type: ignore[arg-type]
+
+    fig = plt.figure(figsize=(15.4, 8.2), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.16, 1.0], wspace=0.14)
+
+    # Panel A: 8 x 4 grid of cluster #2 (32 slots x 32 B = 1,024 B)
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_a.axis("off")
+    ax_a.set_title("A. ルートクラスタ #2 全 32 エントリ走査マップ (32 B × 32 枠 = 1,024 B)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    palette = {
+        "volume": ("#FFF3E0", "#E65100", "VOL (出力!)"),
+        "deleted": ("#FFEBEE", "#C62828", "0xE5 skip"),
+        "lfn": ("#EDE7F6", "#6A1B9A", "LFN skip"),
+        "file": ("#E8F5E9", "#2E7D32", "FILE 出力"),
+        "dir": ("#E3F2FD", "#1565C0", "DIR 出力"),
+        "end": ("#FCE4EC", "#AD1457", "0x00 break"),
+        "unused": ("#F5F5F5", "#9E9E9E", "未走査"),
+    }
+
+    cols_g, rows_g = 4, 8
+    cw, ch = 0.232, 0.095
+    gap_x, gap_y = 0.012, 0.012
+    for idx, entry in enumerate(entries):
+        r = idx // cols_g
+        c = idx % cols_g
+        x0 = 0.018 + c * (cw + gap_x)
+        y0 = 0.86 - r * (ch + gap_y)
+        kind = str(entry["kind"])
+        bg, ec, tag = palette[kind]
+        raw = bytes(entry["raw"])  # type: ignore[arg-type]
+        if kind in ("file", "dir", "volume"):
+            b, e = LsCommandSimulator.read_name(raw)
+            label = f"{b}.{e}" if e else b
+        elif kind == "deleted":
+            label = "E5: LDFILE.TXT"
+        elif kind == "lfn":
+            label = f"ord=0x{raw[0]:02X} (0x0F)"
+        elif kind == "end":
+            label = "0x00 END"
+        else:
+            label = "(unused)"
+
+        rect = patches.FancyBboxPatch(
+            (x0, y0), cw, ch,
+            boxstyle="round,pad=0.004,rounding_size=0.012",
+            linewidth=1.3 if kind != "unused" else 0.9,
+            edgecolor=ec, facecolor=bg,
+        )
+        ax_a.add_patch(rect)
+        ax_a.text(x0 + 0.01, y0 + ch - 0.02, f"[{idx:02d}] +{idx*32:#05x}", ha="left", va="center", fontsize=6.4, color="#455A64", fontfamily="DejaVu Sans Mono")
+        ax_a.text(x0 + cw / 2, y0 + ch * 0.48, label, ha="center", va="center", fontsize=6.8, color="#212121", fontweight="bold" if kind not in ("unused",) else "normal")
+        ax_a.text(x0 + cw / 2, y0 + 0.018, tag, ha="center", va="center", fontsize=6.0, color=ec, fontweight="bold")
+
+    ax_a.text(
+        0.50, 0.055,
+        f"走査統計: scanned={ls_res['scanned']}/32   |   出力={len(ls_res['lines'])} 行   |   "
+        f"0xE5 skip={ls_res['skipped_deleted']}   |   LFN skip={ls_res['skipped_lfn']}   |   "
+        "0x00 で break (idx 12..31 は未走査)",
+        ha="center", va="center", fontsize=7.6, color="#1A237E",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#E8EAF6", edgecolor="#3F51B5", lw=1.0),
+    )
+    ax_a.set_xlim(0, 1)
+    ax_a.set_ylim(0, 1)
+
+    # Panel B: MikanTerm 60x15 ToplevelWindow exact reproduction
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. MikanTerm (60×15 文字) 実行画面再現", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    desktop = patches.Rectangle((0.03, 0.14), 0.94, 0.78, facecolor="#2E8B57", edgecolor="#1B5E20", linewidth=1.2)
+    ax_b.add_patch(desktop)
+    win = patches.Rectangle((0.08, 0.21), 0.84, 0.64, facecolor="#C6C6C6", edgecolor="#424242", linewidth=1.8)
+    ax_b.add_patch(win)
+    titlebar = patches.Rectangle((0.09, 0.785), 0.82, 0.055, facecolor="#000084", edgecolor="none")
+    ax_b.add_patch(titlebar)
+    ax_b.text(0.11, 0.812, "MikanTerm", ha="left", va="center", fontsize=8.8, color="#FFFFFF", fontweight="bold", fontfamily="DejaVu Sans Mono")
+    cbtn = patches.Rectangle((0.862, 0.793), 0.038, 0.038, facecolor="#C6C6C6", edgecolor="#424242", linewidth=0.9)
+    ax_b.add_patch(cbtn)
+    ax_b.text(0.881, 0.812, "×", ha="center", va="center", fontsize=9.0, color="#000000", fontweight="bold")
+    scr = patches.Rectangle((0.10, 0.23), 0.80, 0.54, facecolor="#000000", edgecolor="#848484", linewidth=1.6)
+    ax_b.add_patch(scr)
+
+    vis = list(term["visible_lines"])  # type: ignore[arg-type]
+    for row_idx in range(15):
+        y_row = 0.74 - row_idx * 0.0335
+        text_line = vis[row_idx] if row_idx < len(vis) else ""
+        if row_idx == 1:
+            color = "#FFD54F"
+        elif row_idx in (4, 5):
+            color = "#81D4FA"
+        else:
+            color = "#E0E0E0"
+        ax_b.text(0.12, y_row, text_line, ha="left", va="center", fontsize=8.2, color=color, fontfamily="DejaVu Sans Mono")
+        if row_idx == term["cursor_y"]:
+            cur = patches.Rectangle((0.12 + 0.017, y_row - 0.012), 0.016, 0.024, facecolor="#FFFFFF", edgecolor="none")
+            ax_b.add_patch(cur)
+
+    ax_b.text(
+        0.50, 0.075,
+        "黄色 = kVolumeID (0x08) が day17b ではそのまま表示 (L2)  /  水色 = kDirectory 末尾 '/' なし\n"
+        f"scrolls={term['scrolls_during_output']} (表示 15 行, プロンプト込で 14 行目以降スクロール)  |  "
+        f"DrawCursor 呼出={term['draw_cursor_calls']} 回",
+        ha="center", va="center", fontsize=7.5, color="#37474F", linespacing=1.45,
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#FFF8E1", edgecolor="#F9A825", lw=1.0),
+    )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    fig.suptitle(
+        "図 17.14: ルートクラスタ #2 全 32 枠の走査と MikanTerm ls 出力の忠実再現",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.96,
+    )
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.05)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path
+
+
+def generate_ch17_15_ls_pitfalls_and_single_cluster_limit(output_path: Path | str) -> Path:
+    """Fig 17.15: L3 single-cluster cap analysis, L4 signed char 0xE5 trap, and L1-L6 audit."""
+    _configure_ch17_fonts()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(15.4, 8.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.95, 1.15], width_ratios=[1.12, 1.0], hspace=0.30, wspace=0.16)
+
+    # Panel A: Single-cluster directory capacity vs LFN overhead
+    ax_a = fig.add_subplot(gs[0, 0])
+    spcs = [1, 2, 4, 8]
+    labels = ["spc=1\n(512 B)", "spc=2\n(MikanOS 1 KiB)", "spc=4\n(2 KiB)", "spc=8\n(4 KiB)"]
+    total_slots = [(512 // 32) * s for s in spcs]
+    sfn_only = total_slots
+    with_1_lfn = [t // 2 for t in total_slots]
+    with_2_lfn = [t // 3 for t in total_slots]
+    x = list(range(len(spcs)))
+    w = 0.25
+    ax_a.bar([i - w for i in x], sfn_only, w, color="#1565C0", label="SFN のみ (1 枠/件)")
+    ax_a.bar(x, with_1_lfn, w, color="#00897B", label="LFN 1 枠付 (2 枠/件)")
+    ax_a.bar([i + w for i in x], with_2_lfn, w, color="#EF6C00", label="LFN 2 枠付 (3 枠/件)")
+    for i in x:
+        ax_a.text(i - w, sfn_only[i] + 2, str(sfn_only[i]), ha="center", va="bottom", fontsize=7.4, fontweight="bold", color="#0D47A1")
+        ax_a.text(i, with_1_lfn[i] + 2, str(with_1_lfn[i]), ha="center", va="bottom", fontsize=7.4, fontweight="bold", color="#004D40")
+        ax_a.text(i + w, with_2_lfn[i] + 2, str(with_2_lfn[i]), ha="center", va="bottom", fontsize=7.4, fontweight="bold", color="#BF360C")
+    ax_a.annotate(
+        "MikanOS 既定: 最大 32 枠\n33 枠目以降は 18.1 まで不可視!",
+        xy=(1 - w, 41), xytext=(0.12, 92),
+        arrowprops=dict(arrowstyle="-|>", color="#C62828", lw=1.4),
+        fontsize=7.6, color="#B71C1C", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFEBEE", edgecolor="#C62828"),
+    )
+    ax_a.set_xticks(x)
+    ax_a.set_xticklabels(labels, fontsize=8.0)
+    ax_a.set_ylabel("1 クラスタに格納可能な最大ファイル数", fontsize=8.3)
+    ax_a.set_ylim(0, 148)
+    ax_a.set_title("A. L3: 単一クラスタ制限と LFN 枠消費の影響 (bps=512)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+    ax_a.grid(axis="y", linestyle="--", alpha=0.35)
+    ax_a.legend(loc="upper left", fontsize=7.5, frameon=True)
+    ax_a.spines["top"].set_visible(False)
+    ax_a.spines["right"].set_visible(False)
+
+    # Panel B: L4 signed char 0xE5 promotion & L1 underflow box
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_b.axis("off")
+    ax_b.set_title("B. L4: signed char 0xE5 符号拡張罠と L1 アンダーフロー", fontsize=10.2, fontweight="bold", color="#1A237E", pad=8)
+
+    bad_box = patches.FancyBboxPatch(
+        (0.02, 0.56), 0.96, 0.36,
+        boxstyle="round,pad=0.015,rounding_size=0.02",
+        linewidth=1.5, edgecolor="#C62828", facecolor="#FFEBEE",
+    )
+    ax_b.add_patch(bad_box)
+    ax_b.text(0.05, 0.84, "× NG: base[0] == 0xe5 (signed char 環境)", fontsize=8.4, color="#B71C1C", fontweight="bold", va="center")
+    ax_b.text(
+        0.05, 0.69,
+        "char base[0] = 0xE5 (-27)\n"
+        "int promotion -> 0xFFFFFFE5 (-27) != 0x000000E5 (229)\n"
+        "Result: FALSE -> deleted entry leaks to ls!",
+        fontsize=7.1, color="#263238", fontfamily="DejaVu Sans Mono", va="center", linespacing=1.45,
+    )
+
+    ok_box = patches.FancyBboxPatch(
+        (0.02, 0.14), 0.96, 0.36,
+        boxstyle="round,pad=0.015,rounding_size=0.02",
+        linewidth=1.5, edgecolor="#2E7D32", facecolor="#E8F5E9",
+    )
+    ax_b.add_patch(ok_box)
+    ax_b.text(0.05, 0.42, "○ OK: static_cast<uint8_t>(base[0]) == 0xe5", fontsize=8.4, color="#1B5E20", fontweight="bold", va="center")
+    ax_b.text(
+        0.05, 0.27,
+        "uint8_t(0xE5) -> 0x000000E5 (229) == 0x000000E5 (229)\n"
+        "Result: TRUE  -> deleted entry safely skipped!\n"
+        "(L1: cluster=0 -> 0UL-2 = 0xFFFFFFFFFFFFFFFE)",
+        fontsize=7.1, color="#263238", fontfamily="DejaVu Sans Mono", va="center", linespacing=1.45,
+    )
+    ax_b.set_xlim(0, 1)
+    ax_b.set_ylim(0, 1)
+
+    # Panel C: Full L1-L6 Audit Table
+    ax_c = fig.add_subplot(gs[1, :])
+    ax_c.axis("off")
+    ax_c.set_title("C. osbook_day17b ls コマンド 6 大監査項目・落とし穴 (L1〜L6)", fontsize=10.2, fontweight="bold", color="#1A237E", pad=6)
+    p_rows = [[p["id"], p["title"], p["cause"], p["fix"]] for p in Day17bLsCatalog.audit_pitfalls()]
+    tbl = ax_c.table(
+        cellText=p_rows,
+        colLabels=["ID", "落とし穴・制限", "発生原因 / 実挙動", "安全な対策 / 今後の章"],
+        cellLoc="center",
+        loc="center",
+        colWidths=[0.05, 0.26, 0.36, 0.33],
+        bbox=[0.01, 0.04, 0.98, 0.90],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.3)
+    for (r, c), cell in tbl.get_celld().items():
+        if r == 0:
+            cell.set_facecolor("#B71C1C")
+            cell.set_text_props(color="#FFFFFF", fontweight="bold")
+        elif c == 0:
+            cell.set_facecolor("#FFEBEE")
+            cell.set_text_props(color="#B71C1C", fontweight="bold")
+        else:
+            cell.set_facecolor("#F8FAFC" if r % 2 else "#FFFFFF")
+        cell.set_edgecolor("#CFD8DC")
+
+    fig.suptitle(
+        "図 17.15: ls の単一クラスタ制限 (L3)・signed char 0xE5 罠 (L4)・6 大監査項目 (L1〜L6)",
+        fontsize=12.8, fontweight="bold", color="#0D47A1", y=0.965,
+    )
+    plt.subplots_adjust(left=0.06, right=0.97, top=0.88, bottom=0.04)
+    fig.savefig(output_path, dpi=300, facecolor="#FFFFFF")
+    plt.close(fig)
+    return output_path

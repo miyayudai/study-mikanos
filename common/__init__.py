@@ -890,6 +890,11 @@ from common.os_sim import (
     generate_ch17_10_day17a_protocol_chain_and_dual_load,
     generate_ch17_11_column17_1_16mib_cap_and_fat32_coverage,
     generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls,
+    Day17bLsCatalog,
+    LsCommandSimulator,
+    generate_ch17_13_day17b_diff_and_fat_pipeline,
+    generate_ch17_14_ls_cluster_scan_and_mikan_term,
+    generate_ch17_15_ls_pitfalls_and_single_cluster_limit,
 )
 
 __all__ = [
@@ -1782,4 +1787,9 @@ __all__ = [
     "generate_ch17_10_day17a_protocol_chain_and_dual_load",
     "generate_ch17_11_column17_1_16mib_cap_and_fat32_coverage",
     "generate_ch17_12_abi_rcx_efiloaderdata_and_hexdump_pitfalls",
+    "Day17bLsCatalog",
+    "LsCommandSimulator",
+    "generate_ch17_13_day17b_diff_and_fat_pipeline",
+    "generate_ch17_14_ls_cluster_scan_and_mikan_term",
+    "generate_ch17_15_ls_pitfalls_and_single_cluster_limit",
 ]

@@ -406,6 +406,9 @@ add_test(NAME test_ch17_fat_dirent COMMAND ch17_fat_dirent)
 add_executable(ch17_volume_load src/ch17/os_chapter17_volume_load.cpp)
 add_test(NAME test_ch17_volume_load COMMAND ch17_volume_load)
 
+add_executable(ch17_ls_command src/ch17/os_chapter17_ls_command.cpp)
+add_test(NAME test_ch17_ls_command COMMAND ch17_ls_command)
+
 
 
 
